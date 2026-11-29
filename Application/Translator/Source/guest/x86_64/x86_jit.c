@@ -60,6 +60,8 @@
 /* ---- engine selection ------------------------------------------------------ */
 
 static int g_engine = -1;   /* 0 JIT, 1 block engine, 2 interpreter */
+static bool g_jx_no32;      /* XL_NOJIT32=1: 32-bit code through the interpreter */
+static uint64_t g_jx_fbk32; /* XL_JIT32_FBK=k,k-k,...: these kinds via the interpreter in 32-bit code */
 /* JIT debugging (XL_JIT_DEBUG=<letters>, for telling which part of the JIT
  * a misbehaving program depends on): s SSE through the interpreter, f flags
  * written out after every instruction that sets them, a LOCKed instructions
@@ -101,6 +103,24 @@ int guest_run(gthread_t *t)
         if (env_has("XL_NOBLOCKS=1")) {
             g_engine = 2;
         }
+        if (env_has("XL_NOJIT32=1")) {
+            g_jx_no32 = true;
+        }
+        for (char **p = g_xl_envp; p != NULL && *p != NULL; ++p) {
+            if (strncmp(*p, "XL_JIT32_FBK=", 13) != 0) continue;
+            for (const char *c = *p + 13; *c != '\0';) {
+                unsigned lo = 0, hi;
+                while (*c >= '0' && *c <= '9') lo = lo * 10u + (unsigned)(*c++ - '0');
+                hi = lo;
+                if (*c == '-') {
+                    ++c;
+                    hi = 0;
+                    while (*c >= '0' && *c <= '9') hi = hi * 10u + (unsigned)(*c++ - '0');
+                }
+                for (unsigned k = lo; k <= hi && k < 64u; ++k) g_jx_fbk32 |= 1ULL << k;
+                if (*c == ',') ++c; else break;
+            }
+        }
         for (char **p = g_xl_envp; p != NULL && *p != NULL; ++p) {
             const bool fbk = strncmp(*p, "XL_JIT_FBK=", 11) == 0, spk = strncmp(*p, "XL_JIT_SP=", 10) == 0;
             if (fbk || spk) {
@@ -126,7 +146,7 @@ int guest_run(gthread_t *t)
                 g_jx_fpc_lo = v[0];
                 g_jx_fpc_hi = v[1];
             }
-            if (strncmp(*p, "XL_JIT_DEBUG=", 13) == 0) {
+            if (strncmp(*p, "XL_JIT_DEBUG=", 13) == 0 && g_xl_jit_debug_ok) {
                 for (const char *c = *p + 13; *c != '\0'; ++c) {
                     if (*c == 's') g_jx_dbg |= JXD_NOSSE;
                     if (*c == 'f') g_jx_dbg |= JXD_FLAGS;
@@ -308,7 +328,7 @@ typedef struct {
     uint32_t *entry;
     uint64_t block_pc;
     int n, cur;
-    bool mt, done, fail, entry_live, dbg_flags;
+    bool mt, m32, done, fail, entry_live, dbg_flags;
     pf_t pf;
     int nsites, ncold, nlits;
     ji_t ins[JX_MAX_INSNS];
@@ -339,6 +359,12 @@ static void fb_note(uint64_t pc)
             return;
         }
     }
+}
+
+void x86_jit_prof_reset(void);
+void x86_jit_prof_reset(void)
+{
+    memset(g_jx_fbpc, 0, sizeof(g_jx_fbpc));
 }
 
 void x86_jit_prof_dump(void);
@@ -372,7 +398,33 @@ static int jit_h_step(gthread_t *t)
         ++g_xb_fb_op[*p == 0x0F ? 256 + p[1] : *p];
     }
 #endif
-    return x86_step(t, c);
+    const int ev = x86_step(t, c);
+    if (XL_UNLIKELY(c->mode32) && ev == 0) {
+        return JX_LOOKUP;       /* now in 32-bit code: back to the dispatcher */
+    }
+    return ev;
+}
+
+/* The same from a block of 32-bit code: leaving it (a far transfer to CS
+ * 0x33) changes which cache the next block comes from. */
+static int jit_h_step32(gthread_t *t)
+{
+    x86cpu_t *c = X86(t);
+#ifdef XL_PROFILE
+    fb_note(c->rip);
+    {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)c->rip;
+        while (*p == 0x66 || *p == 0xF2 || *p == 0xF3 || *p == 0xF0 || *p == 0x64 ||
+               *p == 0x65 || *p == 0x2E || *p == 0x3E || *p == 0x26 || *p == 0x36) ++p;
+        ++g_xb_fallbacks;
+        ++g_xb_fb_op[*p == 0x0F ? 256 + p[1] : *p];
+    }
+#endif
+    const int ev = x86_step(t, c);
+    if (XL_UNLIKELY(!c->mode32) && ev == 0) {
+        return JX_LOOKUP;
+    }
+    return ev;
 }
 
 static int jit_h_sse(gthread_t *t, const jsse_t *d)
@@ -403,6 +455,9 @@ static int jit_h_sse(gthread_t *t, const jsse_t *d)
     i.ea_index = d->index == NOREG ? (int8_t)-1 : (int8_t)d->index;
     i.ea_scale = d->scale;
     i.ea_disp = d->disp;
+    if (c->mode32) {
+        i.adsz32 = 1;
+    }
     return x86_sse_body(&i, d->op, d->imm);
 }
 
@@ -427,6 +482,7 @@ typedef struct {
     const uint8_t *p;
     uint8_t rex, p66, seg, riprel;
     uint8_t mod, reg, rm;
+    bool m32;       /* 32-bit code: no REX, no RIP-relative form */
 } jdec_t;
 
 static void jmodrm(jdec_t *s, ji_t *d)
@@ -466,6 +522,9 @@ static void jmodrm(jdec_t *s, ji_t *d)
         __builtin_memcpy(&v, s->p, 4);
         s->p += 4;
         d->disp = v;
+        if (s->m32) {
+            return;         /* an absolute address (wrapped to 32 bits in ea_mem) */
+        }
         s->riprel = 1;
         return;
     } else {
@@ -500,10 +559,15 @@ static inline uint8_t greg(unsigned low3, uint8_t rex)
 }
 
 /* Decode the instruction at p into d. Returns its length, or 0 when the
- * translator has no native form (it then runs through the interpreter). */
-static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d)
+ * translator has no native form (it then runs through the interpreter).
+ * m32: 32-bit code (WoW64): 40-4F are INC/DEC rather than REX, ModRM
+ * 00/101 is an absolute address rather than RIP-relative, the stack and
+ * indirect branch targets are 4 bytes, and the instructions 64-bit mode
+ * removed run through the interpreter. */
+static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
 {
     jdec_t s;
+    s.m32 = m32;
     s.p = p0;
     s.rex = 0;
     s.p66 = 0;
@@ -517,12 +581,13 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d)
         if (b == 0x64) { s.seg = 4; ++s.p; continue; }
         if (b == 0x65) { s.seg = 5; ++s.p; continue; }
         if (b == 0x2E || b == 0x3E) { ++s.p; continue; }
+        if (m32 && (b == 0x26 || b == 0x36)) { ++s.p; continue; }  /* ES/SS: flat */
         if (b == 0xF3 || b == 0xF2) { rep = b; ++s.p; continue; }
         if (b == 0xF0) { lock = 1; ++s.p; continue; }
         if (b == 0x67 || b == 0x36 || b == 0x26) return 0;
         break;
     }
-    if ((*s.p & 0xF0u) == 0x40u) {
+    if (!m32 && (*s.p & 0xF0u) == 0x40u) {
         s.rex = *s.p++;
     }
     const uint8_t op = *s.p++;
@@ -538,6 +603,23 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d)
     d->src = NOREG;
 
 #define CUR_PC() (pc + (uint64_t)(s.p - p0))
+
+    if (m32) {
+        if (op >= 0x40 && op <= 0x4F) {         /* INC/DEC r32 */
+            d->kind = K_INCDEC_R; d->dst = op & 7u; d->op = (op >> 3) & 1u;
+            goto done;
+        }
+        /* ARPL (MOVSXD in 64-bit code); SYSCALL, which is #UD; branches
+         * with a 16-bit operand size, which truncate IP */
+        if (op == 0x63 || (op == 0x0F && s.p[0] == 0x05)) {
+            return 0;
+        }
+        if (s.p66 && (op == 0xE8 || op == 0xE9 || op == 0xEB || (op >= 0x70 && op <= 0x7F) ||
+                      op == 0xC2 || op == 0xC3 || op == 0xFF ||
+                      (op == 0x0F && s.p[0] >= 0x80 && s.p[0] <= 0x8F))) {
+            return 0;
+        }
+    }
 
     if (op == 0x0F) {
         const uint8_t o2 = s.p[0];
@@ -827,18 +909,18 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d)
             if (s.mod == 3u) {
                 d->kind = K_PUSH_R; d->src = s.rm;
             } else {
-                d->kind = K_PUSH_M; d->sz = 8;
+                d->kind = K_PUSH_M; d->sz = m32 ? 4 : 8;
             }
             goto done;
         }
         if (sub == 2u) {
-            d->sz = 8;
+            d->sz = m32 ? 4 : 8;
             if (s.mod == 3u) { d->kind = K_CALL_R; d->src = s.rm; } else d->kind = K_CALL_M;
             d->ends = 1;
             goto done;
         }
         if (sub == 4u) {
-            d->sz = 8;
+            d->sz = m32 ? 4 : 8;
             if (s.mod == 3u) { d->kind = K_JMP_R; d->src = s.rm; } else d->kind = K_JMP_M;
             d->ends = 1;
             goto done;
@@ -939,6 +1021,9 @@ done:
         if (s.riprel) {
             d->disp += (int64_t)d->next;
         }
+        if (m32 && (d->kind == K_JCC || d->kind == K_JMP || d->kind == K_CALL)) {
+            d->imm = (uint32_t)d->imm;
+        }
         return len;
     }
 #undef CUR_PC
@@ -953,6 +1038,9 @@ enum {
     SP_FLOGIC, SP_FARITH, SP_CVTFF, SP_CVTDQ2PS, SP_FMINMAX, SP_PACK, SP_IARITH, SP_MULH,
     SP_PMULUDQ, SP_PMADDWD, SP_PSADBW, SP_MOVD_TOX, SP_MOVD_FROMX, SP_MOVQ_TOX, SP_MOVQ_FROMX,
     SP_PSHUF, SP_SHIFTI, SP_CMPF, SP_PINSRW, SP_PEXTRW, SP_SHUFP, SP_PMOVMSKB, SP_CVTDQ2PD,
+    /* MMX (no prefix, the 64-bit mm[] registers) */
+    SP_MMX_LOGIC, SP_MMX_ADDSUBQ, SP_MMX_IARITH, SP_MMX_SHIFTQ, SP_MMX_MOVD_TO, SP_MMX_MOVD_FROM,
+    SP_MMX_MOVQ_LD, SP_MMX_MOVQ_ST, SP_MMX_PMULUDQ, SP_MMX_PINSRW, SP_MMX_PEXTRW,
 };
 
 /* mandatory prefix: 0 none, 1 66, 2 F2, 3 F3 */
@@ -1006,12 +1094,47 @@ static bool sse_iop(uint8_t op, uint32_t *opc, unsigned *size)
     }
 }
 
+/* MMX: the integer SIMD instructions without a prefix work on mm[]. What
+ * OpenSSL's 32-bit x86 code runs most (its bignum and GHASH paths when the
+ * CPU has SSE2 but no SSSE3/PCLMUL/AES-NI, as this translator reports) is
+ * covered natively: in Steam's bootstrapper these were 3.7 million helper
+ * calls a second, each spilling and reloading every guest register. */
+static unsigned mmx_plan(const ji_t *d)
+{
+    const unsigned op = d->op;
+    const bool reg = d->mod == 3u;
+    uint32_t opc;
+    unsigned size;
+    switch (op) {
+    case 0xDB: case 0xDF: case 0xEB: case 0xEF: return SP_MMX_LOGIC;
+    case 0xD4: case 0xFB: return SP_MMX_ADDSUBQ;
+    case 0x73: {
+        const unsigned sub = d->dst & 7u;
+        return reg && (sub == 2u || sub == 6u) ? SP_MMX_SHIFTQ : SP_HELPER;
+    }
+    case 0x6E: return (d->rexb & 8u) == 0u ? SP_MMX_MOVD_TO : SP_HELPER;
+    case 0x7E: return (d->rexb & 8u) == 0u ? SP_MMX_MOVD_FROM : SP_HELPER;
+    case 0x6F: return SP_MMX_MOVQ_LD;
+    case 0x7F: return SP_MMX_MOVQ_ST;
+    case 0xF4: return SP_MMX_PMULUDQ;
+    case 0xC4: return SP_MMX_PINSRW;
+    case 0xC5: return reg ? SP_MMX_PEXTRW : SP_HELPER;
+    case 0x6C: case 0x6D: return SP_HELPER;     /* SSE2 only */
+    default:
+        return sse_iop((uint8_t)op, &opc, &size) && size < 3u ? SP_MMX_IARITH : SP_HELPER;
+    }
+}
+
 static unsigned sse_plan(const ji_t *d)
 {
     const unsigned pf = sse_pfx(d), op = d->op;
     const bool reg = d->mod == 3u;
     uint32_t opc;
     unsigned size;
+    if (pf == 0u) {
+        const unsigned mp = mmx_plan(d);
+        if (mp != SP_HELPER) return mp;
+    }
     switch (op) {
     case 0x10: return pf <= 1u ? SP_MOV16_LD : SP_MOVS_LD;
     case 0x11: return pf <= 1u ? SP_MOV16_ST : SP_MOVS_ST;
@@ -1072,8 +1195,10 @@ static unsigned sse_gpr_dst(const ji_t *d)
     switch (d->plan) {
     case SP_CVTF2SI: case SP_MOVMSK: case SP_PEXTRW: case SP_PMOVMSKB:
         return d->dst;
-    case SP_MOVD_FROMX:
+    case SP_MOVD_FROMX: case SP_MMX_MOVD_FROM:
         return d->mod == 3u ? d->src : NOREG;
+    case SP_MMX_PEXTRW:
+        return d->dst;
     default:
         return NOREG;
     }
@@ -1594,6 +1719,16 @@ static mref_t ea_mem(jx_t *x, const ji_t *d, unsigned sz)
 {
     mref_t m = { X16, MR_NOIDX, 0, 0 };
     const bool hb = d->base != NOREG, hi = d->index != NOREG;
+    if (x->m32) {
+        /* 32-bit code: the offset wraps at 4 GiB, then the segment base */
+        emit_addr(x, d, X16);
+        a64_mov(A, false, X16, X16);
+        if (d->seg != 0u) {
+            a64_ls_imm(A, 8, A64_LDZ, X17, RC, d->seg == 4u ? CPU_OFF(fs_base) : CPU_OFF(gs_base));
+            a64_addsub(A, true, false, false, X16, X16, X17, 0, 0);
+        }
+        return m;
+    }
     if (d->seg != 0u) {
         emit_addr(x, d, X16);
         a64_ls_imm(A, 8, A64_LDZ, X17, RC, d->seg == 4u ? CPU_OFF(fs_base) : CPU_OFF(gs_base));
@@ -2146,7 +2281,8 @@ static void exit_direct(jx_t *x, uint64_t target)
 static void exit_indirect(jx_t *x)
 {
     materialize(x);
-    a64_ls_imm(A, 8, A64_LDZ, X17, RT, (int64_t)__builtin_offsetof(gthread_t, engine));
+    a64_ls_imm(A, 8, A64_LDZ, X17, RT, x->m32 ? (int64_t)__builtin_offsetof(gthread_t, engine32)
+                                               : (int64_t)__builtin_offsetof(gthread_t, engine));
     a64_logic(A, true, A64_L_EOR, X16, S4, S4, A64_LSR, 12);
     a64_ubfiz(A, true, X16, X16, 4, JIT_IBTC_BITS);
     a64_addsub(A, true, false, false, X17, X17, X16, 0, 0);
@@ -2167,7 +2303,7 @@ static void emit_step_call(jx_t *x, const ji_t *d)
     mov_imm(x, X16, d->pc);
     a64_ls_imm(A, 8, A64_ST, X16, RC, CPU_OFF(rip));
     a64_mov(A, true, S0, RT);
-    mov_imm(x, X16, (uint64_t)(uintptr_t)jit_h_step);
+    mov_imm(x, X16, (uint64_t)(uintptr_t)(x->m32 ? jit_h_step32 : jit_h_step));
     a64_blr(A, X16);
 }
 
@@ -2297,8 +2433,142 @@ static void sse_nan_check(jx_t *x, const ji_t *d, bool packed, bool dbl, unsigne
     *out = c;
 }
 
+#define OFF_MM(n) (CPU_OFF(mm) + 8 * (int64_t)((n) & 7u))
+
+/* the E operand of an MMX instruction (mm[] or 8 bytes of memory) into GPR r */
+static void mmx_src_gpr(jx_t *x, const ji_t *d, unsigned r, unsigned sz)
+{
+    if (d->mod == 3u) {
+        a64_ls_imm(A, sz, A64_LDZ, r, RC, OFF_MM(d->src));
+    } else {
+        mref_t m = ea_mem(x, d, sz);
+        emit_load(x, sz, A64_LDZ, r, &m);
+    }
+}
+
+static void e_mmx_native(jx_t *x, const ji_t *d)
+{
+    const unsigned op = d->op, G = d->dst & 7u, E = d->src;
+    const bool reg = d->mod == 3u;
+    const unsigned imm = (unsigned)d->imm;
+    mref_t m;
+    switch (d->plan) {
+    case SP_MMX_LOGIC:
+        if (reg && (E & 7u) == G && (op == 0xEFu || op == 0xDFu)) {
+            a64_ls_imm(A, 8, A64_ST, ZR, RC, OFF_MM(G));     /* the zeroing idiom */
+            break;
+        }
+        a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(G));
+        mmx_src_gpr(x, d, S1, 8);
+        switch (op) {
+        case 0xDB: a64_logic(A, true, A64_L_AND, S0, S0, S1, 0, 0); break;
+        case 0xDF: a64_logic(A, true, A64_L_BIC, S0, S1, S0, 0, 0); break;  /* ~G & E */
+        case 0xEB: a64_logic(A, true, A64_L_ORR, S0, S0, S1, 0, 0); break;
+        default:   a64_logic(A, true, A64_L_EOR, S0, S0, S1, 0, 0); break;
+        }
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
+        break;
+    case SP_MMX_ADDSUBQ:
+        a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(G));
+        mmx_src_gpr(x, d, S1, 8);
+        a64_addsub(A, true, op == 0xFBu, false, S0, S0, S1, 0, 0);
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
+        break;
+    case SP_MMX_IARITH: {
+        uint32_t opc;
+        unsigned size;
+        (void)sse_iop((uint8_t)op, &opc, &size);
+        (void)a64_fls_imm(A, 8, true, 0, RC, OFF_MM(G));
+        if (reg) {
+            (void)a64_fls_imm(A, 8, true, 1, RC, OFF_MM(E));
+        } else {
+            m = ea_mem(x, d, 8);
+            emit_vload(x, 8, 1, &m);
+        }
+        a64_v3s(A, opc & ~0x40000000u, size, 0, 0, 1);    /* the 64-bit form */
+        (void)a64_fls_imm(A, 8, false, 0, RC, OFF_MM(G));
+        break;
+    }
+    case SP_MMX_SHIFTQ: {           /* PSRLQ / PSLLQ mm, imm8 */
+        const unsigned sub = d->dst & 7u;
+        if (imm == 0u) break;
+        if (imm >= 64u) {
+            a64_ls_imm(A, 8, A64_ST, ZR, RC, OFF_MM(E));
+            break;
+        }
+        a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(E));
+        if (sub == 2u) a64_lsr_imm(A, true, S0, S0, imm);
+        else a64_lsl_imm(A, true, S0, S0, imm);
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(E));
+        break;
+    }
+    case SP_MMX_MOVD_TO:            /* MOVD mm, r/m32 */
+        if (reg) {
+            a64_mov(A, false, S0, HR[E]);
+        } else {
+            m = ea_mem(x, d, 4);
+            emit_load(x, 4, A64_LDZ, S0, &m);
+        }
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
+        break;
+    case SP_MMX_MOVD_FROM:          /* MOVD r/m32, mm */
+        if (reg) {
+            a64_ls_imm(A, 4, A64_LDZ, HR[E], RC, OFF_MM(G));
+        } else {
+            a64_ls_imm(A, 4, A64_LDZ, S0, RC, OFF_MM(G));
+            m = ea_mem(x, d, 4);
+            emit_store(x, 4, S0, &m);
+        }
+        break;
+    case SP_MMX_MOVQ_LD:            /* MOVQ mm, mm/m64 */
+        mmx_src_gpr(x, d, S0, 8);
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
+        break;
+    case SP_MMX_MOVQ_ST:            /* MOVQ mm/m64, mm */
+        a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(G));
+        if (reg) {
+            a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(E));
+        } else {
+            m = ea_mem(x, d, 8);
+            emit_store(x, 8, S0, &m);
+        }
+        break;
+    case SP_MMX_PMULUDQ:            /* low dword x low dword -> quadword */
+        a64_ls_imm(A, 4, A64_LDZ, S0, RC, OFF_MM(G));
+        if (reg) {
+            a64_ls_imm(A, 4, A64_LDZ, S1, RC, OFF_MM(E));
+        } else {
+            m = ea_mem(x, d, 8);
+            emit_load(x, 8, A64_LDZ, S1, &m);
+            a64_mov(A, false, S1, S1);
+        }
+        a64_mul(A, true, S0, S0, S1);
+        a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
+        break;
+    case SP_MMX_PINSRW: {
+        unsigned v = HR[E < 16u ? E : 0];
+        if (!reg) {
+            m = ea_mem(x, d, 2);
+            emit_load(x, 2, A64_LDZ, S0, &m);
+            v = S0;
+        }
+        a64_ls_imm(A, 2, A64_ST, v, RC, OFF_MM(G) + 2u * (imm & 3u));
+        break;
+    }
+    case SP_MMX_PEXTRW:
+        a64_ls_imm(A, 2, A64_LDZ, HR[d->dst], RC, OFF_MM(E) + 2u * (imm & 3u));
+        break;
+    default:
+        break;
+    }
+}
+
 static void e_sse_native(jx_t *x, const ji_t *d)
 {
+    if (d->plan >= SP_MMX_LOGIC) {
+        e_mmx_native(x, d);
+        return;
+    }
     const unsigned pf = sse_pfx(d), op = d->op, G = d->dst, E = d->src;
     const bool reg = d->mod == 3u, w64 = (d->rexb & 8u) != 0u;
     const unsigned imm = (unsigned)d->imm;
@@ -2982,21 +3252,28 @@ static void e_movx(jx_t *x, const ji_t *d)
     }
 }
 
+/* A stack slot: 8 bytes, or 4 in 32-bit code. */
+static inline unsigned stk(const jx_t *x)
+{
+    return x->m32 ? 4u : 8u;
+}
+
 static void e_push_pop(jx_t *x, const ji_t *d)
 {
     const unsigned sp = HR[RSP];
+    const unsigned ss = stk(x);
     switch (d->kind) {
     case K_PUSH_R:
         if (d->src == RSP) {
-            a64_addsub_imm(A, true, true, false, X16, sp, 8, false);
+            a64_addsub_imm(A, true, true, false, X16, sp, ss, false);
             if (x->mt) a64_dmb_ishst(A);
             site(x);
-            a64_ls_imm(A, 8, A64_ST, sp, X16, 0);
+            a64_ls_imm(A, ss, A64_ST, sp, X16, 0);
             a64_mov(A, true, sp, X16);
         } else {
             if (x->mt) a64_dmb_ishst(A);
             site(x);
-            a64_ls_wb(A, 8, A64_ST, HR[d->src], sp, -8, true);
+            a64_ls_wb(A, ss, A64_ST, HR[d->src], sp, -(int64_t)ss, true);
         }
         break;
     case K_PUSH_I: {
@@ -3007,18 +3284,18 @@ static void e_push_pop(jx_t *x, const ji_t *d)
         }
         if (x->mt) a64_dmb_ishst(A);
         site(x);
-        a64_ls_wb(A, 8, A64_ST, r, sp, -8, true);
+        a64_ls_wb(A, ss, A64_ST, r, sp, -(int64_t)ss, true);
         break;
     }
     default:   /* K_POP_R */
         if (d->dst == RSP) {
             site(x);
-            a64_ls_imm(A, 8, A64_LDZ, X16, sp, 0);
+            a64_ls_imm(A, ss, A64_LDZ, X16, sp, 0);
             if (x->mt) a64_dmb_ishld(A);
             a64_mov(A, true, sp, X16);
         } else {
             site(x);
-            a64_ls_wb(A, 8, A64_LDZ, HR[d->dst], sp, 8, false);
+            a64_ls_wb(A, ss, A64_LDZ, HR[d->dst], sp, (int64_t)ss, false);
             if (x->mt) a64_dmb_ishld(A);
         }
         break;
@@ -3027,10 +3304,11 @@ static void e_push_pop(jx_t *x, const ji_t *d)
 
 static void push_imm(jx_t *x, uint64_t v)
 {
+    const unsigned ss = stk(x);
     mov_imm(x, S0, v);
     if (x->mt) a64_dmb_ishst(A);
     site(x);
-    a64_ls_wb(A, 8, A64_ST, S0, HR[RSP], -8, true);
+    a64_ls_wb(A, ss, A64_ST, S0, HR[RSP], -(int64_t)ss, true);
 }
 
 static void e_incdec(jx_t *x, const ji_t *d)
@@ -3619,11 +3897,12 @@ static void e_setcc_m(jx_t *x, const ji_t *d)
 
 static void e_push_m(jx_t *x, const ji_t *d)
 {
-    mref_t m = ea_mem(x, d, 8);
-    emit_load(x, 8, A64_LDZ, S0, &m);
+    const unsigned ss = stk(x);
+    mref_t m = ea_mem(x, d, ss);
+    emit_load(x, ss, A64_LDZ, S0, &m);
     if (x->mt) a64_dmb_ishst(A);
     site(x);
-    a64_ls_wb(A, 8, A64_ST, S0, HR[RSP], -8, true);
+    a64_ls_wb(A, ss, A64_ST, S0, HR[RSP], -(int64_t)ss, true);
 }
 
 /* The memory operand's full address into X16; a misaligned one leaves the
@@ -3772,10 +4051,11 @@ static void e_atomic(jx_t *x, const ji_t *d)
 
 static void e_leave(jx_t *x)
 {
+    const unsigned ss = stk(x);
     site(x);
-    a64_ls_imm(A, 8, A64_LDZ, X16, HR[RBP], 0);
+    a64_ls_imm(A, ss, A64_LDZ, X16, HR[RBP], 0);
     if (x->mt) a64_dmb_ishld(A);
-    a64_addsub_imm(A, true, false, false, HR[RSP], HR[RBP], 8, false);
+    a64_addsub_imm(A, true, false, false, HR[RSP], HR[RBP], ss, false);
     a64_mov(A, true, HR[RBP], X16);
 }
 
@@ -3809,12 +4089,13 @@ static void e_branch(jx_t *x, const ji_t *d)
         exit_direct(x, d->imm);
         break;
     case K_RET: {
-        const int64_t inc = 8 + (int64_t)d->imm;
+        const unsigned ss = stk(x);
+        const int64_t inc = (int64_t)ss + (int64_t)d->imm;
         site(x);
         if (inc <= 255) {
-            a64_ls_wb(A, 8, A64_LDZ, S4, HR[RSP], inc, false);
+            a64_ls_wb(A, ss, A64_LDZ, S4, HR[RSP], inc, false);
         } else {
-            a64_ls_imm(A, 8, A64_LDZ, S4, HR[RSP], 0);
+            a64_ls_imm(A, ss, A64_LDZ, S4, HR[RSP], 0);
             addi(x, HR[RSP], HR[RSP], inc);
         }
         if (x->mt) a64_dmb_ishld(A);
@@ -3827,8 +4108,8 @@ static void e_branch(jx_t *x, const ji_t *d)
         exit_indirect(x);
         break;
     case K_CALL_M: {
-        mref_t m = ea_mem(x, d, 8);
-        emit_load(x, 8, A64_LDZ, S4, &m);
+        mref_t m = ea_mem(x, d, stk(x));
+        emit_load(x, stk(x), A64_LDZ, S4, &m);
         push_imm(x, d->next);
         exit_indirect(x);
         break;
@@ -3838,8 +4119,8 @@ static void e_branch(jx_t *x, const ji_t *d)
         exit_indirect(x);
         break;
     case K_JMP_M: {
-        mref_t m = ea_mem(x, d, 8);
-        emit_load(x, 8, A64_LDZ, S4, &m);
+        mref_t m = ea_mem(x, d, stk(x));
+        emit_load(x, stk(x), A64_LDZ, S4, &m);
         exit_indirect(x);
         break;
     }
@@ -4108,14 +4389,18 @@ static jit_block_t *translate(jit_cache_t *jc, uint64_t pc)
 retry:
     (void)jit_room(jc, JX_BLOCK_CODE, JX_BLOCK_META);
     x->jc = jc;
+    x->m32 = jc->m32 != 0;
     x->n = 0;
     uint64_t cur = pc;
     const uint64_t page = XL_PAGE_DOWN(pc);
     while (x->n < max) {
         ji_t *d = &x->ins[x->n];
         const uint8_t *p = (const uint8_t *)(uintptr_t)cur;
-        int len = jdecode(p, cur, d);
+        int len = jdecode(p, cur, d, x->m32);
         if (len > 0 && g_jx_fbk_lo >= 0 && (int)d->kind >= g_jx_fbk_lo && (int)d->kind <= g_jx_fbk_hi) {
+            len = 0;
+        }
+        if (len > 0 && x->m32 && (g_jx_fbk32 >> d->kind) & 1u) {
             len = 0;
         }
         if (len <= 0) {
@@ -4131,6 +4416,12 @@ retry:
                 d->ends = 1;
             } else {
                 d->next = cur + (uint64_t)len;
+            }
+            if (x->m32) {
+                /* x86_insn_len() measures 64-bit encodings: in 32-bit code
+                 * the length may be wrong, so nothing is decoded after it
+                 * (the RIP check after the step still finds the next one) */
+                d->ends = 1;
             }
         }
         set_effects(d);
@@ -4250,7 +4541,7 @@ static void verify_prepare(gthread_t *t, x86cpu_t *c, uint64_t pc)
 {
     ji_t d;
     g_vok = false;
-    if (jdecode((const uint8_t *)(uintptr_t)pc, pc, &d) <= 0) {
+    if (jdecode((const uint8_t *)(uintptr_t)pc, pc, &d, c->mode32 != 0) <= 0) {
         return;                 /* the interpreter runs it anyway */
     }
     set_effects(&d);
@@ -4295,7 +4586,8 @@ static void verify_check(gthread_t *t, x86cpu_t *c, uint64_t pc)
     const uint64_t fj = x86_get_flags(&jit) & g_vmask;
     const uint64_t fi = x86_get_flags(c) & g_vmask;
     bool bad = jit.rip != c->rip || memcmp(jit.r, c->r, sizeof(uint64_t) * 16u) != 0 ||
-               memcmp(jit.xmm, c->xmm, sizeof(jit.xmm)) != 0;
+               memcmp(jit.xmm, c->xmm, sizeof(jit.xmm)) != 0 ||
+               memcmp(jit.mm, c->mm, sizeof(jit.mm)) != 0;
     const bool flagbad = fj != fi;
     if (!bad && !flagbad) {
         return;
@@ -4317,26 +4609,62 @@ static void verify_check(gthread_t *t, x86cpu_t *c, uint64_t pc)
                    c->xmm[k].q[1], c->xmm[k].q[0]);
         }
     }
+    for (unsigned k = 0; k < 8u; ++k) {
+        if (jit.mm[k] != c->mm[k]) xl_log("  mm%u jit %lx interp %lx", k, jit.mm[k], c->mm[k]);
+    }
     if (flagbad) xl_log("  flags jit %lx interp %lx", fj, fi);
     /* carry on with the interpreter's result */
 }
 
 /* ---- the dispatcher ------------------------------------------------------------------------------------ */
 
+/* The cache for 32-bit (WoW64) code: the same bytes decode differently
+ * there, so its translations, its indirect-branch table and its chaining
+ * stay apart from the 64-bit ones (gthread_t.engine32). */
+static jit_cache_t *jit_cache32(gthread_t *t)
+{
+    jit_cache_t *jc = t->engine32;
+    if (XL_LIKELY(jc != NULL)) {
+        return jc;
+    }
+    void *main = t->engine;
+    t->engine = NULL;
+    jc = jit_cache_get(t, JX_CODE_SIZE, JX_META_SIZE, emit_tramp);
+    jc->m32 = 1;
+    t->engine32 = jc;
+    t->engine = main;
+    return jc;
+}
+
 int x86_run_jit(gthread_t *t)
 {
     x86cpu_t *c = X86(t);
-    jit_cache_t *jc = jit_cache_get(t, JX_CODE_SIZE, JX_META_SIZE, emit_tramp);
-    if (XL_UNLIKELY(jc->mt != g_xl_mt)) {
-        jit_flush(jc);
-        jc->mt = g_xl_mt;
-    }
-    int (*enter)(x86cpu_t *, gthread_t *, void *) =
-        (int (*)(x86cpu_t *, gthread_t *, void *))jc->tramp[0];
+    jit_cache_t *const jc64 = jit_cache_get(t, JX_CODE_SIZE, JX_META_SIZE, emit_tramp);
+    jit_cache_t *jc = NULL;
+    int (*enter)(x86cpu_t *, gthread_t *, void *) = NULL;
     uint64_t patch = 0;
     for (;;) {
         if (XL_UNLIKELY(t->sig_pending_flag)) {
             return XL_EV_SIGNAL;
+        }
+        if (XL_UNLIKELY(c->mode32) && g_jx_no32) {
+            const int e = x86_run32(t);
+            patch = 0;
+            if (e != 0) {
+                return e;
+            }
+            continue;
+        }
+        jit_cache_t *const want = XL_UNLIKELY(c->mode32) ? jit_cache32(t) : jc64;
+        if (want != jc) {
+            /* first time round, or the code switched between 32 and 64 bits */
+            jc = want;
+            patch = 0;
+            if (XL_UNLIKELY(jc->mt != g_xl_mt)) {
+                jit_flush(jc);
+                jc->mt = g_xl_mt;
+            }
+            enter = (int (*)(x86cpu_t *, gthread_t *, void *))jc->tramp[0];
         }
         if (XL_UNLIKELY(jc->inval_seen != g_xl_inval_seq)) {
             const uint32_t f = jc->flushes;
@@ -4463,7 +4791,11 @@ bool guest_jit_fault(gthread_t *t, void *uc)
     const uint64_t hpc = *host_uc_pc_ptr(uc);
     if (jc == NULL || hpc < (uint64_t)(uintptr_t)jc->code ||
         hpc >= (uint64_t)(uintptr_t)jc->code_end) {
-        return false;
+        jc = t->engine32;               /* or a block of 32-bit code */
+        if (jc == NULL || hpc < (uint64_t)(uintptr_t)jc->code ||
+            hpc >= (uint64_t)(uintptr_t)jc->code_end) {
+            return false;
+        }
     }
     const jit_block_t *b = jit_find_host(jc, hpc);
     const jsite_t *s = NULL;

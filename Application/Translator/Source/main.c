@@ -416,6 +416,34 @@ static void set_exe_path(const char *path)
     xl_snprintf(g_xl_exe_path, sizeof(g_xl_exe_path), "%s/%s", cwd, path);
 }
 
+static bool ascii_prefix_ci(const char *a, const char *b, size_t n)
+{
+    for (size_t k = 0; k < n; ++k) {
+        char x = a[k], y = b[k];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y || x == '\0') return false;
+    }
+    return true;
+}
+
+/* Does any argument contain one of the '|'-separated texts in `want`? */
+static bool args_match(char **args, int n, const char *want)
+{
+    while (*want != '\0') {
+        size_t wl = 0;
+        while (want[wl] != '\0' && want[wl] != '|') ++wl;
+        for (int k = 0; k < n && wl > 0u; ++k) {
+            for (const char *a = args[k]; *a != '\0'; ++a) {
+                if (ascii_prefix_ci(a, want, wl)) return true;
+            }
+        }
+        want += wl;
+        if (*want == '|') ++want;
+    }
+    return false;
+}
+
 XL_NORETURN void xl_main(uint64_t *sp);
 
 XL_NORETURN void xl_main(uint64_t *sp)
@@ -437,6 +465,22 @@ XL_NORETURN void xl_main(uint64_t *sp)
     for (char **p = envp; *p != NULL; ++p) {
         if (strcmp(*p, "XL_DEBUG=1") == 0) g_xl_debug = 1;
         if (strncmp(*p, "XL_STRACE=", 10) == 0) g_xl_strace = (*p)[10] - '0';
+        if (strncmp(*p, "XL_TRACE_MMAP=", 14) == 0) g_xl_trace_mmap = (*p)[14] - '0';
+        if (strncmp(*p, "XL_FAULT_LOG=", 13) == 0) g_xl_fault_log = (*p)[13] - '0';
+        if (strncmp(*p, "XL_STRACE_ONLY=", 15) == 0) {
+            for (const char *n = *p + 15; *n != '\0';) {
+                size_t len = 0;
+                while (n[len] != '\0' && n[len] != ',') ++len;
+                for (long nr = 0; nr < 512 && len != 0u; ++nr) {
+                    const char *name = xl_syscall_name(nr);
+                    if (name != NULL && strncmp(name, n, len) == 0 && name[len] == '\0') {
+                        g_xl_strace_only[nr >> 6] |= 1ull << (nr & 63);
+                    }
+                }
+                n += len;
+                if (*n == ',') ++n;
+            }
+        }
     }
 
     /* The main thread's record, first: the signal handlers find it through
@@ -473,6 +517,41 @@ XL_NORETURN void xl_main(uint64_t *sp)
     const char *path = argv[i];
     set_exe_path(path);
 
+    /* XL_STRACE_MATCH=<text>: trace this process's system calls only when
+     * one of its arguments contains <text> -- one Wine program out of the
+     * dozen processes a Wine start makes. XL_JIT_DEBUG_MATCH=<text> limits
+     * XL_JIT_DEBUG the same way, and XL_DUMP_MATCH=<text> XL_DUMP. <text>
+     * may list alternatives separated by '|'. ASCII case is ignored: Wine
+     * passes a program's command line, which keeps whatever case its
+     * starter typed (steam.exe for Steam.exe). */
+    unsigned dump_secs = 0;
+    bool dump_ok = true;
+    for (char **p = envp; *p != NULL; ++p) {
+        if (strcmp(*p, "XL_DUMP_SAMPLE=1") == 0) {
+            xl_dump_set_sampling(1);
+            continue;
+        }
+        if (strncmp(*p, "XL_DUMP=", 8) == 0) {
+            for (const char *d = *p + 8; *d >= '0' && *d <= '9'; ++d) {
+                dump_secs = dump_secs * 10u + (unsigned)(*d - '0');
+            }
+            continue;
+        }
+        const bool st = strncmp(*p, "XL_STRACE_MATCH=", 16) == 0;
+        const bool jd = strncmp(*p, "XL_JIT_DEBUG_MATCH=", 19) == 0;
+        const bool dm = strncmp(*p, "XL_DUMP_MATCH=", 14) == 0;
+        if (!st && !jd && !dm) continue;
+        const char *want = *p + (st ? 16 : jd ? 19 : 14);
+        if (*want == '\0') continue;
+        if (jd) g_xl_jit_debug_ok = 0;
+        if (dm) dump_ok = false;
+        if (args_match(argv + i, argc - i, want)) {
+            if (st) g_xl_strace = 1;
+            else if (jd) g_xl_jit_debug_ok = 1;
+            else dump_ok = true;
+        }
+    }
+
     elf_image_t prog, interp;
     const char *why = "";
     int rc = load_elf(path, &prog, &why);
@@ -505,6 +584,23 @@ XL_NORETURN void xl_main(uint64_t *sp)
              ip != NULL ? prog.interp : "", gsp);
 
     xl_signal_init();
+    /* An x86_64 guest on arm64 whose kernel has the 4 GiB window
+     * (kernel/config.h, OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB): Wine's top
+     * reserved area is then kept from it -- see syscall.c. Without the
+     * window Wine cannot do without that area, so it is left alone. */
+#if defined(__aarch64__)
+    if (g_xl_guest.elf_machine == 62 /* EM_X86_64 */) {
+        const long probe = host_mmap(0x100000000ULL, 0x10000u, 0, 0x22 | 0x100000 /* NOREPLACE */,
+                                     -1, 0);
+        if (probe == 0x100000000L) {
+            (void)host_munmap(0x100000000ULL, 0x10000u);
+            g_xl_keep_wine_top_area = 1;
+        }
+    }
+#endif
     guest_cpu_init(t, ip != NULL ? ip->entry : prog.entry, gsp);
+    if (dump_ok) {
+        xl_dump_start(dump_secs);
+    }
     xl_thread_loop(t);
 }

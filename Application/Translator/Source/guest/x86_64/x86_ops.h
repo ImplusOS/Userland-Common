@@ -169,6 +169,8 @@ static inline uint64_t x86_inc_dec(x86cpu_t *c, int sz, uint64_t a, bool dec)
 
 uint64_t x86_shift(x86cpu_t *c, int kind, int sz, uint64_t v, unsigned count);
 int x86_step(gthread_t *t, x86cpu_t *c);
+/* Run a thread that is in 32-bit code (x86cpu_t.mode32) until it leaves it. */
+int x86_run32(gthread_t *t);
 /* The three engines guest_run() (x86_jit.c) chooses between. */
 int x86_run_interp(gthread_t *t);
 int x86_run_blocks(gthread_t *t);

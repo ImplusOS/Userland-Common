@@ -194,6 +194,19 @@ void wm_taskbar_poll_ntp(wm_state_t *state)
         return;
     }
 
+    uint32_t src_ip = (uint32_t)buf[0] | ((uint32_t)buf[1] << 8u) |
+                      ((uint32_t)buf[2] << 16u) | ((uint32_t)buf[3] << 24u);
+    uint16_t src_port = (uint16_t)((uint16_t)buf[4] |
+                                   ((uint16_t)buf[5] << 8u));
+    uint8_t mode = (uint8_t)(buf[8] & 0x07u);
+    uint8_t stratum = buf[9];
+    if (src_ip != state->ntp.ntp_server_ip || src_port != 123u ||
+        (mode != 4u && mode != 5u) || stratum == 0u || stratum >= 16u) {
+        udp_unbind_port(state->ntp.ntp_local_port);
+        state->ntp.ntp_local_port = 0u;
+        return;
+    }
+
     uint32_t ntp_sec = ((uint32_t)buf[48] << 24u) | ((uint32_t)buf[49] << 16u) |
                        ((uint32_t)buf[50] << 8u) | (uint32_t)buf[51];
 
@@ -203,6 +216,12 @@ void wm_taskbar_poll_ntp(wm_state_t *state)
         return;
     }
     time_t unix_sec = (time_t)(ntp_sec - 2208988800u);
+
+    struct timespec corrected = {
+        .tv_sec = unix_sec,
+        .tv_nsec = 0,
+    };
+    (void)clock_settime(CLOCK_REALTIME, &corrected);
 
     state->ntp.ntp_base_sec = unix_sec;
     state->ntp.ntp_base_uptime_ms = get_uptime_ms();

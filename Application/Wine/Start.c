@@ -9,7 +9,9 @@
  * /Userland/Wine/Resource/launch.args; the first token is passed to wine as
  * the program name and the remaining tokens as its arguments. The file is
  * optional so the image remains useful without shipping proprietary PE
- * software. */
+ * software. A desktop entry can also name the program after the launcher's
+ * path -- PuTTY's does, with the Unix path of the putty.exe staged under
+ * /Userland/Wine/Programs/, which wine maps through its Z: drive. */
 #define WINE_DEFAULT_ARGS "winecfg.exe"
 #define WINE_LOADER_PATH "/usr/lib/wine/wine64"
 #define WINE_ARGS_FILE "/Userland/Wine/Resource/launch.args"

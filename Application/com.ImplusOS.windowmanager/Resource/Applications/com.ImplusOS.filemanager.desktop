@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[ja]=ファイル
+Comment=Browse, copy and open files and folders; run Windows programs through Wine
+Comment[ja]=ファイルとフォルダーの表示・コピー・整理と、Wine での Windows プログラムの実行
+Exec=/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF
+Icon=system-file-manager
+Categories=System;FileManager;Utility;
+MimeType=inode/directory;

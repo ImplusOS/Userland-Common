@@ -14,3 +14,9 @@ firefox.png
     https://www.mozilla.org/MPL/). Firefox's own window/product icon,
     unmodified -- it is what Icon=firefox in the entry names, and the shell
     only reads PNGs out of its own Resource/Icons/Apps.
+
+system-file-manager.png
+    The "folder" glyph of @material-design-icons/svg 0.14.13, round style
+    (Apache-2.0, the same set as Icons/md/), rasterised at 128 px by
+    Tools/svg2png.py and filled with the file manager's folder yellow
+    (#E8B23F). The icon of com.ImplusOS.filemanager.

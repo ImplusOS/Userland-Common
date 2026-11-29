@@ -80,7 +80,28 @@ typedef struct {
     uint16_t fop;
     uint64_t fip, fdp;
     uint64_t mm[8];         /* MMX (kept apart from the x87 stack) */
+    /* 32-bit compatibility mode, for Wine's WoW64: a 64-bit process that
+     * switches its code segment to the 32-bit one (0x23) with a far jump,
+     * far return or IRET runs 32-bit code there, and comes back to 0x33 the
+     * same way. Only the interpreter decodes 32-bit code; the block engine
+     * and the JIT hand a thread in this mode to it (x86_run32()). */
+    uint8_t  mode32;
+    uint16_t fs_sel, gs_sel;    /* selectors last loaded into FS / GS */
+    /* set_thread_area() descriptors (GDT entries 12..14, selectors 0x63,
+     * 0x6B, 0x73): per thread, as Linux keeps them, and inherited by a
+     * clone. Loading such a selector into FS sets fs_base to its base --
+     * how Wine points FS at the 32-bit TEB. */
+    uint32_t tls_base[3];
+    uint8_t  tls_used[3];
+    /* The 32-bit registers at the thread's last switch out of 32-bit code
+     * (a far transfer to 0x33 or a signal): where a WoW64 thread blocked in
+     * a system call left its 32-bit stack. Only XL_DUMP reads them. */
+    uint32_t last32_eip, last32_esp, last32_ebp;
 } x86cpu_t;
+
+#define X86_CS64 0x33u
+#define X86_CS32 0x23u
+#define X86_DS32 0x2Bu
 
 #define X86(t) ((x86cpu_t *)(void *)(t)->cpu)
 
@@ -152,6 +173,7 @@ typedef struct {
     uint8_t p66;
     uint8_t lock;
     uint8_t seg;        /* 0, 4 = FS, 5 = GS */
+    uint8_t m32;        /* decoding 32-bit (compatibility mode) code */
     uint8_t modrm;
     uint8_t mod;
     uint8_t reg;        /* with REX.R */

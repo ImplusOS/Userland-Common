@@ -133,6 +133,68 @@ xkbcomp compiling a full keymap 0.75 / 0.17 / 0.02 s. On arm64 ImplusOS
 (same host, HVF), block engine / JIT: the benchmark 1.22 / 0.048 s, the
 dash loop 7.6 / 0.26 s, xkbcomp 0.46 / 0.048 s.
 
+## 32-bit code (WoW64)
+
+Wine runs 32-bit Windows programs inside a 64-bit process, switching the
+CPU between 64-bit and compatibility mode (CS 0x33 / 0x23). The x86_64
+guest follows that: `x86cpu_t.mode32` is set by a far transfer, `iret` or
+`retf` to CS 0x23, and cleared by one back to 0x33. In 32-bit mode:
+
+- 0x40-0x4F are INC/DEC, ModRM 00/101 is an absolute address, addresses
+  wrap at 4 GiB, and the stack, near returns and indirect targets are 4
+  bytes;
+- the opcodes 64-bit mode removed (PUSHA/POPA, DAA..AAS, BOUND, LES/LDS,
+  INTO, AAM/AAD, SALC, the segment pushes and pops) are interpreted;
+- `int $0x80` emulates `set_thread_area`/`get_thread_area` for the three TLS
+  descriptors (selectors 0x63, 0x6b, 0x73), which is how Wine gives the
+  32-bit TEB its %fs; `syscall` is #UD;
+- the JIT translates 32-bit code into a second per-thread cache
+  (`gthread_t.engine32`), since the same bytes decode differently in the
+  two modes. Anything without a 32-bit translation runs through the
+  interpreter and ends the block. `XL_NOJIT32=1` runs all 32-bit code
+  through the interpreter (`x86_run32()`).
+
+MMX (the integer SIMD instructions without a prefix, on `mm[]`) is
+translated natively for what 32-bit OpenSSL runs most: PAND/PANDN/POR/PXOR,
+PADDQ/PSUBQ, the packed add/sub/compare/min/max/unpack/multiply ops that
+have a 64-bit NEON form, PSRLQ/PSLLQ by an immediate, MOVD and MOVQ to and
+from `mm`, PMULUDQ, PINSRW and PEXTRW (`mmx_plan()` / `e_mmx_native()` in
+`x86_jit.c`). OpenSSL picks these paths because CPUID reports SSE2 but no
+SSSE3, PCLMULQDQ or AES-NI. In Steam's bootstrapper they had been 3.7
+million helper calls a second, each spilling and reloading every guest
+register. Verify mode (`XL_JIT_DEBUG=v`) compares `mm[]` too.
+
+## Address space for Windows programs
+
+Guest and host share one address space, laid out by the kernel. On arm64
+that is the kernel's shadow windows below 4 GiB, the 4 GiB window, nothing
+else below 256 GiB, and the mmap arena from 1 TiB. When the kernel has the
+4 GiB window (one probe at start, `main.c`), the guest may not map Wine's
+top reserved area `[0x7ffffe000000, 0x7fffffff0000)`. `MAP_FIXED_NOREPLACE`
+there fails with `EEXIST` and `MAP_FIXED` with `ENOMEM` (`syscall.c`, the
+`C_mmap` case).
+
+- Wine serves ordinary memory from its reserved areas first. For a 64-bit
+  program built for high-entropy ASLR, it gives up the low ones at start
+  (`virtual_set_large_address_space()`).
+- That program's heap, stacks and file views then came from 128 TiB. The
+  64-bit Steam client keeps lock-free list nodes as
+  `(pointer << 21) | counter`, which allows 43 bits of address, and crashed
+  on its first one (a NULL+8 read in `rep movsq`). Windows hands out such
+  memory bottom-up, below 8 TiB.
+- Without the area, that memory comes from `mmap(NULL)`, the arena. What
+  Wine has to place above 4 GiB, searching upward from there, lands in the
+  4 GiB window: kernel stacks, and a 64-bit image whose preferred base is
+  taken.
+- Without the window, the same rule broke `wineboot`. Those searches have
+  nowhere to go, because 4 GiB is the identity map. So the rule applies
+  only when the probe finds the window.
+- A probe is refused as taken rather than as unavailable, so a top-down
+  search steps past the range instead of giving up its whole gap.
+
+`XL_TRACE_MMAP=2` logs every mapping that lands in the top area anyway, and
+Wine's fixed mappings of 1 MiB and more below 4 GiB.
+
 ## Debugging
 
 At run time (environment of the translated program):
@@ -141,6 +203,39 @@ At run time (environment of the translated program):
 - `XL_STRACE=1` — log every guest system call (canonical names, path
   arguments as strings) with its result; `XL_STRACE=2` also logs the call
   before it is made, which shows a call that blocks.
+- `XL_STRACE_MATCH=<text>` — strace only a process one of whose arguments
+  contains `<text>`: one Wine program out of the dozen processes a Wine
+  start makes, with the variable set for all of them. ASCII case is
+  ignored (Wine passes the command line as its starter typed it:
+  `steam.exe` for `Steam.exe`), and `a|b` matches either text. The other
+  `*_MATCH` switches work the same way.
+- `XL_TRACE_MMAP=1` — log file mappings of 1 MiB and up, and count refused
+  `MAP_FIXED_NOREPLACE` probes (a line every 100000): Wine searches for free
+  address space with them, 64 KiB at a time.
+- `XL_FAULT_LOG=1` — log faults near address 0 in 64-bit code with the
+  registers. Faults in 32-bit code are always logged, the first 16 per
+  thread (`wow64: fault`).
+- `XL_DUMP=<seconds>` — a watcher thread logs every guest thread each
+  `<seconds>`: the system calls it made since the last round (a thread
+  that should be idle but counts thousands is spinning), its 64-bit
+  registers (`rax` is the call it is blocked in, `rdi`..`r10` its
+  arguments), the frame-pointer chain and the top of its stack, and for a
+  WoW64 thread the 32-bit stack it left at its last switch out of 32-bit
+  code -- the return addresses into the Windows code that made the call.
+  The watcher blocks every signal, runs no guest code, and is started
+  again in a fork child (wineserver daemonizes). `XL_DUMP_MATCH=<text>`
+  limits it to matching processes. Resolving the addresses: the Wine
+  `+loaddll` channel gives the module bases. Each thread's line also lists
+  its most frequent system-call numbers, and `exit_group` dumps the exiting
+  thread (who called `ExitProcess`, from where).
+- `XL_DUMP_SAMPLE=1` — with `XL_DUMP`: between rounds the watcher samples
+  every thread each millisecond and reports per thread how often it was in
+  32-bit code, in 64-bit code or inside a system call, plus the busiest
+  4 KiB code pages. The PC is the one last written back (block exits,
+  helpers, calls), so a page means "around here".
+- `XL_WOW_BP=<hex>` / `XL_WOW_DUMP=<hex>` — with `XL_NOJIT32=1`: dump the
+  registers when 32-bit code reaches EIP `<hex>`, and memory at the given
+  address with them.
 
 A guest that dies of a signal it does not handle gets a line on stderr with
 the guest PC, the fault address and the registers; an unsupported
@@ -160,6 +255,13 @@ these narrow down which translation is at fault:
 - `XL_JIT_FBK=<lo>-<hi>`: instruction kinds `lo..hi` (the `K_*` enum in
   `x86_jit.c`) go to the interpreter. Running the program once per kind
   finds the kind whose translation is broken.
+- `XL_JIT32_FBK=<k>,<lo>-<hi>,...`: the same for 32-bit code only.
+  `1-61` leaves the JIT's 32-bit dispatch with nothing translated, which
+  tells a translation bug from one in the plumbing around it.
+- `XL_JIT_DEBUG_MATCH=<text>`: `XL_JIT_DEBUG` only for a process one of
+  whose arguments contains `<text>` (`v` makes a program far slower, and
+  Wine starts many). Before matching ignored case, `Steam.exe` matched
+  nothing: Steam is started as `steam.exe`.
 - `XL_JIT_SP=<lo>-<hi>`: the same for the native SSE plans (`SP_*`); those
   go through the interpreter's SSE helper instead.
 - `XL_JIT_FPC=<lo>-<hi>` (hex, offsets from the program's load address):
@@ -177,7 +279,11 @@ starts itself (AUTOSTART), whose environment cannot be set:
   guest spinning somewhere).
 - `-DXL_PROFILE` — at `exit_group`: trace entries, translations, uops per
   trace, and which instructions still went to the interpreter (with the
-  JIT, also the guest PCs that did so most often).
+  JIT, also the guest PCs that did so most often; 32-bit code's fallbacks
+  are counted too). With `XL_DUMP` set, every dump round also prints the
+  profile of the interval since the previous round. Rebuild from clean
+  (`rm -rf Build/<arch>/Obj/Translator`) when switching it on or off: the
+  objects do not depend on the flags.
 - `-DJX_CODE_SIZE=... -DJX_META_SIZE=...` — shrink the JIT's per-thread
   arenas (bytes) to exercise cache flushes.
 

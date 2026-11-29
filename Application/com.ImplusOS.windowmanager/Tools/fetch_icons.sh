@@ -27,6 +27,8 @@ close remove crop_square filter_none expand_less terminal edit
 arrow_back arrow_forward arrow_upward home refresh note_add file_open save
 delete content_copy content_cut content_paste check storage
 info warning error memory
+download create_new_folder drive_file_rename_outline image desktop_windows
+sort more_horiz chevron_right expand_more computer open_in_new folder_zip link
 "
 
 for name in $GLYPHS; do

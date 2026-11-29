@@ -392,6 +392,13 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
     case C_exit:
         xl_thread_exit(t, (int)a[0]);
     case C_exit_group:
+        /* XL_DUMP: who ended the process, and from where -- a Windows
+         * program's ExitProcess() reaches here with its 32-bit stack still
+         * recorded in the calling thread. */
+        if (xl_dump_active()) {
+            xl_log("[dump] exit_group(%d) from tid %d", (int)a[0], t->tid);
+            guest_dump_thread(t);
+        }
 #ifdef XL_PROFILE
         { extern void guest_prof_dump(void); guest_prof_dump(); }
 #endif
@@ -436,6 +443,26 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
         break;
 
     case C_mmap:
+        /* Wine's top reserved area, [0x7ffffe000000, 0x7fffffff0000), is kept
+         * from the guest when the kernel has the 4 GiB window (main.c). Wine
+         * serves ordinary memory from its reserved areas first, and for a
+         * 64-bit program built for high-entropy ASLR it gives up the low
+         * ones at start: that program's heap, stacks and file views then
+         * came from 128 TiB. Windows hands out such memory bottom-up, low,
+         * and programs pack pointers on that assumption -- the 64-bit Steam
+         * client keeps lock-free list nodes as (pointer << 21) | counter, 43
+         * bits of address, and crashed on its first one. Without the area
+         * Wine's overflow goes to mmap(NULL), the kernel's arena from 1 TiB,
+         * and what it must place above 4 GiB (kernel stacks, a 64-bit image
+         * whose preferred base is taken) to the 4 GiB window. A probe is
+         * refused as taken (EEXIST), so a top-down search steps past the
+         * range instead of giving up its whole gap. */
+        if (g_xl_keep_wine_top_area &&
+            (a[3] & (0x10u /* MAP_FIXED */ | 0x100000u /* MAP_FIXED_NOREPLACE */)) != 0u &&
+            a[0] < 0x7fffffff0000ULL && a[0] + a[1] > 0x7ffffe000000ULL && a[0] + a[1] > a[0]) {
+            return (a[3] & 0x100000u) != 0u ? -XL_EEXIST : -XL_ENOMEM;
+        }
+        /* fall through */
     case C_mprotect:
         /* x86 has no execute-only pages; the interpreter reads code. */
         if ((a[2] & PROT_EXEC) != 0u) {
@@ -488,6 +515,47 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
     case C_mmap: case C_mprotect: case C_munmap: case C_mremap: case C_madvise:
     case C_shmat: case C_shmdt:
         track_mapping(nr, in, r);
+        /* XL_TRACE_MMAP: refused MAP_FIXED_NOREPLACE probes, which is how
+         * Wine searches for free address space -- counted, not listed */
+        if (XL_UNLIKELY(g_xl_trace_mmap) && nr == C_mmap && (in[3] & 0x100000u) != 0u &&
+            r == -17) {
+            static unsigned long refused;
+            const unsigned long n = __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
+            if (n % 100000u == 0u) {
+                xl_log("mmap: %lu refused fixed probes (now at %lx, size %lx)", n,
+                       (unsigned long)in[0], (unsigned long)in[1]);
+            }
+        }
+        /* XL_TRACE_MMAP=2: fixed mappings of 1 MiB and more below 4 GiB --
+         * Wine's reservations of its low areas -- with their result, the
+         * first 200 per process */
+        if (XL_UNLIKELY(g_xl_trace_mmap >= 2) && nr == C_mmap && in[0] < 0x100000000ULL &&
+            in[1] >= 0x100000u && (in[3] & (0x10u | 0x100000u)) != 0u) {
+            static int shown;
+            if (__atomic_add_fetch(&shown, 1, __ATOMIC_RELAXED) <= 200) {
+                xl_log("mmap-low: %lx size %lx prot %lx flags %lx -> %ld", (unsigned long)in[0],
+                       (unsigned long)in[1], (unsigned long)in[2], (unsigned long)in[3], r);
+            }
+        }
+        /* XL_TRACE_MMAP=2: every mapping that lands in Wine's top reserved
+         * area [0x7ffffe000000, 0x7fffffff0000), with the guest code that
+         * asked -- what of a Windows program's memory ends up above 8 TiB */
+        if (XL_UNLIKELY(g_xl_trace_mmap >= 2) && (nr == C_mmap || nr == C_mremap) &&
+            (uint64_t)r >= 0x7ffffe000000ULL && (uint64_t)r < 0x7fffffff0000ULL) {
+            int m32 = 0;
+            const uint64_t pc = guest_sample_pc(t, &m32);
+            xl_log("mmap-top: %s %lx size %lx prot %lx flags %lx (rip %lx%s, sp %lx)",
+                   nr == C_mmap ? "mmap" : "mremap", (unsigned long)r,
+                   (unsigned long)(nr == C_mmap ? in[1] : in[2]), (unsigned long)in[2],
+                   (unsigned long)in[3], (unsigned long)pc, m32 ? " 32-bit" : "",
+                   (unsigned long)guest_sp(t));
+        }
+        if (XL_UNLIKELY(g_xl_trace_mmap) && nr == C_mmap && (int)in[4] >= 0 &&
+            in[1] >= 0x100000u) {
+            xl_log("mmap fd %d size %lx prot %lx flags %lx hint %lx -> %lx", (int)in[4],
+                   (unsigned long)in[1], (unsigned long)in[2], (unsigned long)in[3],
+                   (unsigned long)in[0], (unsigned long)r);
+        }
         break;
     default:
         break;
@@ -499,6 +567,13 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
 {
     if (XL_LIKELY(!g_xl_strace)) {
         return sys_inner(t, nr, a);
+    }
+    /* XL_STRACE_ONLY=<name,name,...>: only those calls */
+    if (g_xl_strace_only[0] | g_xl_strace_only[1] | g_xl_strace_only[2] | g_xl_strace_only[3] |
+        g_xl_strace_only[4] | g_xl_strace_only[5] | g_xl_strace_only[6] | g_xl_strace_only[7]) {
+        if (nr < 0 || nr >= 512 || (g_xl_strace_only[nr >> 6] & (1ull << (nr & 63))) == 0u) {
+            return sys_inner(t, nr, a);
+        }
     }
     uint64_t in[6];
     memcpy(in, a, sizeof(in));
@@ -515,6 +590,25 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
         break;
     default:
         break;
+    }
+    /* the second path of rename, link, symlink and their *at forms */
+    int pj = -1;
+    switch (nr) {
+    case 82: case 86: case 88: pj = 1; break;      /* rename link symlink */
+    case 264: case 265: case 316: pj = 3; break;   /* renameat linkat renameat2 */
+    case 266: pj = 2; break;                       /* symlinkat */
+    default: break;
+    }
+    char path2[96];
+    path2[0] = '\0';
+    if (pj >= 0 && in[pj] != 0u) {
+        const char *src = (const char *)(uintptr_t)in[pj];
+        size_t k = 0;
+        while (k + 1u < sizeof(path2) && src[k] != '\0') {
+            path2[k] = src[k];
+            ++k;
+        }
+        path2[k] = '\0';
     }
     char path[96];
     path[0] = '\0';
@@ -533,9 +627,10 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
                pi >= 0 ? " \"" : "", path, pi >= 0 ? "\"" : "");
     }
     long r = sys_inner(t, nr, a);
-    xl_log("%s(%lx, %lx, %lx, %lx, %lx, %lx)%s%s%s = %ld", xl_syscall_name(nr),
+    xl_log("%s(%lx, %lx, %lx, %lx, %lx, %lx)%s%s%s%s%s%s = %ld", xl_syscall_name(nr),
            in[0], in[1], in[2], in[3], in[4], in[5],
-           pi >= 0 ? " \"" : "", path, pi >= 0 ? "\"" : "", r);
+           pi >= 0 ? " \"" : "", path, pi >= 0 ? "\"" : "",
+           pj >= 0 ? " -> \"" : "", path2, pj >= 0 ? "\"" : "", r);
     return r;
 }
 

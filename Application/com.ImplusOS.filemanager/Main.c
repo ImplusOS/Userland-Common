@@ -1,0 +1,1197 @@
+/*
+ * com.ImplusOS.filemanager -- ファイル, a file manager in the shape of
+ * Windows 11's File Explorer.
+ *
+ * A navigation pane of places (home, downloads, Wine's C: drive, the whole
+ * machine), an address bar of clickable breadcrumbs that turns into a text
+ * field (Ctrl+L), a search box that filters the folder as you type, a
+ * command bar (new, cut / copy / paste / rename / delete, sort, view), a
+ * details view with sortable columns or a large-icon view, a preview pane,
+ * right-click menus, a properties dialog, multiple selection (Ctrl / Shift
+ * click, Ctrl+A) and Explorer's keyboard shortcuts.
+ *
+ * Opening something does what it should on this system:
+ *
+ *   folder              opens it here
+ *   Windows program     runs it through Wine (/Userland/Wine/Wine.ELF),
+ *   (.exe .msi .bat)    msiexec /i for a package, cmd /c for a batch file.
+ *                       A 32-bit program is flagged first: it runs through
+ *                       Wine's WoW64, slowly, and not every one works.
+ *   ImplusOS program    (*.ELF) is started
+ *   Linux program       (ELF without a suffix) runs in a window through the
+ *                       generic X11 host, com.ImplusOS.linuxapp
+ *   text, picture       shows in the preview pane (there is no editor or
+ *                       image viewer on the system)
+ *
+ * This is also what /usr/bin/xdg-open (XdgOpen) starts when a Linux
+ * program -- Chromium's "Show in folder" -- asks for a folder or file:
+ * the launch argument is a path, and a file's folder is opened with the
+ * file selected.
+ *
+ * The folder is listed again every 1.5 s while it is on a writable
+ * filesystem, so a finishing download appears without F5.
+ *
+ * Source map: FM.h.
+ */
+
+#include "FM.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "Process.h"
+#include "Serial.h"
+#include "Window.h"
+#include "Input.h"
+
+#include "../../../Kernel/Source/include/kernel/keycodes.h"
+
+fm_state_t g;
+
+#define RELIST_MS        1500u
+#define DOUBLE_CLICK_MS  500u
+#define TYPEAHEAD_MS     1000u
+#define FOLDER_SCAN_MAX  5000u
+
+/* ------------------------------------------------------------ places */
+
+static fm_place_t g_places[10];
+static uint32_t   g_place_count;
+static char       g_home[FM_PATH_MAX] = "/tmp";
+static char       g_downloads[FM_PATH_MAX] = "/tmp/Downloads";
+
+uint32_t fm_place_count(void) { return g_place_count; }
+const fm_place_t *fm_place(uint32_t i) { return i < g_place_count ? &g_places[i] : NULL; }
+
+static void add_place(const char *label, ui_icon_t icon, uint32_t color, const char *path, bool rule)
+{
+    if (g_place_count >= sizeof(g_places) / sizeof(g_places[0])) return;
+    fm_place_t *p = &g_places[g_place_count++];
+    snprintf(p->label, sizeof(p->label), "%s", label);
+    p->icon = icon;
+    p->color = color;
+    snprintf(p->path, sizeof(p->path), "%s", path);
+    p->rule = rule;
+}
+
+/* Where Linux programs keep their files: the Chromium launcher gives them a
+ * persistent /home/implus when the system disk is writable and /tmp on the
+ * live media (Chromium/Start.c); a browser download lands in
+ * <home>/Downloads either way. */
+static void init_places(void)
+{
+    bool is_dir = false;
+    if (fm_path_exists("/home/implus", &is_dir) && is_dir) snprintf(g_home, sizeof(g_home), "/home/implus");
+    fm_join(g_home, "Downloads", g_downloads, sizeof(g_downloads));
+    uint32_t text = fm_theme()->text_dim;
+    add_place("ホーム", UI_ICON_HOME, text, g_home, false);
+    add_place("ダウンロード", UI_ICON_DOWNLOAD, 0xFF3FA66Bu, g_downloads, false);
+    add_place("Wine (C:)", UI_ICON_DRIVE, 0xFF2F7DD1u, "/tmp/wine/drive_c", false);
+    add_place("PC", UI_ICON_COMPUTER, text, "/", true);
+    add_place("アプリケーション", UI_ICON_APPS, 0xFF7A5BC7u, "/Userland", false);
+    if (strcmp(g_home, "/tmp") != 0) add_place("一時ファイル (/tmp)", UI_ICON_FOLDER, 0xFFE8B23Fu, "/tmp", false);
+    add_place("Linux プログラム", UI_ICON_TERMINAL, text, "/usr/bin", false);
+}
+
+const char *fm_folder_display_name(const char *path)
+{
+    for (uint32_t i = 0; i < g_place_count; ++i)
+        if (strcmp(g_places[i].path, path) == 0) return g_places[i].label;
+    if (strcmp(path, "/") == 0) return "PC";
+    return fm_basename(path);
+}
+
+/* ------------------------------------------------------------ status */
+
+void fm_status(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g.message, sizeof(g.message), fmt, ap);
+    va_end(ap);
+    g.message_ms = get_uptime_ms();
+    ui_redraw();
+}
+
+static void show_message(const char *title, const char *l1, const char *l2, ui_icon_t icon,
+                         uint32_t icon_color)
+{
+    memset(&g.dlg, 0, sizeof(g.dlg));
+    g.dlg.kind = DLG_MESSAGE;
+    snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", title);
+    if (l1) snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", l1);
+    if (l2) snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", l2);
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "OK");
+    g.dlg.icon = icon;
+    g.dlg.icon_color = icon_color;
+}
+
+/* ------------------------------------------------------------ navigation */
+
+static void update_title(void)
+{
+    char t[FM_NAME_MAX + 32];
+    snprintf(t, sizeof(t), "%s - ファイル", fm_folder_display_name(g.cwd));
+    (void)window_set_title(g.app->window, t);
+}
+
+/* Returns false when `path` is not a folder that can be listed. */
+static bool navigate(const char *path, bool push)
+{
+    char clean[FM_PATH_MAX];
+    fm_clean_path(path, clean, sizeof(clean));
+    bool is_dir = false;
+    if (strcmp(clean, "/") != 0 && (!fm_path_exists(clean, &is_dir) || !is_dir)) {
+        fm_status("フォルダーが見つかりません: %s", clean);
+        return false;
+    }
+    bool same = strcmp(clean, g.cwd) == 0;
+    if (!same) {
+        fm_edit_set(&g.search, "");
+        if (g.focus == FOCUS_RENAME) g.focus = FOCUS_LIST;
+    }
+    if (!fm_load(clean)) {
+        fm_status("フォルダーを開けません: %s", clean);
+        return false;
+    }
+    if (push && !same) {
+        g.hist_n = g.hist_i + 1;
+        if (g.hist_n >= FM_HIST_MAX) {
+            memmove(&g.hist[0], &g.hist[1], sizeof(g.hist[0]) * (FM_HIST_MAX - 1));
+            g.hist_n = FM_HIST_MAX - 1;
+            g.hist_i = g.hist_n - 1;
+        }
+        snprintf(g.hist[g.hist_n], FM_PATH_MAX, "%s", clean);
+        g.hist_i = g.hist_n;
+        ++g.hist_n;
+    }
+    g.relist_ms = get_uptime_ms();
+    g.message[0] = '\0';
+    update_title();
+    ui_redraw();
+    return true;
+}
+
+static void go_back(void)
+{
+    if (g.hist_i > 0 && navigate(g.hist[g.hist_i - 1], false)) --g.hist_i;
+}
+
+static void go_forward(void)
+{
+    if (g.hist_i + 1 < g.hist_n && navigate(g.hist[g.hist_i + 1], false)) ++g.hist_i;
+}
+
+static void go_up(void)
+{
+    if (strcmp(g.cwd, "/") == 0) return;
+    char child[FM_NAME_MAX];
+    snprintf(child, sizeof(child), "%s", fm_basename(g.cwd));
+    char parent[FM_PATH_MAX];
+    fm_parent(g.cwd, parent, sizeof(parent));
+    if (navigate(parent, true)) {
+        /* land on the folder just left, as Explorer does */
+        int32_t v = fm_find_view_index(child);
+        if (v >= 0) fm_select_only(v);
+    }
+}
+
+/* ------------------------------------------------------------ launching */
+
+static bool needs_quotes(const char *s)
+{
+    for (; *s; ++s) if (*s == ' ' || *s == '\t') return true;
+    return false;
+}
+
+/* Wine.ELF's argument: [prefix ]path, the path quoted when it has a space
+ * (the kernel keeps a "quoted word" together when it builds argv). */
+static void launch_wine(const char *path, const char *prefix)
+{
+    if (!fm_path_exists(FM_WINE_LAUNCHER, NULL)) {
+        show_message("Wine がありません", "このイメージには Wine が含まれていません。", NULL,
+                     UI_ICON_ERROR, 0xFFC42B1Cu);
+        return;
+    }
+    char arg[FM_PATH_MAX + 64];
+    const char *q = needs_quotes(path) ? "\"" : "";
+    snprintf(arg, sizeof(arg), "%s%s%s%s%s", prefix ? prefix : "", prefix ? " " : "", q, path, q);
+    int32_t pid = process_spawn_with_arg(FM_WINE_LAUNCHER, arg);
+    if (pid < 0) {
+        fm_status("Wine を起動できませんでした");
+        return;
+    }
+    serial_write_string("[filemanager] wine: ");
+    serial_write_string(arg);
+    serial_write_string("\n");
+    fm_status("Wine で %s を起動しています… (初回は Wine の準備に数分かかります)", fm_basename(path));
+}
+
+static void show_in_preview(fm_entry_t *e)
+{
+    (void)e;
+    if (!g.show_preview) g.show_preview = true;
+    fm_status("プレビュー ウィンドウに表示しています (このファイルを編集するアプリはありません)");
+}
+
+static void ask_win32(const char *path)
+{
+    memset(&g.dlg, 0, sizeof(g.dlg));
+    g.dlg.kind = DLG_WIN32;
+    snprintf(g.dlg.path, sizeof(g.dlg.path), "%s", path);
+    snprintf(g.dlg.title, sizeof(g.dlg.title), "32 ビットの Windows プログラムです");
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s は x86 (32 ビット) 用です。",
+             fm_basename(path));
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]),
+             "Wine の WoW64 で実行します。64 ビットのプログラムより");
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]),
+             "起動と動作が遅く、動かないプログラムもあります。");
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "実行");
+    snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "キャンセル");
+    g.dlg.icon = UI_ICON_INFO;
+    g.dlg.icon_color = 0xFF3A7BD5u;
+}
+
+static void open_entry(fm_entry_t *e, bool force_wine)
+{
+    char full[FM_PATH_MAX];
+    fm_join(g.cwd, e->name, full, sizeof(full));
+    if (e->is_dir) { (void)navigate(full, true); return; }
+    switch ((fm_kind_t)e->kind) {
+    case KIND_WIN_EXE: {
+        fm_pe_info_t pe;
+        if (!force_wine && fm_read_pe(full, &pe) && pe.machine == 0x014c) { ask_win32(full); return; }
+        launch_wine(full, NULL);
+        return;
+    }
+    case KIND_WIN_MSI:   launch_wine(full, "msiexec.exe /i"); return;
+    case KIND_WIN_BATCH: launch_wine(full, "cmd.exe /c"); return;
+    case KIND_NATIVE_APP:
+        if (process_spawn(full) < 0) fm_status("%s を起動できませんでした", e->name);
+        else fm_status("%s を起動しました", e->name);
+        return;
+    case KIND_TEXT:
+    case KIND_DESKTOP:
+    case KIND_IMAGE:
+        show_in_preview(e);
+        return;
+    default:
+        break;
+    }
+    if (force_wine) { launch_wine(full, NULL); return; }
+    if (fm_is_elf(full)) {
+        if (needs_quotes(full)) { fm_status("スペースを含むパスの Linux プログラムは起動できません"); return; }
+        if (process_spawn_with_arg(FM_LINUX_HOST, full) < 0) fm_status("%s を起動できませんでした", e->name);
+        else fm_status("%s を Linux プログラムとして起動しました", e->name);
+        return;
+    }
+    if (!strchr(e->name, '.')) { show_in_preview(e); return; }
+    fm_status("%s を開くアプリがありません", e->name);
+}
+
+static void open_selection(bool force_wine)
+{
+    fm_entry_t *one = fm_single_selection();
+    if (!one) one = fm_view_entry(g.focus_index);
+    uint32_t n = fm_selected_count(NULL);
+    if (n <= 1) { if (one) open_entry(one, force_wine); return; }
+    /* several: start every file, open no folder (Explorer opens each folder
+     * in a window of its own; one window per folder here too) */
+    for (uint32_t v = 0; v < g.view_count; ++v) {
+        fm_entry_t *e = &g.entries[g.view[v]];
+        if (!e->selected) continue;
+        if (e->is_dir) {
+            char full[FM_PATH_MAX];
+            fm_join(g.cwd, e->name, full, sizeof(full));
+            (void)process_spawn_with_arg(FM_SELF, full);
+        } else {
+            open_entry(e, force_wine);
+        }
+    }
+}
+
+/* ------------------------------------------------------------ rename, new */
+
+static void begin_rename(fm_entry_t *e)
+{
+    if (!e || !g.cwd_writable) {
+        if (e) fm_status("このフォルダーは読み取り専用です");
+        return;
+    }
+    snprintf(g.rename_from, sizeof(g.rename_from), "%s", e->name);
+    fm_edit_set(&g.rename, e->name);
+    /* select the name without its extension, as Explorer does */
+    const char *dot = e->is_dir ? NULL : strrchr(e->name, '.');
+    g.rename.anchor = 0;
+    g.rename.caret = (dot && dot != e->name) ? (uint32_t)(dot - e->name) : g.rename.len;
+    g.focus = FOCUS_RENAME;
+    g.ensure_visible = true;
+}
+
+static void cancel_rename(void)
+{
+    if (g.focus == FOCUS_RENAME) g.focus = FOCUS_LIST;
+}
+
+static void commit_rename(void)
+{
+    if (g.focus != FOCUS_RENAME) return;
+    g.focus = FOCUS_LIST;
+    char name[FM_NAME_MAX];
+    const char *s = g.rename.buf;
+    while (*s == ' ') ++s;
+    snprintf(name, sizeof(name), "%s", s);
+    size_t n = strlen(name);
+    while (n > 0 && name[n - 1] == ' ') name[--n] = '\0';
+    if (strcmp(name, g.rename_from) == 0) return;
+    if (!name[0] || strchr(name, '/') || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        show_message("名前を変更できません", "ファイル名に / は使えません。空の名前、\".\"、\"..\" も使えません。",
+                     NULL, UI_ICON_ERROR, 0xFFC42B1Cu);
+        return;
+    }
+    int32_t v = fm_find_view_index(g.rename_from);
+    fm_entry_t *e = fm_view_entry(v);
+    if (!e) return;
+    char src[FM_PATH_MAX], dst[FM_PATH_MAX];
+    fm_join(g.cwd, g.rename_from, src, sizeof(src));
+    fm_join(g.cwd, name, dst, sizeof(dst));
+    if (fm_path_exists(dst, NULL) && strcasecmp(name, g.rename_from) != 0) {
+        show_message("名前を変更できません", "同じ名前のファイルまたはフォルダーが既にあります。", name,
+                     UI_ICON_ERROR, 0xFFC42B1Cu);
+        return;
+    }
+    bool is_dir = e->is_dir != 0;
+    if (!fm_move_one(src, dst, is_dir)) {
+        fm_status("名前を変更できませんでした: %s", g.rename_from);
+        return;
+    }
+    if (!is_dir) {
+        (void)fm_relist(true);
+        int32_t nv = fm_find_view_index(name);
+        if (nv >= 0) fm_select_only(nv);
+    }
+}
+
+static void new_item(bool folder)
+{
+    if (!g.cwd_writable) { fm_status("このフォルダーには作成できません (読み取り専用)"); return; }
+    const char *base = folder ? "新しいフォルダー" : "新しいテキスト ドキュメント.txt";
+    char name[FM_NAME_MAX], full[FM_PATH_MAX];
+    if (!fm_unique_name(g.cwd, base, false, name, sizeof(name))) return;
+    fm_join(g.cwd, name, full, sizeof(full));
+    if (folder) {
+        if (file_mkdir(full) < 0) { fm_status("フォルダーを作成できませんでした"); return; }
+    } else {
+        int32_t fd = file_creat(full);
+        if (fd < 0) { fm_status("ファイルを作成できませんでした"); return; }
+        file_close(fd);
+    }
+    fm_edit_set(&g.search, "");
+    (void)fm_relist(true);
+    int32_t v = fm_find_view_index(name);
+    if (v >= 0) {
+        fm_select_only(v);
+        begin_rename(fm_view_entry(v));
+    }
+}
+
+/* ------------------------------------------------------------ dialogs */
+
+static void ask_delete(void)
+{
+    uint64_t bytes = 0;
+    uint32_t n = fm_selected_count(&bytes);
+    if (n == 0) return;
+    if (!g.cwd_writable) { fm_status("このフォルダーからは削除できません (読み取り専用)"); return; }
+    memset(&g.dlg, 0, sizeof(g.dlg));
+    g.dlg.kind = DLG_DELETE;
+    fm_entry_t *one = fm_single_selection();
+    if (n == 1 && one) {
+        snprintf(g.dlg.title, sizeof(g.dlg.title), "%s を完全に削除しますか？",
+                 one->is_dir ? "このフォルダー" : "このファイル");
+        snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", one->name);
+    } else {
+        snprintf(g.dlg.title, sizeof(g.dlg.title), "%u 個の項目を完全に削除しますか？", n);
+    }
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]),
+             "ごみ箱はありません。削除した項目は元に戻せません。");
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "削除");
+    snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "キャンセル");
+    g.dlg.danger = true;
+    g.dlg.icon = UI_ICON_TRASH;
+    g.dlg.icon_color = 0xFFC42B1Cu;
+}
+
+static void folder_totals(const char *dir, uint32_t depth, uint32_t *files, uint32_t *dirs,
+                          uint64_t *bytes, uint32_t *seen)
+{
+    if (depth > 32 || *seen >= FOLDER_SCAN_MAX) return;
+    int32_t d = file_opendir(dir);
+    if (d < 0) return;
+    file_dirent_t de;
+    while (file_readdir(d, &de) > 0 && *seen < FOLDER_SCAN_MAX) {
+        de.name[sizeof(de.name) - 1] = '\0';
+        if (!de.name[0] || strcmp(de.name, ".") == 0 || strcmp(de.name, "..") == 0) continue;
+        ++*seen;
+        if (de.is_dir) {
+            ++*dirs;
+            char sub[FM_PATH_MAX];
+            fm_join(dir, de.name, sub, sizeof(sub));
+            folder_totals(sub, depth + 1, files, dirs, bytes, seen);
+        } else {
+            ++*files;
+            *bytes += de.size;
+        }
+    }
+    file_closedir(d);
+}
+
+static void prop(const char *k, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void prop(const char *k, const char *fmt, ...)
+{
+    if (g.dlg.lines >= FM_DLG_LINES) return;
+    snprintf(g.dlg.key[g.dlg.lines], sizeof(g.dlg.key[0]), "%s", k);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g.dlg.line[g.dlg.lines], sizeof(g.dlg.line[0]), fmt, ap);
+    va_end(ap);
+    ++g.dlg.lines;
+}
+
+static void prop_times(const char *path)
+{
+    file_info_t info;
+    if (file_get_info(path, &info, 0) < 0 || !(info.flags & FILE_INFO_TIMES_REAL)) return;
+    char t[64];
+    if (info.flags & FILE_INFO_HAS_BTIME) { fm_format_time(info.btime_sec, t, sizeof(t)); prop("作成日時", "%s", t); }
+    fm_format_time(info.mtime_sec, t, sizeof(t));
+    prop("更新日時", "%s", t);
+    fm_format_time(info.atime_sec, t, sizeof(t));
+    prop("アクセス日時", "%s", t);
+    if (info.flags & FILE_INFO_HAS_MODE) {
+        char m[16];
+        static const char rwx[] = "rwxrwxrwx";
+        for (int i = 0; i < 9; ++i) m[i] = (info.mode & (1u << (8 - i))) ? rwx[i] : '-';
+        m[9] = '\0';
+        prop("アクセス許可", "%s (%03o)", m, info.mode & 0777u);
+    }
+    if (info.flags & FILE_INFO_SYMLINK) prop("リンク先", "%s", info.link_target);
+}
+
+static void show_properties(const char *dir, fm_entry_t *e)
+{
+    memset(&g.dlg, 0, sizeof(g.dlg));
+    g.dlg.kind = DLG_PROPERTIES;
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "OK");
+    char full[FM_PATH_MAX], sz[64], kb[96];
+    uint64_t bytes = 0;
+    uint32_t n = e ? 1u : fm_selected_count(&bytes);
+    if (e == NULL && n > 1) {
+        snprintf(g.dlg.title, sizeof(g.dlg.title), "%u 個の項目のプロパティ", n);
+        g.dlg.icon = UI_ICON_COPY;
+        prop("場所", "%s", g.cwd);
+        uint32_t files = 0, dirs = 0, seen = 0;
+        for (uint32_t v = 0; v < g.view_count; ++v) {
+            fm_entry_t *s = &g.entries[g.view[v]];
+            if (!s->selected) continue;
+            if (s->is_dir) {
+                ++dirs;
+                fm_join(g.cwd, s->name, full, sizeof(full));
+                folder_totals(full, 0, &files, &dirs, &bytes, &seen);
+            } else {
+                ++files;
+            }
+        }
+        fm_format_size_exact(bytes, sz, sizeof(sz));
+        prop("サイズ", "%s%s", sz, seen >= FOLDER_SCAN_MAX ? " 以上" : "");
+        prop("内容", "ファイル %u 個、フォルダー %u 個", files, dirs);
+        return;
+    }
+    if (e == NULL) {
+        /* the folder on screen itself */
+        snprintf(full, sizeof(full), "%s", dir);
+        snprintf(g.dlg.title, sizeof(g.dlg.title), "%s のプロパティ", fm_folder_display_name(dir));
+        g.dlg.icon = UI_ICON_FOLDER;
+        g.dlg.icon_color = fm_kind_color(KIND_FOLDER);
+        prop("種類", "ファイル フォルダー");
+        prop("場所", "%s", full);
+    } else {
+        fm_join(dir, e->name, full, sizeof(full));
+        snprintf(g.dlg.title, sizeof(g.dlg.title), "%s のプロパティ", e->name);
+        g.dlg.icon = fm_kind_icon((fm_kind_t)e->kind);
+        g.dlg.icon_color = fm_kind_color((fm_kind_t)e->kind);
+        prop("種類", "%s", fm_kind_label(e, kb, sizeof(kb)));
+        prop("場所", "%s", dir);
+    }
+    bool is_dir = e == NULL || e->is_dir;
+    if (is_dir) {
+        uint32_t files = 0, dirs = 0, seen = 0;
+        folder_totals(full, 0, &files, &dirs, &bytes, &seen);
+        fm_format_size_exact(bytes, sz, sizeof(sz));
+        prop("サイズ", "%s%s", sz, seen >= FOLDER_SCAN_MAX ? " 以上" : "");
+        prop("内容", "ファイル %u 個、フォルダー %u 個%s", files, dirs,
+             seen >= FOLDER_SCAN_MAX ? " 以上" : "");
+    } else {
+        fm_format_size_exact(e->size, sz, sizeof(sz));
+        prop("サイズ", "%s", sz);
+        if (e->kind == KIND_WIN_EXE) {
+            fm_pe_info_t pe;
+            if (fm_read_pe(full, &pe)) {
+                prop("対象 CPU", "%s%s", fm_pe_machine_label(pe.machine),
+                     pe.machine == 0x014c ? " — この Wine では実行不可" : "");
+                if (pe.installer) prop("インストーラー", "%s", pe.installer_name);
+                else if (pe.dotnet) prop("ランタイム", ".NET");
+            }
+        }
+    }
+    prop_times(full);
+    bool writable = g.cwd_writable;
+    prop("属性", "%s", writable ? "読み書き可能" : "読み取り専用 (書き込みできないメディア)");
+}
+
+static void dialog_answer(bool confirm)
+{
+    fm_dialog_t kind = g.dlg.kind;
+    char path[FM_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", g.dlg.path);
+    g.dlg.kind = DLG_NONE;
+    if (!confirm) return;
+    if (kind == DLG_DELETE) fm_delete_selection();
+    else if (kind == DLG_WIN32) launch_wine(path, NULL);
+}
+
+/* ------------------------------------------------------------ commands */
+
+bool fm_command_enabled(fm_cmd_t cmd)
+{
+    uint32_t n = fm_selected_count(NULL);
+    bool busy = fm_job_active();
+    switch (cmd) {
+    case CMD_CUT:
+    case CMD_DELETE:      return n > 0 && g.cwd_writable && !busy;
+    case CMD_COPY:        return n > 0;
+    case CMD_PASTE:       return g.clip_count > 0 && g.cwd_writable && !busy;
+    case CMD_RENAME:      return n == 1 && g.cwd_writable && !busy;
+    case CMD_NEW_MENU:
+    case CMD_NEW_FOLDER:
+    case CMD_NEW_TEXT:    return g.cwd_writable;
+    case CMD_OPEN:
+    case CMD_PROPERTIES:  return n > 0;
+    case CMD_OPEN_WITH_WINE: return n == 1;
+    default:              return true;
+    }
+}
+
+static void menu_add(const char *label, ui_icon_t icon, fm_cmd_t cmd, bool check, bool rule)
+{
+    if (g.menu_count >= FM_MENU_MAX) return;
+    fm_menu_item_t *m = &g.menu[g.menu_count++];
+    m->label = label;
+    m->icon = icon;
+    m->cmd = cmd;
+    m->enabled = fm_command_enabled(cmd);
+    m->check = check;
+    m->rule = rule;
+}
+
+/* which: CMD_NEW_MENU / CMD_SORT_MENU / CMD_VIEW_MENU / CMD_MORE_MENU for a
+ * command-bar dropdown, CMD_OPEN for an item's context menu, CMD_NONE for
+ * the folder background's. */
+void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
+{
+    g.menu_count = 0;
+    g.menu_x = x;
+    g.menu_y = y;
+    switch (which) {
+    case CMD_NEW_MENU:
+        menu_add("フォルダー", UI_ICON_FOLDER, CMD_NEW_FOLDER, false, false);
+        menu_add("テキスト ドキュメント", UI_ICON_FILE, CMD_NEW_TEXT, false, false);
+        break;
+    case CMD_SORT_MENU:
+        menu_add("名前", UI_ICON_NONE, CMD_SORT_NAME, g.sort == SORT_NAME, false);
+        menu_add("更新日時", UI_ICON_NONE, CMD_SORT_MTIME, g.sort == SORT_MTIME, false);
+        menu_add("種類", UI_ICON_NONE, CMD_SORT_KIND, g.sort == SORT_KIND, false);
+        menu_add("サイズ", UI_ICON_NONE, CMD_SORT_SIZE, g.sort == SORT_SIZE, false);
+        menu_add("昇順", UI_ICON_NONE, CMD_SORT_ASC, !g.sort_desc, true);
+        menu_add("降順", UI_ICON_NONE, CMD_SORT_DESC, g.sort_desc, false);
+        break;
+    case CMD_VIEW_MENU:
+        menu_add("詳細", UI_ICON_MENU, CMD_VIEW_DETAILS, g.view_mode == VIEW_DETAILS, false);
+        menu_add("大アイコン", UI_ICON_APPS, CMD_VIEW_ICONS, g.view_mode == VIEW_ICONS, false);
+        menu_add("プレビュー ウィンドウ", UI_ICON_INFO, CMD_TOGGLE_PREVIEW, g.show_preview, true);
+        menu_add("隠しファイル", UI_ICON_NONE, CMD_TOGGLE_HIDDEN, g.show_hidden, false);
+        break;
+    case CMD_MORE_MENU:
+        menu_add("すべて選択", UI_ICON_CHECK, CMD_SELECT_ALL, false, false);
+        menu_add("選択解除", UI_ICON_CLOSE, CMD_SELECT_NONE, false, false);
+        menu_add("選択の切り替え", UI_ICON_NONE, CMD_INVERT_SELECTION, false, false);
+        menu_add("このフォルダーのプロパティ", UI_ICON_INFO, CMD_PROPERTIES_FOLDER, false, true);
+        break;
+    case CMD_OPEN: {
+        fm_entry_t *one = fm_single_selection();
+        bool exe = one && !one->is_dir &&
+                   (one->kind == KIND_WIN_EXE || one->kind == KIND_WIN_MSI || one->kind == KIND_WIN_BATCH);
+        menu_add("開く", UI_ICON_FOLDER_OPEN, CMD_OPEN, false, false);
+        if (one && one->is_dir)
+            menu_add("新しいウィンドウで開く", UI_ICON_OPEN_EXTERNAL, CMD_OPEN_IN_NEW_WINDOW, false, false);
+        if (exe || (one && !one->is_dir && one->kind == KIND_FILE))
+            menu_add("Wine で実行", UI_ICON_PROGRAM, CMD_OPEN_WITH_WINE, false, false);
+        menu_add("切り取り", UI_ICON_CUT, CMD_CUT, false, true);
+        menu_add("コピー", UI_ICON_COPY, CMD_COPY, false, false);
+        menu_add("貼り付け", UI_ICON_PASTE, CMD_PASTE, false, false);
+        menu_add("名前の変更", UI_ICON_RENAME, CMD_RENAME, false, true);
+        menu_add("削除", UI_ICON_TRASH, CMD_DELETE, false, false);
+        menu_add("プロパティ", UI_ICON_INFO, CMD_PROPERTIES, false, true);
+        break;
+    }
+    default:
+        menu_add("表示", UI_ICON_NONE, CMD_VIEW_MENU, false, false);
+        menu_add("並べ替え", UI_ICON_SORT, CMD_SORT_MENU, false, false);
+        menu_add("最新の情報に更新", UI_ICON_REFRESH, CMD_REFRESH, false, false);
+        menu_add("貼り付け", UI_ICON_PASTE, CMD_PASTE, false, true);
+        menu_add("新しいフォルダー", UI_ICON_NEW_FOLDER, CMD_NEW_FOLDER, false, true);
+        menu_add("新しいテキスト ドキュメント", UI_ICON_FILE, CMD_NEW_TEXT, false, false);
+        menu_add("プロパティ", UI_ICON_INFO, CMD_PROPERTIES_FOLDER, false, true);
+        break;
+    }
+    g.menu_open = g.menu_count > 0;
+}
+
+static void set_sort(fm_sort_t s, bool desc)
+{
+    g.sort = s;
+    g.sort_desc = desc;
+    fm_rebuild_view();
+}
+
+void fm_run_command(fm_cmd_t cmd)
+{
+    g.menu_open = false;
+    if (cmd != CMD_RENAME && g.focus == FOCUS_RENAME) commit_rename();
+    if (!fm_command_enabled(cmd)) return;
+    switch (cmd) {
+    case CMD_OPEN:            open_selection(false); break;
+    case CMD_OPEN_WITH_WINE:  open_selection(true); break;
+    case CMD_OPEN_IN_NEW_WINDOW: {
+        fm_entry_t *e = fm_single_selection();
+        if (e && e->is_dir) {
+            char full[FM_PATH_MAX];
+            fm_join(g.cwd, e->name, full, sizeof(full));
+            (void)process_spawn_with_arg(FM_SELF, full);
+        }
+        break;
+    }
+    case CMD_CUT:             fm_clipboard_set(true); break;
+    case CMD_COPY:            fm_clipboard_set(false); break;
+    case CMD_PASTE:           fm_paste(); break;
+    case CMD_RENAME:          begin_rename(fm_single_selection()); break;
+    case CMD_DELETE:          ask_delete(); break;
+    case CMD_NEW_FOLDER:      new_item(true); break;
+    case CMD_NEW_TEXT:        new_item(false); break;
+    case CMD_SORT_NAME:       set_sort(SORT_NAME, g.sort_desc); break;
+    case CMD_SORT_MTIME:      set_sort(SORT_MTIME, g.sort_desc); break;
+    case CMD_SORT_KIND:       set_sort(SORT_KIND, g.sort_desc); break;
+    case CMD_SORT_SIZE:       set_sort(SORT_SIZE, g.sort_desc); break;
+    case CMD_SORT_ASC:        set_sort(g.sort, false); break;
+    case CMD_SORT_DESC:       set_sort(g.sort, true); break;
+    case CMD_VIEW_DETAILS:    g.view_mode = VIEW_DETAILS; g.scroll = 0; g.ensure_visible = true; break;
+    case CMD_VIEW_ICONS:      g.view_mode = VIEW_ICONS; g.scroll = 0; g.ensure_visible = true; break;
+    case CMD_TOGGLE_PREVIEW:  g.show_preview = !g.show_preview; break;
+    case CMD_TOGGLE_HIDDEN:   g.show_hidden = !g.show_hidden; fm_rebuild_view(); break;
+    case CMD_SELECT_ALL:      fm_select_all(true); break;
+    case CMD_SELECT_NONE:     fm_select_all(false); break;
+    case CMD_INVERT_SELECTION:
+        for (uint32_t v = 0; v < g.view_count; ++v) {
+            fm_entry_t *e = &g.entries[g.view[v]];
+            e->selected = (uint8_t)!e->selected;
+        }
+        break;
+    case CMD_REFRESH:
+        (void)fm_relist(true);
+        fm_clipboard_refresh(true);
+        fm_preview_clear();
+        break;
+    case CMD_PROPERTIES: {
+        fm_entry_t *one = fm_single_selection();
+        show_properties(g.cwd, one);
+        break;
+    }
+    case CMD_PROPERTIES_FOLDER: show_properties(g.cwd, NULL); break;
+    default: break;
+    }
+    ui_redraw();
+}
+
+/* ------------------------------------------------------------ pointer */
+
+static void click_item(int32_t v, bool mods_ctrl, bool mods_shift)
+{
+    fm_entry_t *e = fm_view_entry(v);
+    if (!e) return;
+    if (mods_ctrl) {
+        e->selected = (uint8_t)!e->selected;
+        g.focus_index = v;
+        g.anchor_index = v;
+    } else if (mods_shift && g.anchor_index >= 0) {
+        fm_select_range(g.anchor_index, v, false);
+        g.focus_index = v;
+    } else {
+        fm_select_only(v);
+    }
+}
+
+
+static void start_address_edit(void)
+{
+    if (g.focus == FOCUS_RENAME) commit_rename();
+    g.focus = FOCUS_ADDRESS;
+    fm_edit_set(&g.address, g.cwd);
+    fm_edit_select_all(&g.address);
+}
+
+static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
+{
+    (void)w;
+    g.px = p->x;
+    g.py = p->y;
+    g.pin = p->inside;
+    bool ctrl = (g.app->modifiers & INPUT_KBD_MOD_CTRL) != 0u;
+    bool shift = (g.app->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
+
+    if (g.dragging_thumb) {
+        if (p->buttons & INPUT_MOUSE_BTN_LEFT) {
+            int32_t span = g.scroll_geo.track_h - g.scroll_geo.thumb_h;
+            if (span > 0) {
+                g.scroll = g.drag_scroll_start + (p->y - g.drag_scroll_y) * g.scroll_geo.max_scroll / span;
+                fm_clamp_scroll();
+            }
+            ui_redraw();
+            return;
+        }
+        g.dragging_thumb = false;
+    }
+
+    if (p->released & INPUT_MOUSE_BTN_LEFT) {
+        const fm_hot_t *h = fm_hot_at(p->x, p->y);
+        if (g.press.kind != HOT_NONE && h && h->kind == g.press.kind && h->a == g.press.a &&
+            h->b == g.press.b) {
+            fm_hot_t pressed = g.press;
+            g.press.kind = HOT_NONE;
+            switch (pressed.kind) {
+            case HOT_BACK:      go_back(); break;
+            case HOT_FORWARD:   go_forward(); break;
+            case HOT_UP:        go_up(); break;
+            case HOT_REFRESH:   fm_run_command(CMD_REFRESH); break;
+            case HOT_SEARCH_CLEAR:
+                fm_edit_set(&g.search, "");
+                fm_rebuild_view();
+                break;
+            case HOT_CRUMB: {
+                char target[FM_PATH_MAX];
+                uint32_t end = (uint32_t)pressed.a;
+                if (end >= sizeof(target)) end = sizeof(target) - 1u;
+                memcpy(target, g.cwd, end);
+                target[end] = '\0';
+                if (end <= 1) snprintf(target, sizeof(target), "/");
+                (void)navigate(target, true);
+                break;
+            }
+            case HOT_NAV: {
+                const fm_place_t *pl = fm_place((uint32_t)pressed.a);
+                if (!pl) break;
+                bool is_dir = false;
+                if (strcmp(pl->path, g_downloads) == 0 && !fm_path_exists(pl->path, &is_dir))
+                    (void)file_mkdir(pl->path);   /* Chromium makes it on its first download */
+                if (strncmp(pl->path, "/tmp/wine", 9) == 0 && !fm_path_exists(pl->path, &is_dir)) {
+                    show_message("Wine の C: ドライブはまだありません",
+                                 "Wine を一度起動すると作成されます (スタート メニューの「Wine 設定」など)。",
+                                 NULL, UI_ICON_INFO, 0xFF2F7DD1u);
+                    break;
+                }
+                (void)navigate(pl->path, true);
+                break;
+            }
+            case HOT_CMD: {
+                fm_cmd_t cmd = (fm_cmd_t)pressed.a;
+                if (cmd == CMD_NEW_MENU || cmd == CMD_SORT_MENU || cmd == CMD_VIEW_MENU ||
+                    cmd == CMD_MORE_MENU)
+                    fm_open_menu(pressed.x, pressed.y + pressed.h + 4, cmd);
+                else
+                    fm_run_command(cmd);
+                break;
+            }
+            case HOT_HEADER: {
+                fm_sort_t s = (fm_sort_t)pressed.a;
+                set_sort(s, g.sort == s ? !g.sort_desc : (s == SORT_MTIME || s == SORT_SIZE));
+                break;
+            }
+            case HOT_MENU_ITEM: {
+                fm_cmd_t cmd = (fm_cmd_t)pressed.a;
+                g.menu_open = false;
+                if (cmd == CMD_SORT_MENU || cmd == CMD_VIEW_MENU)
+                    fm_open_menu(g.menu_x, g.menu_y, cmd);    /* a submenu in place */
+                else
+                    fm_run_command(cmd);
+                break;
+            }
+            case HOT_DLG_BUTTON: dialog_answer(pressed.a == 0); break;
+            case HOT_JOB_CANCEL: fm_job_cancel(); break;
+            case HOT_VIEW_TOGGLE:
+                fm_run_command(pressed.a == 0 ? CMD_VIEW_DETAILS : CMD_VIEW_ICONS);
+                break;
+            default: break;
+            }
+        }
+        g.press.kind = HOT_NONE;
+    }
+
+    if (p->pressed & INPUT_MOUSE_BTN_LEFT) {
+        const fm_hot_t *h = fm_hot_at(p->x, p->y);
+        fm_hot_kind_t k = h ? h->kind : HOT_NONE;
+        if (g.menu_open && k != HOT_MENU_ITEM) {
+            g.menu_open = false;
+            ui_redraw();
+            return;
+        }
+        if (g.dlg.kind != DLG_NONE && k != HOT_DLG_BUTTON) { ui_redraw(); return; }
+        if (g.focus == FOCUS_RENAME && k != HOT_RENAME_BOX) commit_rename();
+        if (g.focus == FOCUS_ADDRESS && k != HOT_ADDRESS) g.focus = FOCUS_LIST;
+        if (g.focus == FOCUS_SEARCH && k != HOT_SEARCH && k != HOT_SEARCH_CLEAR) g.focus = FOCUS_LIST;
+        switch (k) {
+        case HOT_ITEM: {
+            int32_t v = h->a;
+            uint64_t now = get_uptime_ms();
+            bool dbl = v == g.last_click_index && now - g.last_click_ms < DOUBLE_CLICK_MS && !ctrl && !shift;
+            g.last_click_index = v;
+            g.last_click_ms = now;
+            g.focus = FOCUS_LIST;
+            if (dbl) {
+                fm_select_only(v);
+                g.last_click_index = -1;
+                fm_run_command(CMD_OPEN);
+            } else {
+                click_item(v, ctrl, shift);
+            }
+            break;
+        }
+        case HOT_LIST_BG:
+            if (!ctrl) fm_select_all(false);
+            g.focus = FOCUS_LIST;
+            break;
+        case HOT_THUMB:
+            g.dragging_thumb = true;
+            g.drag_scroll_y = p->y;
+            g.drag_scroll_start = g.scroll;
+            break;
+        case HOT_TRACK:
+            g.scroll += h->b * (g.visible_rows > 1 ? g.visible_rows - 1 : 1);
+            fm_clamp_scroll();
+            break;
+        case HOT_ADDRESS:
+            if (g.focus != FOCUS_ADDRESS) start_address_edit();
+            break;
+        case HOT_SEARCH:
+            g.focus = FOCUS_SEARCH;
+            g.search.caret = g.search.anchor = g.search.len;
+            break;
+        case HOT_RENAME_BOX:
+        case HOT_SCRIM:
+            break;
+        case HOT_NONE:
+            break;
+        default:
+            g.press = *h;
+            break;
+        }
+    }
+
+    if (p->pressed & INPUT_MOUSE_BTN_RIGHT) {
+        const fm_hot_t *h = fm_hot_at(p->x, p->y);
+        if (g.menu_open) {
+            g.menu_open = false;
+        } else if (g.dlg.kind == DLG_NONE && h) {
+            if (g.focus == FOCUS_RENAME) commit_rename();
+            if (h->kind == HOT_ITEM) {
+                fm_entry_t *e = fm_view_entry(h->a);
+                if (e && !e->selected) fm_select_only(h->a);
+                g.focus_index = h->a;
+                fm_open_menu(p->x, p->y, CMD_OPEN);
+            } else if (h->kind == HOT_LIST_BG) {
+                fm_select_all(false);
+                fm_open_menu(p->x, p->y, CMD_NONE);
+            }
+        }
+    }
+
+    if (p->wheel != 0 && !g.menu_open && g.dlg.kind == DLG_NONE) {
+        int32_t lx, ly, lw, lh;
+        fm_list_area(&lx, &ly, &lw, &lh);
+        if (p->x >= lx && p->x < lx + lw) {
+            g.scroll -= p->wheel * (g.view_mode == VIEW_ICONS ? 1 : 3);
+            fm_clamp_scroll();
+        }
+    }
+    ui_redraw();
+}
+
+/* ------------------------------------------------------------ keyboard */
+
+static void move_focus(int32_t delta, bool absolute, bool extend)
+{
+    if (g.view_count == 0) return;
+    int32_t n = (int32_t)g.view_count;
+    int32_t v = g.focus_index;
+    if (absolute) v = delta < 0 ? 0 : n - 1;
+    else if (v < 0) v = delta > 0 ? 0 : n - 1;
+    else v += delta;
+    if (v < 0) v = 0;
+    if (v >= n) v = n - 1;
+    if (extend && g.anchor_index >= 0) {
+        fm_select_range(g.anchor_index, v, false);
+        g.focus_index = v;
+    } else {
+        fm_select_only(v);
+    }
+    g.ensure_visible = true;
+}
+
+static char     g_typeahead[64];
+static uint64_t g_typeahead_ms;
+
+/* Typing a name in the list jumps to the next item that starts with it. */
+static void typeahead(char ch)
+{
+    uint64_t now = get_uptime_ms();
+    size_t n = strlen(g_typeahead);
+    if (now - g_typeahead_ms > TYPEAHEAD_MS) n = 0;
+    if (n + 1 < sizeof(g_typeahead)) { g_typeahead[n++] = ch; g_typeahead[n] = '\0'; }
+    g_typeahead_ms = now;
+    int32_t start = g.focus_index < 0 ? 0 : g.focus_index + (n == 1 ? 1 : 0);
+    for (int32_t i = 0; i < (int32_t)g.view_count; ++i) {
+        int32_t v = (start + i) % (int32_t)g.view_count;
+        if (strncasecmp(fm_view_entry(v)->name, g_typeahead, n) == 0) { fm_select_only(v); return; }
+    }
+}
+
+static bool on_key(const input_keyboard_event_t *ev)
+{
+    bool ctrl = (ev->modifiers & INPUT_KBD_MOD_CTRL) != 0u;
+    bool shift = (ev->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
+    bool alt = (ev->modifiers & INPUT_KBD_MOD_ALT) != 0u;
+    bool enter = ev->keycode == KEY_ENTER || ev->ascii == '\r' || ev->ascii == '\n';
+    ui_redraw();
+
+    if (g.dlg.kind != DLG_NONE) {
+        if (enter) dialog_answer(true);
+        else if (ev->keycode == KEY_ESC) dialog_answer(false);
+        return true;
+    }
+    if (g.menu_open) {
+        if (ev->keycode == KEY_ESC) g.menu_open = false;
+        return true;
+    }
+
+    if (g.focus == FOCUS_RENAME) {
+        if (enter) commit_rename();
+        else if (ev->keycode == KEY_ESC) cancel_rename();
+        else (void)fm_edit_key(&g.rename, ev);
+        return true;
+    }
+    if (g.focus == FOCUS_ADDRESS) {
+        if (enter) {
+            char target[FM_PATH_MAX];
+            snprintf(target, sizeof(target), "%s", g.address.buf);
+            g.focus = FOCUS_LIST;
+            if (target[0] == '~') {
+                char t2[FM_PATH_MAX];
+                snprintf(t2, sizeof(t2), "%s%s", g_home, target + 1);
+                snprintf(target, sizeof(target), "%s", t2);
+            }
+            bool is_dir = false;
+            char clean[FM_PATH_MAX];
+            fm_clean_path(target, clean, sizeof(clean));
+            if (fm_path_exists(clean, &is_dir) && !is_dir) {
+                /* a file: open its folder with it selected */
+                char parent[FM_PATH_MAX];
+                fm_parent(clean, parent, sizeof(parent));
+                if (navigate(parent, true)) {
+                    int32_t v = fm_find_view_index(fm_basename(clean));
+                    if (v >= 0) fm_select_only(v);
+                }
+            } else {
+                (void)navigate(clean, true);
+            }
+        } else if (ev->keycode == KEY_ESC) {
+            g.focus = FOCUS_LIST;
+        } else {
+            (void)fm_edit_key(&g.address, ev);
+        }
+        return true;
+    }
+    if (g.focus == FOCUS_SEARCH) {
+        if (ev->keycode == KEY_ESC) {
+            if (g.search.len) { fm_edit_set(&g.search, ""); fm_rebuild_view(); }
+            else g.focus = FOCUS_LIST;
+            return true;
+        }
+        if (enter || ev->keycode == KEY_DOWN || ev->keycode == KEY_TAB) {
+            g.focus = FOCUS_LIST;
+            if (g.view_count && g.focus_index < 0) fm_select_only(0);
+            return true;
+        }
+        char before[FM_EDIT_MAX];
+        snprintf(before, sizeof(before), "%s", g.search.buf);
+        if (fm_edit_key(&g.search, ev)) {
+            if (strcmp(before, g.search.buf) != 0) {
+                g.scroll = 0;
+                fm_rebuild_view();
+            }
+            return true;
+        }
+    }
+
+    /* the list has the keyboard */
+    if (alt) {
+        if (ev->keycode == KEY_LEFT) { go_back(); return true; }
+        if (ev->keycode == KEY_RIGHT) { go_forward(); return true; }
+        if (ev->keycode == KEY_UP) { go_up(); return true; }
+        if (ev->keycode == KEY_D) { start_address_edit(); return true; }
+        if (enter) { fm_run_command(CMD_PROPERTIES); return true; }
+        if (ev->keycode == KEY_P) { fm_run_command(CMD_TOGGLE_PREVIEW); return true; }
+    }
+    if (ctrl) {
+        switch (ev->keycode) {
+        case KEY_A: fm_run_command(CMD_SELECT_ALL); return true;
+        case KEY_C: fm_run_command(CMD_COPY); return true;
+        case KEY_X: fm_run_command(CMD_CUT); return true;
+        case KEY_V: fm_run_command(CMD_PASTE); return true;
+        case KEY_N:
+            if (shift) fm_run_command(CMD_NEW_FOLDER);
+            else (void)process_spawn_with_arg(FM_SELF, g.cwd);
+            return true;
+        case KEY_F:
+        case KEY_E:
+            g.focus = FOCUS_SEARCH;
+            fm_edit_select_all(&g.search);
+            return true;
+        case KEY_L: start_address_edit(); return true;
+        case KEY_W: ui_quit(); return true;
+        case KEY_R: fm_run_command(CMD_REFRESH); return true;
+        default: break;
+        }
+    }
+    int32_t page = g.visible_rows > 1 ? g.visible_rows - 1 : 1;
+    int32_t row = g.view_mode == VIEW_ICONS && g.tiles_per_row > 0 ? g.tiles_per_row : 1;
+    switch (ev->keycode) {
+    case KEY_F2:        fm_run_command(CMD_RENAME); return true;
+    case KEY_F3:        g.focus = FOCUS_SEARCH; return true;
+    case KEY_F4:        start_address_edit(); return true;
+    case KEY_F5:        fm_run_command(CMD_REFRESH); return true;
+    case KEY_DELETE:    fm_run_command(CMD_DELETE); return true;
+    case KEY_BACKSPACE: go_back(); return true;
+    case KEY_UP:        move_focus(-row, false, shift); return true;
+    case KEY_DOWN:      move_focus(row, false, shift); return true;
+    case KEY_LEFT:      if (g.view_mode == VIEW_ICONS) move_focus(-1, false, shift); return true;
+    case KEY_RIGHT:     if (g.view_mode == VIEW_ICONS) move_focus(1, false, shift); return true;
+    case KEY_PAGEUP:    move_focus(-page * row, false, shift); return true;
+    case KEY_PAGEDOWN:  move_focus(page * row, false, shift); return true;
+    case KEY_HOME:      move_focus(-1, true, shift); return true;
+    case KEY_END:       move_focus(1, true, shift); return true;
+    case KEY_ESC:       fm_select_all(false); return true;
+    default: break;
+    }
+    if (enter) { fm_run_command(CMD_OPEN); return true; }
+    if (!ctrl && !alt && ev->ascii > 32u && ev->ascii < 127u) { typeahead((char)ev->ascii); return true; }
+    return false;
+}
+
+/* ------------------------------------------------------------ tick */
+
+static void on_tick(void)
+{
+    uint64_t now = get_uptime_ms();
+    fm_job_tick();
+    if (!fm_job_active() && g.cwd_writable && g.focus != FOCUS_RENAME &&
+        now - g.relist_ms >= RELIST_MS) {
+        g.relist_ms = now;
+        if (fm_relist(false)) ui_redraw();
+    }
+    uint32_t clip_before = g.clip_count;
+    bool cut_before = g.clip_cut;
+    fm_clipboard_refresh(false);
+    if (clip_before != g.clip_count || cut_before != g.clip_cut) ui_redraw();
+
+    char preview_before[FM_PATH_MAX];
+    snprintf(preview_before, sizeof(preview_before), "%s", g.preview.path);
+    fm_preview_update();
+    if (strcmp(preview_before, g.preview.path) != 0) ui_redraw();
+
+    /* caret blink, and the status message expiring */
+    static uint64_t blink_ms;
+    if ((g.focus == FOCUS_ADDRESS || g.focus == FOCUS_SEARCH || g.focus == FOCUS_RENAME) &&
+        now - blink_ms >= 265u) {
+        blink_ms = now;
+        ui_redraw();
+    }
+    static bool had_message;
+    bool has_message = g.message[0] && now - g.message_ms < 8000u;
+    if (had_message != has_message) ui_redraw();
+    had_message = has_message;
+}
+
+/* ------------------------------------------------------------ entry */
+
+int _start(void);
+int _start(void)
+{
+    serial_write_string("[filemanager] start\n");
+    g.app = ui_create(1100, 680, "ファイル");
+    if (!g.app) {
+        serial_write_string("[filemanager] no window\n");
+        process_exit(1);
+        for (;;) {}
+    }
+    /* the shell's greys, like the task manager; delete keeps its red */
+    theme_make_grey(&g.app->theme);
+    g.focus_index = -1;
+    g.anchor_index = -1;
+    g.last_click_index = -1;
+    g.show_preview = true;
+    snprintf(g.cwd, sizeof(g.cwd), "\x01");   /* nothing loaded yet */
+    init_places();
+
+    ui_canvas(g.app->root, fm_paint, on_pointer, NULL);
+    g.app->on_tick = on_tick;
+    g.app->on_key = on_key;
+
+    /* Started on a path (xdg-open, "Show in folder", a new window): a
+     * folder opens as itself, a file opens its folder with it selected. */
+    char start[FM_PATH_MAX];
+    bool opened = false;
+    if (process_get_launch_argument(start, sizeof(start)) > 0 && start[0] == '/') {
+        char clean[FM_PATH_MAX];
+        fm_clean_path(start, clean, sizeof(clean));
+        bool is_dir = false;
+        if (fm_path_exists(clean, &is_dir)) {
+            if (is_dir) {
+                opened = navigate(clean, true);
+            } else {
+                char parent[FM_PATH_MAX];
+                fm_parent(clean, parent, sizeof(parent));
+                if ((opened = navigate(parent, true))) {
+                    int32_t v = fm_find_view_index(fm_basename(clean));
+                    if (v >= 0) fm_select_only(v);
+                }
+            }
+        }
+    }
+    if (!opened) {
+        bool is_dir = false;
+        if (!fm_path_exists(g_downloads, &is_dir)) (void)file_mkdir(g_downloads);
+        if (!navigate(g_home, true)) (void)navigate("/", true);
+    }
+    fm_clipboard_refresh(true);
+    ui_run();
+}

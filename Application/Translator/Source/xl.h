@@ -73,6 +73,13 @@ XL_NORETURN void xl_fatal(const char *fmt, ...) __attribute__((format(printf, 1,
  * XL_STRACE=1 (or -strace) every guest system call. */
 extern int g_xl_debug;
 extern int g_xl_strace;
+/* XL_TRACE_MMAP=1: log every file mapping of 1 MiB or more (where Wine
+ * puts its NLS tables and images, say). */
+extern int g_xl_trace_mmap;
+/* Wine's top reserved area is refused to the guest (syscall.c, C_mmap). */
+extern int g_xl_keep_wine_top_area;
+/* XL_STRACE_ONLY: bit per guest call number (empty: all) */
+extern uint64_t g_xl_strace_only[8];
 #define XL_DEBUG(...) do { if (XL_UNLIKELY(g_xl_debug)) xl_log(__VA_ARGS__); } while (0)
 
 /* Anonymous private memory for the translator's own use. */
@@ -181,6 +188,7 @@ typedef struct {
 #define XL_EAGAIN  11
 #define XL_ENOMEM  12
 #define XL_EFAULT  14
+#define XL_EEXIST  17
 #define XL_EINVAL  22
 #define XL_ENOTTY  25
 #define XL_ERANGE  34
@@ -198,11 +206,14 @@ typedef struct { uint64_t r[24]; } xl_jmpbuf_t;
  * host stack the translator runs that thread on. The host's thread pointer
  * (TPIDR_EL0 on arm64, FS base on x86_64) points here.
  */
+#define XL_SYS_HIST 512u
+
 typedef struct gthread {
     struct gthread *self;           /* first: the x86_64 host reads %fs:0 */
     /* Set by the host signal handler when it queued a signal. Read by
      * host_safe_syscall (fixed offset 8) and by the interpreters. */
     volatile uint32_t sig_pending_flag;
+    uint32_t wow_faults;            /* 32-bit (WoW64) faults logged so far */
     int32_t tid;
     volatile uint64_t sig_pending;  /* XL_SIGBIT() set */
     uint64_t guest_mask;            /* signals the guest has blocked */
@@ -226,6 +237,23 @@ typedef struct gthread {
     /* The guest CPU's per-thread translation cache, if it keeps one
      * (survives the gthread_t being recycled for a new thread). */
     void *engine;
+    /* The x86 JIT's second cache: blocks of 32-bit (WoW64) code, which the
+     * same bytes decode differently from; see x86_jit.c. */
+    void *engine32;
+    /* Every record ever mapped, linked once and never unlinked (XL_DUMP
+     * walks it; records are recycled, not unmapped). */
+    struct gthread *all_next;
+    /* System calls this thread has made, and the count the last XL_DUMP
+     * round saw: how busy a thread is between two rounds. */
+    uint64_t nsyscalls;
+    uint64_t dump_prev_syscalls;
+    /* XL_DUMP: calls per guest system-call number since the last round */
+    uint32_t sys_hist[XL_SYS_HIST];
+    /* XL_DUMP_SAMPLE: where the 1 ms samples found the thread this round */
+    uint32_t samp_32, samp_64, samp_sys;
+    volatile uint32_t in_syscall;   /* inside guest_syscall() */
+    volatile uint32_t cur_nr;       /* the call it is in, when in_syscall */
+    uint32_t samp_nr[XL_SYS_HIST];  /* XL_DUMP_SAMPLE: samples per call number */
     xl_siginfo_t sig_info[XL_NSIG + 1];
     /* The guest CPU; guest_cpu_size bytes. */
     _Alignas(64) uint8_t cpu[];
@@ -353,7 +381,26 @@ int  guest_run(gthread_t *t);
 void guest_syscall(gthread_t *t);
 uint64_t guest_pc(gthread_t *t);
 uint64_t guest_sp(gthread_t *t);
+/* The number of the system call the guest is making (XL_DUMP's histogram). */
+uint64_t guest_syscall_nr(gthread_t *t);
+/* XL_DUMP_SAMPLE: the guest PC of a (running or blocked) thread, and
+ * whether it is in 32-bit code. */
+uint64_t guest_sample_pc(gthread_t *t, int *mode32);
 void guest_dump(gthread_t *t);
+/* XL_DUMP: log one thread's registers and stack for a stall report. */
+void guest_dump_thread(gthread_t *t);
+/* XL_DUMP=<seconds>: start a thread that logs every guest thread's state
+ * each <seconds> (thread.c). */
+void xl_dump_start(unsigned seconds);
+void xl_dump_set_sampling(int on);
+/* XL_DUMP is on in this process. */
+bool xl_dump_active(void);
+/* A host fault while running guest code: the guest may want it logged. */
+void guest_fault_note(gthread_t *t);
+/* XL_FAULT_LOG=1: guest_fault_note() reports 64-bit near-NULL faults too. */
+extern int g_xl_fault_log;
+/* 0: XL_JIT_DEBUG_MATCH excludes this process from XL_JIT_DEBUG. */
+extern int g_xl_jit_debug_ok;
 /* The register state of a new thread or process: the call returns 0 there,
  * on stack `sp` (0: the parent's), with thread pointer `tls` if set_tls. */
 void guest_clone_child(gthread_t *child, uint64_t sp, bool set_tls, uint64_t tls);

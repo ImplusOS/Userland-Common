@@ -1517,6 +1517,16 @@ int32_t file_stat(const char *path, file_stat_t *stat_out)
                           (uint64_t)(uintptr_t)stat_out));
 }
 
+#define SYSCALL_FILE_GET_INFO_NUM 281ULL
+
+int32_t file_get_info(const char *path, file_info_t *out, uint32_t want)
+{
+    return os_errno_from_i32_status(
+        (int32_t)syscall3(SYSCALL_FILE_GET_INFO_NUM,
+                          (uint64_t)(uintptr_t)path,
+                          (uint64_t)(uintptr_t)out, (uint64_t)want));
+}
+
 int32_t get_process_count(void)
 {
     return (int32_t)syscall0(SYSCALL_GET_PROC_COUNT_NUM);

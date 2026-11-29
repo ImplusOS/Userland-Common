@@ -64,6 +64,7 @@ typedef struct jit_cache {
     uint64_t inval_seen;        /* g_xl_inval_seq replayed so far */
     uint64_t lo_pc, hi_pc;      /* guest code range the live translations cover */
     int mt;                     /* translated for a multi-threaded process */
+    int m32;                    /* x86: a cache of 32-bit (compatibility mode) code */
     uint32_t flushes;
     void *tramp[8];             /* guest JIT's trampolines */
     void *scratch;              /* guest JIT's translation workspace */

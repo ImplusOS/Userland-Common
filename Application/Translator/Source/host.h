@@ -59,6 +59,7 @@ extern const char host_sigreturn[];   /* SA_RESTORER for our handlers */
 #define HNR_exit          93
 #define HNR_exit_group    94
 #define HNR_futex         98
+#define HNR_nanosleep     101
 #define HNR_clock_gettime 113
 #define HNR_sched_yield   124
 #define HNR_kill          129
@@ -141,6 +142,7 @@ static inline void host_uc_redirect(void *uc, uint64_t fn, uint64_t arg)
 #define HNR_arch_prctl    158
 #define HNR_gettid        186
 #define HNR_futex         202
+#define HNR_nanosleep     35
 #define HNR_clock_gettime 228
 #define HNR_exit_group    231
 #define HNR_tgkill        234
@@ -273,6 +275,11 @@ static inline long host_rt_sigprocmask(int how, const uint64_t *set, uint64_t *o
 {
     return host_syscall6(HNR_rt_sigprocmask, how, (long)(uintptr_t)set,
                          (long)(uintptr_t)oset, 8, 0, 0);
+}
+
+static inline long host_nanosleep(const void *ts)
+{
+    return host_sys(HNR_nanosleep, (long)(uintptr_t)ts, 0, 0);
 }
 
 static inline long host_clock_gettime(int clk, void *ts)

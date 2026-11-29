@@ -554,7 +554,7 @@ static int h_fallback(x86cpu_t *c, const xb_uop_t *u)
     if (ev != 0) {
         return ev;
     }
-    if (c->rip != u->next) {
+    if (c->rip != u->next || c->mode32) {
         return XB_EXIT;
     }
     NEXT;
@@ -1535,6 +1535,15 @@ int x86_run_blocks(gthread_t *t)
     for (;;) {
         if (XL_UNLIKELY(t->sig_pending_flag)) {
             return XL_EV_SIGNAL;
+        }
+        if (XL_UNLIKELY(c->mode32)) {
+            /* 32-bit code (WoW64) is the interpreter's */
+            const int e = x86_run32(t);
+            prev = NULL;
+            if (e != 0) {
+                return e;
+            }
+            continue;
         }
         const uint64_t pc = c->rip;
         xb_block_t *b = NULL;

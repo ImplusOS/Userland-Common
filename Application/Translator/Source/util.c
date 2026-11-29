@@ -8,6 +8,11 @@
 
 int g_xl_debug;
 int g_xl_strace;
+int g_xl_trace_mmap;
+int g_xl_keep_wine_top_area;
+uint64_t g_xl_strace_only[8];
+int g_xl_fault_log;
+int g_xl_jit_debug_ok = 1;
 
 void *memcpy(void *dst, const void *src, size_t n)
 {

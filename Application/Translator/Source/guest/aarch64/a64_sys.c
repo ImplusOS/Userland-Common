@@ -42,7 +42,14 @@ void guest_thread_enter(gthread_t *t)
 }
 
 uint64_t guest_pc(gthread_t *t) { return A64(t)->pc; }
+void guest_fault_note(gthread_t *t) { (void)t; }
 uint64_t guest_sp(gthread_t *t) { return A64(t)->x[A64_SP]; }
+uint64_t guest_syscall_nr(gthread_t *t) { return A64(t)->x[8]; }
+uint64_t guest_sample_pc(gthread_t *t, int *mode32)
+{
+    *mode32 = 0;
+    return A64(t)->pc;
+}
 
 void guest_dump(gthread_t *t)
 {
@@ -59,6 +66,23 @@ void guest_dump(gthread_t *t)
     const uint8_t *p = (const uint8_t *)(uintptr_t)c->pc;
     xl_log("  pc  %016lx  nzcv %x  tpidr %lx  insn %02x%02x%02x%02x",
            c->pc, c->nzcv >> 28, c->tpidr, p[3], p[2], p[1], p[0]);
+}
+
+void guest_dump_thread(gthread_t *t)
+{
+    a64cpu_t *c = A64(t);
+    xl_log("[dump] tid %d pc %lx sp %lx lr %lx fp %lx x8 %lu x0 %lx x1 %lx x2 %lx",
+           t->tid, c->pc, c->x[A64_SP], c->x[30], c->x[29], c->x[8], c->x[0], c->x[1],
+           c->x[2]);
+    /* The frame-record chain (x29): return addresses up the stack. */
+    uint64_t fp = c->x[29];
+    const uint64_t lo = c->x[A64_SP];
+    for (int k = 0; k < 24 && fp >= lo && fp < lo + 0x100000u && (fp & 7u) == 0u; ++k) {
+        const uint64_t *f = (const uint64_t *)(uintptr_t)fp;
+        xl_log("[dump]   #%d %lx", k, f[1]);
+        if (f[0] <= fp) break;
+        fp = f[0];
+    }
 }
 
 void guest_clone_child(gthread_t *child, uint64_t sp, bool set_tls, uint64_t tls)

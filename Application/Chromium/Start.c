@@ -51,10 +51,17 @@
  *                           there is no X window manager inside the Xorg
  *                           instance XSession starts, so Chromium has to be
  *                           told explicitly to fill the mirrored surface.
- *   --user-data-dir=/tmp/chrome-profile
- *                           HOME=/tmp is tmpfs-backed and writable; naming
- *                           the profile dir explicitly avoids depending on
- *                           Chromium's default (~/.config/chromium).
+ *   --user-data-dir=<profile>
+ *                           On an installed system this is a profile below
+ *                           /home/implus, rather than /tmp.  A browser
+ *                           profile is security state: it holds the cookies,
+ *                           site permissions and device-bound login state
+ *                           that a site uses to recognise a returning user.
+ *                           Keeping it in tmpfs made every boot look like a
+ *                           first visit, even when the network and the user
+ *                           were unchanged.  Live media has no writable
+ *                           root, so it deliberately falls back to a
+ *                           session-only /tmp profile there.
  *   --ignore-gpu-blocklist  turn the GPU process's work on -- but only when
  *                           the kernel reports a real 3D render node (virgl).
  *                           Chromium's software rendering list disables every
@@ -88,8 +95,11 @@
 
 #define CHROME_BASE_ARGS \
     "--ozone-platform=x11 " \
-    "--window-position=0,0 --window-size=1024,680 " \
-    "--user-data-dir=/tmp/chrome-profile " \
+    "--window-position=0,0 --window-size=1024,680 "
+
+#define CHROME_PERSISTENT_HOME    "/home/implus"
+#define CHROME_PERSISTENT_PROFILE CHROME_PERSISTENT_HOME "/.config/chromium"
+#define CHROME_SESSION_PROFILE    "/tmp/chrome-profile"
 
 /* Optional: when this file exists its contents (switches and/or URLs,
  * whitespace separated, newlines allowed) take the place of
@@ -121,9 +131,40 @@ static uint32_t cstrlen(const char *s)
     return n;
 }
 
-static const char *build_args(void)
+/* mkdir(2) does not distinguish an existing directory in this small native
+ * API.  Treat an existing directory as success, but never treat an existing
+ * regular file as one. */
+static int32_t ensure_directory(const char *path)
+{
+    if (file_mkdir(path) == 0) {
+        return 1;
+    }
+    file_stat_t st = {0};
+    return file_stat(path, &st) == 0 && st.exists != 0u && st.is_dir != 0u;
+}
+
+/* Return the directory tree Chromium should retain across reboots.  The
+ * launcher runs before dropping to uid 1000, so this also works on a newly
+ * installed FAT volume which does not yet contain /home. */
+static int32_t persistent_profile_available(void)
+{
+    return ensure_directory("/home") &&
+           ensure_directory(CHROME_PERSISTENT_HOME) &&
+           ensure_directory(CHROME_PERSISTENT_HOME "/.config") &&
+           ensure_directory(CHROME_PERSISTENT_HOME "/.cache") &&
+           ensure_directory(CHROME_PERSISTENT_HOME "/.local") &&
+           ensure_directory(CHROME_PERSISTENT_HOME "/.local/share") &&
+           ensure_directory(CHROME_PERSISTENT_HOME "/.local/state") &&
+           ensure_directory(CHROME_PERSISTENT_PROFILE);
+}
+
+static const char *build_args(const char *profile)
 {
     uint32_t at = append(0, CHROME_BASE_ARGS " ", cstrlen(CHROME_BASE_ARGS " "));
+
+    at = append(at, "--user-data-dir=", cstrlen("--user-data-dir="));
+    at = append(at, profile, cstrlen(profile));
+    at = append(at, " ", 1u);
 
     /* GPU features only pay off on a real render node. With llvmpipe the
      * browser's own software compositor is faster (see the comment above),
@@ -143,16 +184,40 @@ static const char *build_args(void)
         (void)file_close(fd);
     }
     if (got > 0) {
-        (void)append(at, extra, (uint32_t)got);
+        at = append(at, extra, (uint32_t)got);
     } else {
-        (void)append(at, CHROME_START_URL, cstrlen(CHROME_START_URL));
+        at = append(at, CHROME_START_URL, cstrlen(CHROME_START_URL));
     }
+    (void)at;
     return g_args;
 }
 
 void _start(void)
 {
     xsession_t session;
+    const int32_t persistent = persistent_profile_available();
+    const char *profile = persistent ? CHROME_PERSISTENT_PROFILE :
+                                       CHROME_SESSION_PROFILE;
+    static const char *const persistent_env[] = {
+        "HOME=/home/implus",
+        "USER=implus",
+        "LOGNAME=implus",
+        "XDG_CACHE_HOME=/home/implus/.cache",
+        "XDG_CONFIG_HOME=/home/implus/.config",
+        "XDG_DATA_HOME=/home/implus/.local/share",
+        "XDG_STATE_HOME=/home/implus/.local/state",
+        NULL,
+    };
+    static const char *const session_env[] = {
+        "HOME=/tmp",
+        "USER=implus",
+        "LOGNAME=implus",
+        "XDG_CACHE_HOME=/tmp/.cache",
+        "XDG_CONFIG_HOME=/tmp/.config",
+        "XDG_DATA_HOME=/tmp/.local/share",
+        "XDG_STATE_HOME=/tmp/.local/state",
+        NULL,
+    };
 
     if (xsession_open(&session, "Chromium", CHROME_WINDOW_W,
                       CHROME_WINDOW_H) < 0) {
@@ -163,7 +228,8 @@ void _start(void)
      * is spawned: everything Chromium starts inherits this. */
     (void)process_set_credentials(CHROME_UID, CHROME_GID);
 
-    int32_t status = xsession_run(&session, CHROME_PATH, build_args());
+    int32_t status = xsession_run_env(&session, CHROME_PATH, build_args(profile),
+                                       persistent ? persistent_env : session_env);
 
     xsession_close(&session);
     process_exit(status < 0 ? 1 : status);

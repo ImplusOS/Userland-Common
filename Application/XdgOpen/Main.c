@@ -10,8 +10,12 @@
  * ImplusOS apps:
  *
  *   directory                  -> the file manager, opened on it
- *   text-like file             -> the editor
+ *   Windows program            -> Wine (/Userland/Wine/Wine.ELF), as a Linux
+ *   (.exe, .msi, .bat, .cmd)      desktop with Wine installed does: msiexec /i
+ *                                 for a package, cmd /c for a batch file
  *   anything else              -> the file manager, on the folder holding it
+ *                                 with the file selected and shown in its
+ *                                 preview pane (there is no editor)
  *
  * The kernel passes a native program exec'd from a Linux one its argv[1..]
  * as the launch argument (process_execve), which is where the target comes
@@ -21,6 +25,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "File.h"
 #include "Process.h"
@@ -29,18 +34,7 @@
 
 static const char *FILE_MANAGER =
     "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF";
-static const char *EDITOR =
-    "/Userland/com.ImplusOS.editor/com.ImplusOS.editor.ELF";
-
-/* Kept in step with the file manager's TEXT_EXT: if the two lists disagree,
- * "Open" in the editor's place and double-clicking the same file disagree
- * too. Suffix match, case-insensitive, for the same reason the file manager
- * does it -- README.TXT is text. */
-static const char *const TEXT_EXT[] = {
-    ".txt", ".md", ".c", ".h", ".cpp", ".cc", ".hpp", ".log", ".cfg", ".ini",
-    ".sh",  ".json", ".xml", ".list", ".theme", ".conf", ".py", ".csv",
-    ".js",  ".html", ".css", ".yml", ".yaml", ".desktop", ".patch",
-};
+static const char *WINE = "/Userland/Wine/Wine.ELF";
 
 static bool ends_with_ci(const char *text, const char *suffix)
 {
@@ -56,12 +50,22 @@ static bool ends_with_ci(const char *text, const char *suffix)
     return true;
 }
 
-static bool is_text_name(const char *n)
+static bool has_space(const char *s)
 {
-    if (!strchr(n, '.')) return false;
-    for (unsigned i = 0; i < sizeof(TEXT_EXT) / sizeof(TEXT_EXT[0]); ++i)
-        if (ends_with_ci(n, TEXT_EXT[i])) return true;
+    for (; *s; ++s) if (*s == ' ' || *s == '\t') return true;
     return false;
+}
+
+/* Wine.ELF's argument: [prefix ]path, quoted when the path has a space in
+ * it (the kernel keeps a "quoted word" together when it builds argv) --
+ * Chromium names a second download of a file "Setup (1).exe". */
+static int32_t run_wine(const char *prefix, const char *path)
+{
+    char arg[PATH_MAX + 32];
+    const char *q = has_space(path) ? "\"" : "";
+    snprintf(arg, sizeof(arg), "%s%s%s%s%s", prefix ? prefix : "", prefix ? " " : "",
+             q, path, q);
+    return process_spawn_with_arg(WINE, arg);
 }
 
 static int hexval(char c)
@@ -115,16 +119,15 @@ void _start(void)
     int32_t pid;
     if (st.is_dir) {
         pid = process_spawn_with_arg(FILE_MANAGER, path);
-    } else if (is_text_name(path)) {
-        pid = process_spawn_with_arg(EDITOR, path);
+    } else if (ends_with_ci(path, ".exe") || ends_with_ci(path, ".com")) {
+        pid = run_wine(NULL, path);
+    } else if (ends_with_ci(path, ".msi")) {
+        pid = run_wine("msiexec.exe /i", path);
+    } else if (ends_with_ci(path, ".bat") || ends_with_ci(path, ".cmd")) {
+        pid = run_wine("cmd.exe /c", path);
     } else {
-        char dir[PATH_MAX];
-        strncpy(dir, path, sizeof(dir) - 1u);
-        dir[sizeof(dir) - 1u] = '\0';
-        char *slash = strrchr(dir, '/');
-        if (slash != NULL && slash != dir) *slash = '\0';
-        else strcpy(dir, "/");
-        pid = process_spawn_with_arg(FILE_MANAGER, dir);
+        /* the file manager opens a file's folder with the file selected */
+        pid = process_spawn_with_arg(FILE_MANAGER, path);
     }
 
     process_exit(pid >= 0 ? 0 : 3);

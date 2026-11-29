@@ -118,7 +118,39 @@ void guest_thread_enter(gthread_t *t)
 }
 
 uint64_t guest_pc(gthread_t *t) { return X86(t)->rip; }
+
+/* A fault in 32-bit (WoW64) code: the first few per thread are logged --
+ * Windows code catches its own access violations, so a fault an
+ * interpreter bug caused would otherwise go unseen. */
+void guest_fault_note(gthread_t *t)
+{
+    x86cpu_t *c = X86(t);
+    if (t->wow_faults >= 16u) {
+        return;
+    }
+    /* Always for 32-bit code; for 64-bit code only with XL_FAULT_LOG=1, and
+     * then only a near-NULL access -- the faults a program handles itself
+     * (Wine's guard pages, write watches) are elsewhere and would bury it. */
+    if (!c->mode32 && (!g_xl_fault_log || t->fault_addr >= 0x10000u)) {
+        return;
+    }
+    ++t->wow_faults;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)c->rip;
+    xl_log("%s: fault (signal %d) at %08lx, address %lx: %02x %02x %02x %02x %02x %02x",
+           c->mode32 ? "wow64" : "x86_64", t->fault_sig, (unsigned long)c->rip,
+           (unsigned long)t->fault_addr, p[0], p[1], p[2], p[3], p[4], p[5]);
+    if (!c->mode32) {
+        guest_dump(t);
+    }
+}
 uint64_t guest_sp(gthread_t *t) { return X86(t)->r[RSP]; }
+uint64_t guest_syscall_nr(gthread_t *t) { return X86(t)->r[RAX]; }
+uint64_t guest_sample_pc(gthread_t *t, int *mode32)
+{
+    const x86cpu_t *c = X86(t);
+    *mode32 = c->mode32 != 0;
+    return c->rip;
+}
 
 void guest_dump(gthread_t *t)
 {
@@ -129,8 +161,75 @@ void guest_dump(gthread_t *t)
         xl_log("  %-3s %016lx  %-3s %016lx  %-3s %016lx  %-3s %016lx",
                n[k], c->r[k], n[k + 1], c->r[k + 1], n[k + 2], c->r[k + 2], n[k + 3], c->r[k + 3]);
     }
-    xl_log("  rip %016lx  flags %lx  fs %lx", c->rip,
-           x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH), c->fs_base);
+    xl_log("  rip %016lx  flags %lx  fs %lx (sel %x)  cs %x", c->rip,
+           x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH), c->fs_base, c->fs_sel,
+           c->mode32 ? X86_CS32 : X86_CS64);
+}
+
+/* XL_DUMP: one thread's state for a stall report. A thread blocked in a
+ * system call is in 64-bit code, so the 64-bit registers say which call
+ * (rax) on what (rdi, rsi, rdx, r10); a WoW64 thread also gets the 32-bit
+ * stack it left at its last switch out of 32-bit code -- the return
+ * addresses into the Windows code that made the call. Stack words are read
+ * only between sp and the frame-pointer chain's end: that much of a stack
+ * is always mapped. */
+static void dump_words(uint64_t sp, int size, int count)
+{
+    char line[160];
+    for (int k = 0; k < count; k += 8) {
+        size_t n = 0;
+        for (int j = k; j < k + 8 && j < count; ++j) {
+            const uint64_t v = size == 4 ? *(const uint32_t *)(uintptr_t)(sp + 4u * (uint64_t)j)
+                                         : *(const uint64_t *)(uintptr_t)(sp + 8u * (uint64_t)j);
+            n += (size_t)xl_snprintf(line + n, sizeof(line) - n, size == 4 ? " %08lx" : " %lx", v);
+            if (n >= sizeof(line) - 20u) break;
+        }
+        xl_log("[dump]   %lx:%s", sp + (uint64_t)(size * k), line);
+    }
+}
+
+static void dump_chain(uint64_t sp, uint64_t bp, int size)
+{
+    char line[200];
+    size_t n = 0;
+    for (int k = 0; k < 24 && bp >= sp && bp < sp + 0x100000u && (bp & (uint64_t)(size - 1)) == 0u; ++k) {
+        const uint64_t ret = size == 4 ? *(const uint32_t *)(uintptr_t)(bp + 4u)
+                                       : *(const uint64_t *)(uintptr_t)(bp + 8u);
+        const uint64_t next = size == 4 ? *(const uint32_t *)(uintptr_t)bp
+                                        : *(const uint64_t *)(uintptr_t)bp;
+        n += (size_t)xl_snprintf(line + n, sizeof(line) - n, " %lx", ret);
+        if (n >= sizeof(line) - 20u) {
+            xl_log("[dump]   chain:%s", line);
+            n = 0;
+        }
+        if (next <= bp) break;
+        bp = next;
+    }
+    if (n > 0u) xl_log("[dump]   chain:%s", line);
+}
+
+void guest_dump_thread(gthread_t *t)
+{
+    x86cpu_t *c = X86(t);
+    if (c->mode32) {
+        xl_log("[dump] tid %d in 32-bit code: eip %08lx esp %08lx ebp %08lx eax %lx", t->tid,
+               (unsigned long)c->rip, (unsigned long)c->r[RSP], (unsigned long)c->r[RBP],
+               (unsigned long)c->r[RAX]);
+        dump_chain(c->r[RSP], c->r[RBP], 4);
+        dump_words(c->r[RSP], 4, 32);
+        return;
+    }
+    xl_log("[dump] tid %d rip %lx rsp %lx rbp %lx | rax %lu rdi %lx rsi %lx rdx %lx r10 %lx",
+           t->tid, c->rip, c->r[RSP], c->r[RBP], c->r[RAX], c->r[RDI], c->r[RSI], c->r[RDX],
+           c->r[R10]);
+    dump_chain(c->r[RSP], c->r[RBP], 8);
+    dump_words(c->r[RSP], 8, 16);
+    if (c->last32_esp != 0u) {
+        xl_log("[dump]   32-bit: eip %08x esp %08x ebp %08x", c->last32_eip, c->last32_esp,
+               c->last32_ebp);
+        dump_chain(c->last32_esp, c->last32_ebp, 4);
+        dump_words(c->last32_esp, 4, 48);
+    }
 }
 
 void guest_clone_child(gthread_t *child, uint64_t sp, bool set_tls, uint64_t tls)
@@ -157,8 +256,9 @@ long guest_arch_syscall(gthread_t *t, long nr, uint64_t a[6])
     x86cpu_t *c = X86(t);
     (void)nr;
     switch (a[0]) {
-    case 0x1001: c->gs_base = a[1]; return 0;                       /* ARCH_SET_GS */
-    case 0x1002: c->fs_base = a[1]; return 0;                       /* ARCH_SET_FS */
+    /* as on Linux, setting a base this way leaves a null selector behind */
+    case 0x1001: c->gs_base = a[1]; c->gs_sel = 0; return 0;        /* ARCH_SET_GS */
+    case 0x1002: c->fs_base = a[1]; c->fs_sel = 0; return 0;        /* ARCH_SET_FS */
     case 0x1003: mwr(a[1], 8, c->fs_base); return 0;                /* ARCH_GET_FS */
     case 0x1004: mwr(a[1], 8, c->gs_base); return 0;                /* ARCH_GET_GS */
     case 0x1011: return 1;                                          /* ARCH_GET_CPUID */
@@ -256,7 +356,17 @@ bool guest_signal_setup(gthread_t *t, int sig, const xl_siginfo_t *info,
     sc[SC_RDX] = c->r[RDX]; sc[SC_RAX] = c->r[RAX]; sc[SC_RCX] = c->r[RCX];
     sc[SC_RSP] = old_sp;    sc[SC_RIP] = c->rip;
     sc[SC_EFLAGS] = x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH) | 0x202u;
-    sc[SC_SEGS] = 0x33u | (0x2BULL << 48);   /* cs, gs, fs, ss */
+    /* cs, gs, fs, ss. A signal in 32-bit code (WoW64) reports CS 0x23 --
+     * how Wine's handlers tell -- and the handler runs as 64-bit code; FS
+     * and its base stay as they are, as on Linux. */
+    sc[SC_SEGS] = (c->mode32 ? X86_CS32 : X86_CS64) | ((uint64_t)c->gs_sel << 16) |
+                  ((uint64_t)c->fs_sel << 32) | ((uint64_t)X86_DS32 << 48);
+    if (c->mode32) {
+        c->last32_eip = (uint32_t)c->rip;
+        c->last32_esp = (uint32_t)c->r[RSP];
+        c->last32_ebp = (uint32_t)c->r[RBP];
+    }
+    c->mode32 = 0;
     switch (sig) {
     case XL_SIGSEGV: case XL_SIGBUS:
         sc[SC_TRAPNO] = 14;
@@ -300,6 +410,15 @@ long guest_rt_sigreturn(gthread_t *t)
     c->r[RDX] = sc[SC_RDX]; c->r[RAX] = sc[SC_RAX]; c->r[RCX] = sc[SC_RCX];
     c->r[RSP] = sc[SC_RSP];
     c->rip = sc[SC_RIP];
+    /* back to the code segment the frame names (Linux restores CS from it,
+     * not FS or GS: a handler that wants FS reloads it itself, as Wine's do) */
+    if ((sc[SC_SEGS] & 0xFFFFu) == X86_CS32) {
+        c->mode32 = 1;
+        c->rip = (uint32_t)c->rip;
+        c->r[RSP] = (uint32_t)c->r[RSP];
+    } else {
+        c->mode32 = 0;
+    }
     const uint64_t keep = F_DF | F_AC | F_ID;
     c->eflags = (c->eflags & ~keep) | (sc[SC_EFLAGS] & keep);
     x86_set_flags(c, sc[SC_EFLAGS]);

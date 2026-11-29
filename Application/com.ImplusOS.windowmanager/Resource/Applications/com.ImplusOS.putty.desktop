@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PuTTY
+Comment=SSH and Telnet client (the Windows build, run through Wine)
+Comment[ja]=SSH/Telnetクライアント（Windows版をWineで実行）
+Exec=/Userland/Wine/Wine.ELF /Userland/Wine/Programs/PuTTY/putty.exe
+TryExec=/Userland/Wine/Programs/PuTTY/putty.exe
+Icon=/Userland/Wine/Programs/PuTTY/putty.png
+Categories=Network;RemoteAccess;
+X-ImplusOS-Linux=true
+X-ImplusOS-Geometry=1024x680
