@@ -95,7 +95,7 @@
 
 #define CHROME_BASE_ARGS \
     "--ozone-platform=x11 " \
-    "--window-position=0,0 --window-size=1024,680 "
+    "--window-position=0,0 --window-size=1024,680"
 
 #define CHROME_PERSISTENT_HOME    "/home/implus"
 #define CHROME_PERSISTENT_PROFILE CHROME_PERSISTENT_HOME "/.config/chromium"
@@ -166,12 +166,20 @@ static const char *build_args(const char *profile)
     at = append(at, profile, cstrlen(profile));
     at = append(at, " ", 1u);
 
-    /* GPU features only pay off on a real render node. With llvmpipe the
-     * browser's own software compositor is faster (see the comment above),
-     * so leave Chromium's software rendering list in effect there. */
+    /* GPU features only pay off on a real render node.  Do not force
+     * --use-gl=desktop here: on the macOS virgl backend that selects the
+     * host's GL 2.1 compatibility path.  Xorg glamor needs no more than
+     * that, but Chromium requires an ES 3 context and falls back to software
+     * when it cannot create one.  Mesa's virgl EGL path exposes ES 3, so
+     * select ANGLE's GLES backend together with the GPU blocklist override.
+     *
+     * With llvmpipe the browser's own software compositor is faster (see the
+     * comment above), so leave both selections out there. */
     system_graphics_info_t graphics = {0};
     if (os_get_graphics_info(&graphics) >= 0 &&
         (graphics.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_3D) != 0u) {
+        at = append(at, "--use-angle=gles ",
+                    cstrlen("--use-angle=gles "));
         at = append(at, "--ignore-gpu-blocklist ",
                     cstrlen("--ignore-gpu-blocklist "));
     }

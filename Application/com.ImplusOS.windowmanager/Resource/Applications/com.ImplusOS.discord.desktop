@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Discord
+Comment=Upstream Linux Discord (tar.gz), hosted on Xorg
+Comment[ja]=無改変の Linux 版 Discord（tar.gz）を Xorg 上で動かす
+Exec=/Userland/Discord/Discord.ELF
+Icon=/Userland/Discord/Resource/discord.png
+Categories=Network;InstantMessaging;
+X-ImplusOS-Linux=true

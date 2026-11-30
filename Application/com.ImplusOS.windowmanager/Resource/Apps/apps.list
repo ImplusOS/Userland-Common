@@ -15,6 +15,7 @@ BusyBox|/Userland/BusyBox/BusyBox.ELF|BB|7|ネイティブのシェルセッシ�
 Doom|/Userland/Doom/Doom.ELF|DM|6|無改変の linuxxdoom
 Chromium|/Userland/Chromium/Chromium.ELF|CR|1|無改変の Linux 版 Chromium
 FireFox|/Userland/FireFox/FireFox.ELF|FX|1|無改変の Linux 版 FireFox
+Discord|/Userland/Discord/Discord.ELF|DC|1|無改変の Linux 版 Discord
 GTK3 Demo|/Userland/com.ImplusOS.gtk3demo/com.ImplusOS.gtk3demo.ELF|GK|2|GTK3 ウィジェット集|/usr/bin/gtk3-demo
 Wayland Compositor|/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.ELF|WL|0|Wayland ディスプレイサーバ
 FastFetch|/Userland/FastFetch/FastFetch.ELF|FF|0|システム情報表示
