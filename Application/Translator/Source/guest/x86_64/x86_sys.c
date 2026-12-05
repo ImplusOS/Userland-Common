@@ -32,6 +32,47 @@ static void cpuid_str(const char *s, uint32_t *a, uint32_t *b, uint32_t *c, uint
     *a = w[0]; *b = w[1]; *c = w[2]; *d = w[3];
 }
 
+/* AES-NI and PCLMULQDQ: the JIT runs them as the host's AES and PMULL
+ * instructions, so they are reported only when the host has those. The
+ * interpreter's forms are references: code that went by them would be
+ * slower than the software AES it picks when they are absent. */
+bool x86_host_aes(void)
+{
+#if defined(__aarch64__)
+    const uint64_t need = XL_HWCAP_A64_AES | XL_HWCAP_A64_PMULL;
+    return (g_xl_host_hwcap & need) == need;
+#else
+    return false;
+#endif
+}
+
+/* CPUID.1:ECX: SSE3 and SSSE3, AES-NI and PCLMULQDQ when the host can run
+ * them (above). Not SSE4.x: those are the next level up and run only
+ * through the interpreter (the inserts and extracts AES-NI code relies on).
+ * XL_NOSSSE3=1 reports SSE3 alone, as before SSSE3 was implemented -- for
+ * telling a program's SSSE3 path from the translator's. */
+static uint32_t cpuid1_ecx(void)
+{
+    static uint32_t ecx;
+    uint32_t v = __atomic_load_n(&ecx, __ATOMIC_RELAXED);
+    if (v != 0u) {
+        return v;
+    }
+    v = 1u;                                     /* SSE3 */
+    bool base = false;
+    for (char **p = g_xl_envp; p != NULL && *p != NULL; ++p) {
+        if (strcmp(*p, "XL_NOSSSE3=1") == 0) base = true;
+    }
+    if (!base) {
+        v |= 1u << 9;                           /* SSSE3 */
+        if (x86_host_aes()) {
+            v |= (1u << 1) | (1u << 25);        /* PCLMULQDQ, AES */
+        }
+    }
+    __atomic_store_n(&ecx, v, __ATOMIC_RELAXED);
+    return v;
+}
+
 /* deterministic cache parameters (leaf 4) */
 static void cache_leaf(unsigned type, unsigned level, unsigned ways, unsigned size_kb,
                        unsigned sharing, uint32_t *a, uint32_t *b, uint32_t *c)
@@ -56,9 +97,14 @@ void x86_cpuid(x86cpu_t *c)
         cx = 0x6C65746Eu;
         break;
     case 1:
-        a = 0x000206A7u;    /* family 6, model 0x2A */
+        /* Family 6, model 0x2C: Westmere, which has the features reported
+         * (and SSE4.x) but not AVX. glibc tunes by the model, and for this
+         * one -- not for an AVX-less Sandy Bridge -- it keeps the plain
+         * unaligned-SSE2 memcpy that runs best here rather than the SSSE3 one
+         * (PALIGNR loops) that a CPU with SSSE3 would otherwise get. */
+        a = 0x000206C2u;
         b = 0x00010800u;    /* 64-byte CLFLUSH line, 1 logical processor */
-        cx = 1u;            /* SSE3; no SSSE3 and up */
+        cx = cpuid1_ecx();
         d = X86_CPUID1_EDX;
         break;
     case 2:

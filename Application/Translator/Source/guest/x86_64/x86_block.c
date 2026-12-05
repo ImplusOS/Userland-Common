@@ -377,6 +377,7 @@ static int h_shift_ri(x86cpu_t *c, const xb_uop_t *u)   /* count in imm */
 {
     const unsigned cnt = (unsigned)u->imm & (u->sz == 8u ? 63u : 31u);
     if (cnt != 0u) WR(u->dst, x86_shift(c, u->op, u->sz, RD(u->dst), cnt));
+    else if (u->sz == 4u) WR(u->dst, RD(u->dst));      /* a 32-bit register is zero-extended */
     NEXT;
 }
 
@@ -384,6 +385,7 @@ static int h_shift_rc(x86cpu_t *c, const xb_uop_t *u)   /* count in CL */
 {
     const unsigned cnt = (unsigned)c->r[RCX] & (u->sz == 8u ? 63u : 31u);
     if (cnt != 0u) WR(u->dst, x86_shift(c, u->op, u->sz, RD(u->dst), cnt));
+    else if (u->sz == 4u) WR(u->dst, RD(u->dst));
     NEXT;
 }
 

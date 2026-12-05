@@ -38,19 +38,23 @@ static uint32_t apply_opacity(uint32_t color, uint8_t opacity)
     return (color & 0x00FFFFFFu) | (alpha << 24u);
 }
 
-/* Width the row of controls occupies, margin included. */
-static uint32_t title_controls_width(void)
+/* Width a row of `count` controls occupies, margin included. */
+static uint32_t title_controls_width(uint32_t count)
 {
-    return (BTN_SZ + WM_TITLE_BUTTON_GAP) * WM_TITLE_BUTTON_COUNT +
-           WM_TITLE_BUTTON_MARGIN;
+    return (BTN_SZ + WM_TITLE_BUTTON_GAP) * count + WM_TITLE_BUTTON_MARGIN;
 }
 
-bool wm_decoration_has_title_buttons(uint32_t frame_width)
+uint32_t wm_decoration_title_button_count(const wm_window_t *window)
+{
+    return window && window->parent_id != 0u ? 1u : (uint32_t)WM_TITLE_BUTTON_COUNT;
+}
+
+bool wm_decoration_has_title_buttons(uint32_t frame_width, uint32_t count)
 {
     /* Only the window icon has to survive beside them: the title text has
      * its own, wider check, and a window that cannot show its title is
      * still one the user has to be able to close. */
-    return frame_width >= title_controls_width() + WM_DECOR_ICON_SIZE + 16u;
+    return frame_width >= title_controls_width(count) + WM_DECOR_ICON_SIZE + 16u;
 }
 
 wm_rect_t wm_decoration_title_button_rect(const wm_state_t *state,
@@ -269,16 +273,20 @@ static void draw_title_buttons(wm_state_t *state, wm_canvas_t *canvas,
     uint32_t state_layer = color_mix(title_container, th->text,
                                              THEME_HOVER_PCT);
 
-    draw_icon_button(canvas,
-        wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_MINIMIZE),
-        WM_ICON_MINIMIZE, window->hover_minimize,
-        state_layer, th->text_dim, th->text, opacity);
+    if (wm_decoration_title_button_count(window) > (uint32_t)WM_TITLE_BUTTON_MINIMIZE) {
+        draw_icon_button(canvas,
+            wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_MINIMIZE),
+            WM_ICON_MINIMIZE, window->hover_minimize,
+            state_layer, th->text_dim, th->text, opacity);
+    }
 
-    draw_icon_button(canvas,
-        wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_MAXIMIZE),
-        window->maximized ? WM_ICON_RESTORE : WM_ICON_MAXIMIZE,
-        window->hover_maximize,
-        state_layer, th->text_dim, th->text, opacity);
+    if (wm_decoration_title_button_count(window) > (uint32_t)WM_TITLE_BUTTON_MAXIMIZE) {
+        draw_icon_button(canvas,
+            wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_MAXIMIZE),
+            window->maximized ? WM_ICON_RESTORE : WM_ICON_MAXIMIZE,
+            window->hover_maximize,
+            state_layer, th->text_dim, th->text, opacity);
+    }
 
     /* M3 reserves the error roles for destructive intent, and closing a
      * window is the one thing on this bar that throws work away. */
@@ -398,7 +406,8 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
      * pixels of what is left there is no room for a word, and
      * wm_font_draw() reads a zero limit as "no limit" -- so the title is
      * dropped rather than run under the buttons. */
-    uint32_t reserved = title_controls_width() + WM_DECOR_ICON_SIZE + 26u;
+    uint32_t buttons = wm_decoration_title_button_count(window);
+    uint32_t reserved = title_controls_width(buttons) + WM_DECOR_ICON_SIZE + 26u;
     uint32_t text_max = frame.w > reserved + 40u ? frame.w - reserved : 0u;
     if (window->title[0] && text_max != 0u) {
         int32_t text_x = frame.x + 9 + (int32_t)WM_DECOR_ICON_SIZE + 8;
@@ -412,6 +421,6 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
                      size, text_max);
     }
 
-    if (wm_decoration_has_title_buttons(frame.w))
+    if (wm_decoration_has_title_buttons(frame.w, buttons))
         draw_title_buttons(state, canvas, window, frame, title_container, opacity);
 }

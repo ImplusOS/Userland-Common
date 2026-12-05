@@ -153,8 +153,11 @@ typedef enum {
 
 #define FM_DLG_LINES 12
 
+/* The open dialog. It is a window of its own (ui_dialog_open), modal to the
+ * file manager's: `window` while it is on screen. */
 typedef struct {
     fm_dialog_t kind;
+    char        window_title[96];           /* its title bar; "" = ファイル */
     char        title[192];
     char        key[FM_DLG_LINES][48];      /* left column (properties)  */
     char        line[FM_DLG_LINES][256];
@@ -164,6 +167,14 @@ typedef struct {
     char        path[FM_PATH_MAX];          /* what the dialog is about  */
     ui_icon_t   icon;
     uint32_t    icon_color;
+
+    ui_dialog_t *window;
+    /* the pointer over it, and its buttons as last painted */
+    int32_t     px, py;
+    bool        pin;
+    int32_t     press;                      /* button down on, -1 none   */
+    fm_hot_t    hot[2];
+    uint32_t    hot_count;
 } fm_dialog_state_t;
 
 /* The preview pane's content for one path. */
@@ -356,6 +367,11 @@ void        fm_image_free(uint8_t *pixels);
 
 void        fm_paint(ui_widget_t *w, ui_canvas_t *c);
 const fm_hot_t *fm_hot_at(int32_t x, int32_t y);
+/* The dialog window (g.dlg): the content size it needs, its painter, and
+ * its buttons as last painted (HOT_DLG_BUTTON, a = 0 confirm, 1 cancel). */
+void        fm_dialog_size(uint32_t *w, uint32_t *h);
+void        fm_paint_dialog(ui_widget_t *w, ui_canvas_t *c);
+const fm_hot_t *fm_dialog_hot_at(int32_t x, int32_t y);
 void        fm_list_area(int32_t *x, int32_t *y, int32_t *w, int32_t *h);
 const theme_t *fm_theme(void);
 

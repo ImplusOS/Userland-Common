@@ -800,34 +800,60 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     }
 }
 
+/* ------------------------------------------------------------ dialog window
+ *
+ * The dialog (g.dlg) is a window of its own, modal to the file manager's
+ * (Main.c opens it); this paints its whole content area, which is the card
+ * the dialog used to be drawn as over the list. */
+
+static bool dialog_props(void) { return g.dlg.kind == DLG_PROPERTIES; }
+static int32_t dialog_line_h(void) { return dialog_props() ? 30 : 22; }
+
+void fm_dialog_size(uint32_t *w, uint32_t *h)
+{
+    *w = dialog_props() ? 520u : 480u;
+    *h = (uint32_t)(24 + 34 + (int32_t)g.dlg.lines * dialog_line_h() + 24 + 40 + 24);
+}
+
+const fm_hot_t *fm_dialog_hot_at(int32_t x, int32_t y)
+{
+    for (uint32_t i = 0; i < g.dlg.hot_count; ++i) {
+        const fm_hot_t *t = &g.dlg.hot[i];
+        if (x >= t->x && y >= t->y && x < t->x + t->w && y < t->y + t->h) return t;
+    }
+    return NULL;
+}
+
 static void dlg_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
                        const char *label, bool primary, bool danger, int32_t id)
 {
+    fm_dialog_state_t *d = &g.dlg;
     uint32_t bg = primary ? (danger ? 0xFFC42B1Cu : TH->accent) : TH->surface_alt;
     uint32_t fg = primary ? 0xFFFFFFFFu : TH->text;
     if (!primary) ui_draw_round(c, x, y, w, h, 6, TH->border);
     ui_draw_round(c, x + (primary ? 0 : 1), y + (primary ? 0 : 1), w - (primary ? 0 : 2),
                   h - (primary ? 0 : 2), 6, bg);
-    if (g.pin && g.px >= x && g.px < x + w && g.py >= y && g.py < y + h)
+    if (d->pin && d->px >= x && d->px < x + w && d->py >= y && d->py < y + h)
         ui_draw_round(c, x, y, w, h, 6, color_alpha(fg, THEME_HOVER_PCT));
     int32_t tw = ui_text_width(label, THEME_FONT_BODY);
     text_mid(c, x + (w - tw) / 2, y, h, label, THEME_FONT_BODY, fg, 0);
-    hot_add(x, y, w, h, HOT_DLG_BUTTON, id, 0);
+    if (d->hot_count < sizeof(d->hot) / sizeof(d->hot[0])) {
+        fm_hot_t *t = &d->hot[d->hot_count++];
+        t->x = x; t->y = y; t->w = w; t->h = h;
+        t->kind = HOT_DLG_BUTTON; t->a = id; t->b = 0;
+    }
 }
 
-static void paint_dialog(ui_canvas_t *c, int32_t cw, int32_t ch)
+void fm_paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
 {
+    (void)widget;
     const fm_dialog_state_t *d = &g.dlg;
-    hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
-    ui_draw_fill(c, 0, 0, cw, ch, color_alpha(0xFF000000u, 30u));
-    bool props = d->kind == DLG_PROPERTIES;
-    int32_t w = props ? 520 : 480;
-    int32_t line_h = props ? 30 : 22;
-    int32_t h = 24 + 34 + (int32_t)d->lines * line_h + 24 + 40 + 24;
-    int32_t x = (cw - w) / 2, y = (ch - h) / 2;
-    if (y < 8) y = 8;
-    ui_draw_round(c, x + 2, y + 4, w, h, THEME_RADIUS_LARGE, color_alpha(0xFF000000u, 20u));
-    ui_draw_round(c, x, y, w, h, THEME_RADIUS_LARGE, TH->surface);
+    g.dlg.hot_count = 0;
+    bool props = dialog_props();
+    int32_t w = c->w, h = c->h;
+    int32_t line_h = dialog_line_h();
+    int32_t x = 0, y = 0;
+    ui_draw_fill(c, 0, 0, w, h, TH->surface);
     int32_t tx = x + 24;
     if (d->icon) {
         ui_draw_icon(c, x + 24, y + 26, 28, d->icon, d->icon_color ? d->icon_color : TH->text);
@@ -895,6 +921,5 @@ void fm_paint(ui_widget_t *w, ui_canvas_t *c)
     paint_status(c, cw, ch);
 
     if (g.menu_open) paint_menu(c, cw, ch);
-    if (g.dlg.kind != DLG_NONE) paint_dialog(c, cw, ch);
     if (tip && !modal()) paint_tooltip(c, tip, cw);
 }

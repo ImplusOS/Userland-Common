@@ -22,6 +22,7 @@ char g_xl_exe_path[512];
 uint64_t g_xl_guest_stack_lo, g_xl_guest_stack_hi;
 char g_xl_self_path[512];
 char **g_xl_envp;
+uint64_t g_xl_host_hwcap;
 uint64_t g_xl_prog_base;
 
 #define EI_CLASS 4
@@ -455,6 +456,7 @@ XL_NORETURN void xl_main(uint64_t *sp)
     while (*e != NULL) ++e;
     const uint64_t *host_auxv = (const uint64_t *)(e + 1);
     g_xl_envp = envp;
+    g_xl_host_hwcap = host_auxv_get(host_auxv, AT_HWCAP, 0);
     if (argc > 0 && argv[0] != NULL) {
         xl_snprintf(g_xl_self_path, sizeof(g_xl_self_path), "%s", argv[0]);
     }

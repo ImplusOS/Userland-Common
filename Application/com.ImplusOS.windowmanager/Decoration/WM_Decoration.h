@@ -21,6 +21,12 @@ wm_rect_t wm_decoration_title_button_rect(const wm_state_t *state,
                                           wm_rect_t frame,
                                           wm_title_button_t which);
 
-/* False for a window too narrow to hold the controls, which is then all
+/* How many controls the window's title bar has, counted from the right in
+ * wm_title_button_t order: a dialog has only the close button (it is
+ * minimized with its parent and is not maximized), any other window all
+ * three. */
+uint32_t wm_decoration_title_button_count(const wm_window_t *window);
+
+/* False for a window too narrow to hold `count` controls, which is then all
  * title bar. */
-bool wm_decoration_has_title_buttons(uint32_t frame_width);
+bool wm_decoration_has_title_buttons(uint32_t frame_width, uint32_t count);

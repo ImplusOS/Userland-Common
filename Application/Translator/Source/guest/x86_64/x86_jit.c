@@ -34,10 +34,15 @@
  * on the guest instruction exactly as the interpreter would. Every
  * instruction does all its memory accesses before it writes a register.
  *
- * Memory order. Once the process has a second thread, loads are followed
- * by DMB ISHLD and stores preceded by DMB ISHST (x86's TSO, as the
- * interpreter does); a cache translated single-threaded is flushed when
- * that changes.
+ * Memory order. Once the process has a second thread, generated code keeps
+ * x86's order (TSO); a cache translated single-threaded is flushed when
+ * that changes. With FEAT_LRCPC a general-register load is LDAPR (acquire,
+ * RCpc) and a store STLR (release): later accesses stay after the load,
+ * earlier ones before the store, and only a store followed by a load may
+ * pass -- what TSO allows. Without it, and for SIMD accesses, loads are
+ * followed by DMB ISHLD and stores preceded by DMB ISHST, as the
+ * interpreter does. (The barriers cost: on an Apple M3 a store behind
+ * DMB ISHST takes ~5 ns, an STLR ~0.3.)
  *
  * Linking. A direct exit first jumps to the dispatcher, which patches the
  * exit's branch to the target translation; indirect jumps, calls and
@@ -66,8 +71,48 @@ static uint64_t g_jx_fbk32; /* XL_JIT32_FBK=k,k-k,...: these kinds via the inter
  * a misbehaving program depends on): s SSE through the interpreter, f flags
  * written out after every instruction that sets them, a LOCKed instructions
  * through the interpreter, c no chaining or indirect-branch table, 1 one
- * instruction per block. */
+ * instruction per block, m the memory order of a multi-threaded process
+ * from the start, r that order by DMBs. */
 static unsigned g_jx_dbg;
+static unsigned g_jx_rcpc;  /* TSO by 1: LDAPR/STLR, 2: also LDAPUR/STLUR; 0: DMBs */
+
+/* Guest instructions whose accesses keep the DMB form: LDAPR/STLR and the
+ * rest need an aligned address (FEAT_LSE2: within 16 bytes), x86's plain
+ * accesses do not. One that took an alignment fault is added here and its
+ * block retranslated (guest_jit_align_fault). Open addressing, never
+ * shrinks; when it fills, every access goes back to the DMBs. */
+#define UA_SLOTS 32768u
+static uint64_t g_ua_pc[UA_SLOTS];
+static uint32_t g_ua_n;
+
+static bool ua_has(uint64_t pc)
+{
+    if (__atomic_load_n(&g_ua_n, __ATOMIC_RELAXED) == 0u) return false;
+    for (uint32_t h = (uint32_t)((pc * 0x9E3779B97F4A7C15ULL) >> 49) & (UA_SLOTS - 1u);;
+         h = (h + 1u) & (UA_SLOTS - 1u)) {
+        const uint64_t v = __atomic_load_n(&g_ua_pc[h], __ATOMIC_ACQUIRE);
+        if (v == pc) return true;
+        if (v == 0u) return false;
+    }
+}
+
+static void ua_add(uint64_t pc)
+{
+    const uint32_t n = __atomic_add_fetch(&g_ua_n, 1u, __ATOMIC_RELAXED);
+    if (n > UA_SLOTS * 3u / 4u) {
+        if (g_jx_rcpc != 0u) xl_log("JIT: %u misaligned access sites, TSO by DMBs from now on", n);
+        g_jx_rcpc = 0;
+        return;
+    }
+    for (uint32_t h = (uint32_t)((pc * 0x9E3779B97F4A7C15ULL) >> 49) & (UA_SLOTS - 1u);;
+         h = (h + 1u) & (UA_SLOTS - 1u)) {
+        uint64_t v = 0;
+        if (__atomic_compare_exchange_n(&g_ua_pc[h], &v, pc, false, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED) || v == pc) {
+            return;
+        }
+    }
+}
 static int g_jx_fbk_lo = -1, g_jx_fbk_hi = -1;  /* XL_JIT_FBK=lo-hi: these kinds via the interpreter */
 static int g_jx_sp_lo = -1, g_jx_sp_hi = -1;    /* XL_JIT_SP=lo-hi: these SSE plans via the helper */
 static uint64_t g_jx_fpc_lo, g_jx_fpc_hi;       /* XL_JIT_FPC=lo-hi (hex, from the program's load
@@ -78,6 +123,8 @@ static uint64_t g_jx_fpc_lo, g_jx_fpc_hi;       /* XL_JIT_FPC=lo-hi (hex, from t
 #define JXD_NOCHAIN 8u
 #define JXD_ONE     16u
 #define JXD_VERIFY  32u     /* v: each instruction also run by the interpreter, compared */
+#define JXD_MT      64u     /* m: translate as for a multi-threaded process */
+#define JXD_NORCPC  128u    /* r: TSO by DMBs, not LDAPR/STLR */
 
 static bool env_has(const char *kv)
 {
@@ -154,8 +201,17 @@ int guest_run(gthread_t *t)
                     if (*c == 'c') g_jx_dbg |= JXD_NOCHAIN;
                     if (*c == '1') g_jx_dbg |= JXD_ONE;
                     if (*c == 'v') g_jx_dbg |= JXD_VERIFY | JXD_ONE | JXD_NOCHAIN;
+                    if (*c == 'm') g_jx_dbg |= JXD_MT;
+                    if (*c == 'r') g_jx_dbg |= JXD_NORCPC;
                 }
             }
+        }
+        g_jx_rcpc = (g_jx_dbg & JXD_NORCPC) != 0u ? 0u :
+                    (g_xl_host_hwcap & XL_HWCAP_A64_ILRCPC) != 0u ? 2u :
+                    (g_xl_host_hwcap & XL_HWCAP_A64_LRCPC) != 0u ? 1u : 0u;
+        if ((g_jx_dbg & JXD_MT) != 0u) {
+            xl_log("JIT: TSO by %s", g_jx_rcpc == 2u ? "LDAPR/STLR + LDAPUR/STLUR" :
+                                     g_jx_rcpc == 1u ? "LDAPR/STLR" : "DMB");
         }
     }
     switch (g_engine) {
@@ -176,6 +232,13 @@ bool guest_jit_fault(gthread_t *t, void *uc)
 {
     (void)t;
     (void)uc;
+    return false;
+}
+
+bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
+{
+    (void)t;
+    (void)host_pc;
     return false;
 }
 
@@ -244,6 +307,7 @@ enum {
     K_SYSCALL,
     K_SETCC_M, K_PUSH_M,
     K_ATOM_ALU, K_ATOM_INCDEC, K_CMPXCHG, K_XADD, K_XCHG_M,    /* memory, atomic */
+    K_SHD_RI, K_SHD_RC,     /* SHLD/SHRD to a register; op 1 = SHLD */
 };
 
 /* flag effects */
@@ -261,6 +325,7 @@ typedef struct {
     uint8_t rex;            /* a REX prefix was present */
     uint8_t base, index, scale, seg;
     uint8_t rexb, p66, rep, mod;    /* SSE operand decoding */
+    uint8_t map;            /* K_SSE: 0 (0F xx), 0x38 or 0x3A (0F 38 xx, 0F 3A xx) */
     uint8_t plan;           /* K_SSE: SP_* (0: through the interpreter) */
     uint8_t fr, fw;
     uint8_t live;           /* flags read after this instruction */
@@ -306,7 +371,7 @@ typedef struct {
 typedef struct {
     uint64_t pc, next;
     int64_t disp;
-    uint8_t op, imm, rexb, p66, rep, mod, reg, rm, seg, base, index, scale;
+    uint8_t op, imm, rexb, p66, rep, mod, reg, rm, seg, base, index, scale, map;
 } jsse_t;
 
 /* ---- translation workspace -------------------------------------------------------- */
@@ -329,6 +394,7 @@ typedef struct {
     uint64_t block_pc;
     int n, cur;
     bool mt, m32, done, fail, entry_live, dbg_flags;
+    bool rc;                /* this instruction's accesses by LDAPR/STLR (TSO, see g_jx_rcpc) */
     pf_t pf;
     int nsites, ncold, nlits;
     ji_t ins[JX_MAX_INSNS];
@@ -361,10 +427,28 @@ static void fb_note(uint64_t pc)
     }
 }
 
+/* Per-block execution counts: every translation bumps its own slot on
+ * entry (chained entries included). A slot is never reused, so a full
+ * table only stops counting new translations. */
+#define JP_SLOTS (1u << 20)
+static struct { uint64_t pc, n; uint32_t insns, bytes; } g_jp[JP_SLOTS];
+static uint32_t g_jp_n;
+
+static uint64_t *jp_slot(uint64_t pc, unsigned insns)
+{
+    const uint32_t k = __atomic_fetch_add(&g_jp_n, 1u, __ATOMIC_RELAXED);
+    if (k >= JP_SLOTS) return NULL;
+    g_jp[k].pc = pc;
+    g_jp[k].insns = insns;
+    return &g_jp[k].n;
+}
+
 void x86_jit_prof_reset(void);
 void x86_jit_prof_reset(void)
 {
     memset(g_jx_fbpc, 0, sizeof(g_jx_fbpc));
+    const uint32_t n = g_jp_n < JP_SLOTS ? g_jp_n : JP_SLOTS;
+    for (uint32_t k = 0; k < n; ++k) g_jp[k].n = 0;
 }
 
 void x86_jit_prof_dump(void);
@@ -380,6 +464,48 @@ void x86_jit_prof_dump(void)
         xl_log("  pc %lx x%lu: %02x %02x %02x %02x %02x %02x", g_jx_fbpc[best].pc,
                g_jx_fbpc[best].n, p[0], p[1], p[2], p[3], p[4], p[5]);
         g_jx_fbpc[best].n = 0;
+    }
+    /* the hottest blocks by entries x host code size (a cost estimate) */
+    const uint32_t n = g_jp_n < JP_SLOTS ? g_jp_n : JP_SLOTS;
+    uint64_t total = 0;
+    for (uint32_t k = 0; k < n; ++k) total += g_jp[k].n * g_jp[k].bytes;
+    xl_log("block cost total %lu (entries x host bytes)", total);
+    for (int r = 0; r < 24; ++r) {
+        uint32_t best = n;
+        uint64_t bc = 0;
+        for (uint32_t k = 0; k < n; ++k) {
+            if (g_jp[k].bytes & 0x80000000u) continue;
+            const uint64_t c = g_jp[k].n * g_jp[k].bytes;
+            if (c > bc) { bc = c; best = k; }
+        }
+        if (best == n) break;
+        xl_log("  blk %lx (+%lx) x%lu, %u insns, %u bytes: %lu%%", g_jp[best].pc,
+               g_jp[best].pc - g_xl_prog_base, g_jp[best].n, g_jp[best].insns, g_jp[best].bytes,
+               total ? bc * 100u / total : 0u);
+        g_jp[best].bytes |= 0x80000000u;    /* taken: skipped by the next pass */
+    }
+    for (uint32_t k = 0; k < n; ++k) g_jp[k].bytes &= 0x7FFFFFFFu;
+    /* the same by 4 KiB guest page: a function-level view */
+    static struct { uint64_t page, cost; } pg[4096];
+    memset(pg, 0, sizeof(pg));
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint64_t c = g_jp[k].n * g_jp[k].bytes, page = (g_jp[k].pc >> 12) + 1u;
+        if (c == 0u) continue;
+        uint32_t h = (uint32_t)(page * 0x9E3779B1u) & 4095u;
+        while (pg[h].page != 0u && pg[h].page != page) h = (h + 1u) & 4095u;
+        pg[h].page = page;
+        pg[h].cost += c;
+    }
+    for (int r = 0; r < 16; ++r) {
+        uint32_t best = 4096u;
+        uint64_t bc = 0;
+        for (uint32_t h = 0; h < 4096u; ++h) {
+            if (pg[h].cost > bc) { bc = pg[h].cost; best = h; }
+        }
+        if (best == 4096u) break;
+        const uint64_t a = (pg[best].page - 1u) << 12;
+        xl_log("  page %lx (+%lx): %lu%%", a, a - g_xl_prog_base, total ? bc * 100u / total : 0u);
+        pg[best].cost = 0;
     }
 }
 #endif
@@ -457,6 +583,9 @@ static int jit_h_sse(gthread_t *t, const jsse_t *d)
     i.ea_disp = d->disp;
     if (c->mode32) {
         i.adsz32 = 1;
+    }
+    if (d->map != 0u) {
+        return x86_sse3_body(&i, d->map, d->op, d->imm);
     }
     return x86_sse_body(&i, d->op, d->imm);
 }
@@ -558,6 +687,18 @@ static inline uint8_t greg(unsigned low3, uint8_t rex)
     return (uint8_t)(low3 | ((rex & 1u) ? 8u : 0u));
 }
 
+/* The 0F 38 / 0F 3A opcodes x86_sse3_body() implements (SSSE3, AES-NI,
+ * PCLMULQDQ, the SSE4.1 inserts and extracts): K_SSE. The rest of those
+ * maps runs through the interpreter as a whole instruction. */
+static bool sse3_known(uint8_t map, uint8_t o3)
+{
+    if (map == 0x38) {
+        return o3 <= 0x0Bu || (o3 >= 0x1Cu && o3 <= 0x1Eu) || (o3 >= 0xDBu && o3 <= 0xDFu);
+    }
+    return o3 == 0x0Fu || (o3 >= 0x14u && o3 <= 0x17u) || o3 == 0x20u || o3 == 0x22u ||
+           o3 == 0x44u || o3 == 0xDFu;
+}
+
 /* Decode the instruction at p into d. Returns its length, or 0 when the
  * translator has no native form (it then runs through the interpreter).
  * m32: 32-bit code (WoW64): 40-4F are INC/DEC rather than REX, ModRM
@@ -621,6 +762,22 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
         }
     }
 
+    if (op == 0x0F && (s.p[0] == 0x38 || s.p[0] == 0x3A) && sse3_known(s.p[0], s.p[1])) {
+        const uint8_t map = s.p[0];
+        d->op = s.p[1];
+        s.p += 2;
+        jmodrm(&s, d);
+        d->kind = K_SSE;
+        d->map = map;
+        d->rexb = s.rex;
+        d->p66 = s.p66;
+        d->rep = rep;
+        d->mod = s.mod;
+        d->dst = s.reg;
+        d->src = s.rm;
+        d->imm = map == 0x3A ? *s.p++ : 0u;
+        goto done;
+    }
     if (op == 0x0F) {
         const uint8_t o2 = s.p[0];
         const bool sse = (o2 >= 0x10 && o2 <= 0x17) || (o2 >= 0x28 && o2 <= 0x2F) ||
@@ -834,7 +991,8 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
             d->kind = K_SHIFT_RC;
         } else {
             const unsigned cnt = (op <= 0xC1 ? (unsigned)*s.p++ : 1u) & (sz1 == 8 ? 63u : 31u);
-            d->kind = cnt == 0u ? K_NOP : K_SHIFT_RI;
+            d->kind = cnt != 0u ? K_SHIFT_RI : sz1 == 4 ? K_MOV_RR : K_NOP;
+            d->src = s.rm;      /* a zero count: only the zero extension of a 32-bit register */
             d->imm = cnt;
         }
         goto done;
@@ -973,6 +1131,21 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
             d->kind = K_NOP;
             d->base = d->index = NOREG;
             goto done;
+        case 0xA4: case 0xA5: case 0xAC: case 0xAD:
+            if (sz < 4) return 0;
+            jmodrm(&s, d);
+            if (s.mod != 3u) return 0;
+            d->sz = (uint8_t)sz;
+            d->dst = s.rm; d->src = s.reg; d->op = o2 <= 0xA5 ? 1u : 0u;
+            if (o2 & 1u) {
+                d->kind = K_SHD_RC;
+            } else {
+                const unsigned cnt = (unsigned)*s.p++ & (sz == 8 ? 63u : 31u);
+                d->kind = cnt != 0u ? K_SHD_RI : sz == 4 ? K_MOV_RR : K_NOP;
+                if (cnt == 0u) d->src = s.rm;   /* zero extension alone */
+                d->imm = cnt;
+            }
+            goto done;
         case 0xA3: case 0xAB: case 0xB3: case 0xBB:
             if (sz < 4) return 0;
             jmodrm(&s, d);
@@ -1038,6 +1211,10 @@ enum {
     SP_FLOGIC, SP_FARITH, SP_CVTFF, SP_CVTDQ2PS, SP_FMINMAX, SP_PACK, SP_IARITH, SP_MULH,
     SP_PMULUDQ, SP_PMADDWD, SP_PSADBW, SP_MOVD_TOX, SP_MOVD_FROMX, SP_MOVQ_TOX, SP_MOVQ_FROMX,
     SP_PSHUF, SP_SHIFTI, SP_CMPF, SP_PINSRW, SP_PEXTRW, SP_SHUFP, SP_PMOVMSKB, SP_CVTDQ2PD,
+    SP_CVTPS2DQ,
+    /* 0F 38 / 0F 3A, the XMM forms */
+    SP_PSHUFB, SP_PALIGNR, SP_PHADDSUB, SP_PMADDUBSW, SP_PSIGN, SP_PMULHRSW, SP_PABS, SP_AES,
+    SP_PCLMUL,
     /* MMX (no prefix, the 64-bit mm[] registers) */
     SP_MMX_LOGIC, SP_MMX_ADDSUBQ, SP_MMX_IARITH, SP_MMX_SHIFTQ, SP_MMX_MOVD_TO, SP_MMX_MOVD_FROM,
     SP_MMX_MOVQ_LD, SP_MMX_MOVQ_ST, SP_MMX_PMULUDQ, SP_MMX_PINSRW, SP_MMX_PEXTRW,
@@ -1125,8 +1302,39 @@ static unsigned mmx_plan(const ji_t *d)
     }
 }
 
+/* 0F 38 / 0F 3A: every SSSE3 XMM form natively -- with SSSE3 reported,
+ * compilers' and libraries' SSSE3 paths replace SSE2 ones they ran as
+ * before -- and AES-NI and PCLMULQDQ when the host has AES and PMULL. The
+ * MMX forms and the SSE4.1 inserts and extracts: the interpreter. */
+static unsigned sse3_plan(const ji_t *d)
+{
+    if (sse_pfx(d) != 1u) {
+        return SP_HELPER;
+    }
+    if (d->map == 0x38) {
+        switch (d->op) {
+        case 0x00: return SP_PSHUFB;
+        case 0x01: case 0x02: case 0x03: case 0x05: case 0x06: case 0x07: return SP_PHADDSUB;
+        case 0x04: return SP_PMADDUBSW;
+        case 0x08: case 0x09: case 0x0A: return SP_PSIGN;
+        case 0x0B: return SP_PMULHRSW;
+        case 0x1C: case 0x1D: case 0x1E: return SP_PABS;
+        case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF: return x86_host_aes() ? SP_AES : SP_HELPER;
+        default: return SP_HELPER;
+        }
+    }
+    switch (d->op) {
+    case 0x0F: return SP_PALIGNR;
+    case 0x44: return x86_host_aes() ? SP_PCLMUL : SP_HELPER;
+    default: return SP_HELPER;
+    }
+}
+
 static unsigned sse_plan(const ji_t *d)
 {
+    if (d->map != 0u) {
+        return sse3_plan(d);
+    }
     const unsigned pf = sse_pfx(d), op = d->op;
     const bool reg = d->mod == 3u;
     uint32_t opc;
@@ -1161,7 +1369,7 @@ static unsigned sse_plan(const ji_t *d)
     case 0xDB: case 0xDF: case 0xEB: case 0xEF: return pf == 1u ? SP_FLOGIC : SP_HELPER;
     case 0x58: case 0x59: case 0x5C: case 0x5E: return SP_FARITH;
     case 0x5A: return pf >= 2u ? SP_CVTFF : SP_HELPER;
-    case 0x5B: return pf == 0u ? SP_CVTDQ2PS : SP_HELPER;
+    case 0x5B: return pf == 0u ? SP_CVTDQ2PS : pf == 1u || pf == 3u ? SP_CVTPS2DQ : SP_HELPER;
     case 0x5D: case 0x5F: return SP_FMINMAX;
     case 0x63: case 0x67: case 0x6B: return pf == 1u ? SP_PACK : SP_HELPER;
     case 0xE4: case 0xE5: return pf == 1u ? SP_MULH : SP_HELPER;
@@ -1262,8 +1470,11 @@ static void set_effects(ji_t *d)
         d->fw = d->op < 2u ? FW_PASS : FW_FULL;
         d->wmask = D;
         break;
-    case K_SHIFT_RC: case K_BSX_R: case K_BSX_M:
+    case K_SHIFT_RC: case K_BSX_R: case K_BSX_M: case K_SHD_RC:
         d->fw = FW_PASS; d->wmask = D;
+        break;
+    case K_SHD_RI:
+        d->fw = FW_FULL; d->wmask = D;
         break;
     case K_BT_RR: case K_BT_RI:
         d->fw = FW_PASS; d->wmask = d->op != 0u ? D : 0;
@@ -1427,8 +1638,13 @@ static void analyze(jx_t *x)
             } else if (d->kind == K_SHIFT_RI || d->kind == K_BT_RR || d->kind == K_BT_RI) {
                 d->fr = FR_ALL;                 /* CF (and OF) over the old flags */
                 d->fw = FW_FULL;
+            } else if (d->kind == K_SHD_RC || (d->kind == K_SHIFT_RC && d->op >= 4u)) {
+                /* a count in CL: the emitter writes the flags out, or
+                 * leaves the old ones for a zero count */
+                d->fr = FR_ALL;
+                d->fw = FW_FULL;
             } else {
-                d->kind = K_FALLBACK;           /* a shift by CL */
+                d->kind = K_FALLBACK;           /* a rotate by CL */
                 d->fr = FR_ALL;
                 d->fw = FW_FULL;
                 d->wmask = 0xFFFFu;
@@ -1795,16 +2011,125 @@ static void access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_
     else (void)a64_ls_imm(A, sz, kind, rt, m->base, m->off);
 }
 
+/* An access of a multi-threaded process by LDAPR/STLR (g_jx_rcpc): these
+ * take a base register and, with FEAT_LRCPC2, a 9-bit signed offset, so an
+ * index or a larger offset is added into X17 first. */
+static void rcpc_access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_t *m)
+{
+    unsigned base = m->base;
+    int64_t off = m->off;
+    if (m->index != MR_NOIDX) {
+        a64_addsub(A, true, false, false, X17, m->base, m->index, A64_LSL,
+                   m->scaled ? a64_log2sz(sz) : 0u);
+        base = X17;
+        off = 0;
+    }
+    if (off != 0 && (g_jx_rcpc < 2u || off < -256 || off > 255)) {
+        addi(x, X17, base, off);
+        base = X17;
+        off = 0;
+    }
+    site(x);
+    if (g_jx_rcpc >= 2u) {
+        a64_rcpc_imm(A, sz, kind, rt, base, off);
+    } else if (kind == A64_ST) {
+        a64_stlr(A, sz, rt, base);
+    } else {
+        a64_ldapr(A, sz, rt, base);
+        if (kind != A64_LDZ && sz < 8u && !(sz == 4u && kind == A64_LDSW)) {
+            a64_sxt(A, kind == A64_LDSX, rt, rt, 8u * sz);
+        }
+    }
+}
+
 static void emit_load(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_t *m)
 {
+    if (x->rc && sz <= 8u && rt != X17) {
+        rcpc_access(x, sz, kind, rt, m);
+        return;
+    }
     access(x, sz, kind, rt, m, true, sz == 16u);
     if (x->mt) a64_dmb_ishld(A);
 }
 
 static void emit_store(jx_t *x, unsigned sz, unsigned rt, const mref_t *m)
 {
+    if (x->rc && sz <= 8u && rt != X17) {
+        rcpc_access(x, sz, A64_ST, rt, m);
+        return;
+    }
     if (x->mt) a64_dmb_ishst(A);
     access(x, sz, A64_ST, rt, m, false, sz == 16u);
+}
+
+/* A 16-byte SSE store of S0 (low) and S1 (high) in a multi-threaded
+ * process, as two release stores, the high half first: SIMD has no
+ * store-release, and DMB ISHST + STR Q is what costs ~5 ns. Not one
+ * single-copy-atomic access -- neither is an SSE store on an x86 without
+ * AVX, which is what CPUID reports -- and a store running into an unmapped
+ * page faults before it has written anything. */
+static void rcpc_store16(jx_t *x, const mref_t *m)
+{
+    unsigned base = m->base;
+    int64_t off = m->off;
+    if (m->index != MR_NOIDX) {
+        a64_addsub(A, true, false, false, X17, m->base, m->index, A64_LSL, m->scaled ? 4u : 0u);
+        base = X17;
+        off = 0;
+    }
+    if (g_jx_rcpc >= 2u && off >= -256 && off + 8 <= 255) {
+        site(x);
+        a64_rcpc_imm(A, 8, A64_ST, S1, base, off + 8);
+        site(x);
+        a64_rcpc_imm(A, 8, A64_ST, S0, base, off);
+        return;
+    }
+    addi(x, X17, base, off + 8);
+    site(x);
+    a64_stlr(A, 8, S1, X17);
+    a64_addsub_imm(A, true, true, false, X17, X17, 8, false);
+    site(x);
+    a64_stlr(A, 8, S0, X17);
+}
+
+/* PUSH's store to RSP - ss; RSP is written after it (a fault leaves it) */
+static void emit_push_store(jx_t *x, unsigned ss, unsigned rt)
+{
+    const unsigned sp = HR[RSP];
+    if (x->rc) {
+        if (g_jx_rcpc >= 2u) {
+            site(x);
+            a64_rcpc_imm(A, ss, A64_ST, rt, sp, -(int64_t)ss);
+        } else {
+            a64_addsub_imm(A, true, true, false, X17, sp, ss, false);
+            site(x);
+            a64_stlr(A, ss, rt, X17);
+        }
+        a64_addsub_imm(A, true, true, false, sp, sp, ss, false);
+        return;
+    }
+    if (x->mt) a64_dmb_ishst(A);
+    site(x);
+    a64_ls_wb(A, ss, A64_ST, rt, sp, -(int64_t)ss, true);
+}
+
+/* POP's (RET's) load from [RSP] into rt (not RSP), then RSP += inc */
+static void emit_pop_load(jx_t *x, unsigned ss, unsigned rt, int64_t inc)
+{
+    const unsigned sp = HR[RSP];
+    site(x);
+    if (x->rc) {
+        a64_ldapr(A, ss, rt, sp);
+        addi(x, sp, sp, inc);
+        return;
+    }
+    if (inc <= 255) {
+        a64_ls_wb(A, ss, A64_LDZ, rt, sp, inc, false);
+    } else {
+        a64_ls_imm(A, ss, A64_LDZ, rt, sp, 0);
+        addi(x, sp, sp, inc);
+    }
+    if (x->mt) a64_dmb_ishld(A);
 }
 
 static void emit_vload(jx_t *x, unsigned sz, unsigned v, const mref_t *m)
@@ -2342,6 +2667,7 @@ static jsse_t *sse_desc(jx_t *x, const ji_t *d)
     s->base = d->base;
     s->index = d->index;
     s->scale = d->scale;
+    s->map = d->map;
     return s;
 }
 
@@ -2387,8 +2713,31 @@ _Static_assert(__builtin_offsetof(x86cpu_t, xmm) + 16 * 15 + 8 <= 504, "LDP/STP 
 #define V_UADDLP   0x6E202800u
 #define V_SSHLL_2D 0x0F20A400u
 #define V_SCVTF    0x4E21D800u
+#define V_FCVTZS_4S 0x4EA1B800u
+#define V_FRINTX_4S 0x6E219800u
+#define V_MVNI_7FFFFFFF 0x6F046400u /* MVNI Vd.4S, #0x80, LSL #24 */
+#define V_MOVI_80000000 0x4F046400u /* MOVI Vd.4S, #0x80, LSL #24 */
+#define V_CMEQ_4S  0x6EA08C00u      /* | Vm << 16 */
+#define V_FCMEQ_4S 0x4E20E400u      /* | Vm << 16 */
+#define V_ORN_16B  0x4EE01C00u      /* | Vm << 16 */
+#define V_BIT_16B  0x6EA01C00u      /* | Vm << 16 */
 #define V_FSQRT    0x6EA1F800u
 #define V_NOT      0x6E205800u
+#define V_ABS      0x4E20B800u      /* | size << 22 */
+#define V_NEG      0x6E20B800u      /* | size << 22 */
+#define V_CMEQ0    0x4E209800u      /* | size << 22 */
+#define V_UXTL_8H  0x2F08A400u      /* USHLL #0: the low 8 bytes */
+#define V_UXTL2_8H 0x6F08A400u      /* USHLL2 #0: the high 8 */
+#define V_SXTL_8H  0x0F08A400u
+#define V_SXTL2_8H 0x4F08A400u
+#define V_RSHRN_4H_15  0x0F118C00u  /* RSHRN Vd.4H, Vn.4S, #15 */
+#define V_RSHRN2_8H_15 0x4F118C00u
+#define V_MOVI_8F  0x4F04E5E0u      /* MOVI Vd.16B, #0x8F */
+#define V_AESE     0x4E284800u
+#define V_AESD     0x4E285800u
+#define V_AESMC    0x4E286800u
+#define V_AESIMC   0x4E287800u
+#define V_PMULL_1Q 0x0EE0E000u      /* PMULL Vd.1Q, Vn.1D, Vm.1D */
 
 static inline void v2op(jx_t *x, uint32_t opc, unsigned vd, unsigned vn)
 {
@@ -2582,6 +2931,13 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xst(x, 16, 0, G, 0);
         break;
     case SP_MOV16_ST:
+        if (!reg && x->rc) {
+            a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_X(G));
+            a64_ls_imm(A, 8, A64_LDZ, S1, RC, OFF_X(G) + 8);
+            m = ea_mem(x, d, 16);
+            rcpc_store16(x, &m);
+            break;
+        }
         xld(x, 16, 0, G, 0);
         if (reg) {
             xst(x, 16, 0, E, 0);
@@ -2967,10 +3323,132 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         v2op(x, V_SCVTF, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
+    case SP_CVTPS2DQ:           /* CVTPS2DQ (MXCSR rounding, as FPCR), CVTTPS2DQ */
+        sse_src(x, d, 1, 16);
+        if (pf == 1u) {
+            v2op(x, V_FRINTX_4S, 0, 1);
+            v2op(x, V_FCVTZS_4S, 0, 0);
+        } else {
+            v2op(x, V_FCVTZS_4S, 0, 1);
+        }
+        /* NaN (FCVTZS: 0) and too large (FCVTZS: 0x7FFFFFFF) give x86's
+         * "integer indefinite" 0x80000000, as too small already does */
+        a64_put(A, V_MVNI_7FFFFFFF | 2u);
+        a64_put(A, V_CMEQ_4S | (2u << 16) | (0u << 5) | 2u);        /* v2 = v0 == 0x7FFFFFFF */
+        a64_put(A, V_FCMEQ_4S | (1u << 16) | (1u << 5) | 3u);       /* v3 = not NaN */
+        a64_put(A, V_ORN_16B | (3u << 16) | (2u << 5) | 2u);
+        a64_put(A, V_MOVI_80000000 | 3u);
+        a64_put(A, V_BIT_16B | (2u << 16) | (3u << 5) | 0u);
+        xst(x, 16, 0, G, 0);
+        break;
     case SP_CVTDQ2PD:
         sse_src(x, d, 1, 8);
         v2op(x, V_SSHLL_2D, 1, 1);
         v2op(x, V_SCVTF | (1u << 22), 0, 1);
+        xst(x, 16, 0, G, 0);
+        break;
+    /* ---- 0F 38 / 0F 3A: G in v0, the source in v1 ---- */
+    case SP_PSHUFB:             /* TBL: an index of 16 or more gives 0, as bit 7 does */
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        a64_put(A, V_MOVI_8F | 2u);
+        a64_v3(A, A64_V_AND, 1, 1, 2);
+        a64_tbl1(A, 0, 0, 1);
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_PALIGNR:            /* (G:E) >> 8 * imm */
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        if (imm < 16u) {
+            a64_ext(A, 0, 1, 0, imm);
+        } else if (imm < 32u) {
+            a64_vzero(A, 2);
+            a64_ext(A, 0, 0, 2, imm - 16u);
+        } else {
+            a64_vzero(A, 0);
+        }
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_PHADDSUB: {         /* pairs: even elements op odd ones, G's then E's */
+        const unsigned es = (op == 0x02u || op == 0x06u) ? 2u : 1u;
+        const uint32_t o = op <= 0x02u ? A64_V_ADD : op == 0x03u ? A64_V_SQADD :
+                           op == 0x07u ? A64_V_SQSUB : A64_V_SUB;
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        a64_v3s(A, A64_V_UZP1, es, 2, 0, 1);
+        a64_v3s(A, A64_V_UZP2, es, 3, 0, 1);
+        a64_v3s(A, o, es, 0, 2, 3);
+        xst(x, 16, 0, G, 0);
+        break;
+    }
+    case SP_PMADDUBSW:          /* unsigned G bytes x signed E bytes, pairs summed saturating */
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        v2op(x, V_UXTL_8H, 2, 0);
+        v2op(x, V_SXTL_8H, 3, 1);
+        a64_v3s(A, A64_V_MUL, 1, 2, 2, 3);      /* products fit 16 bits */
+        v2op(x, V_UXTL2_8H, 4, 0);
+        v2op(x, V_SXTL2_8H, 5, 1);
+        a64_v3s(A, A64_V_MUL, 1, 4, 4, 5);
+        a64_v3s(A, A64_V_UZP1, 1, 0, 2, 4);
+        a64_v3s(A, A64_V_UZP2, 1, 1, 2, 4);
+        a64_v3s(A, A64_V_SQADD, 1, 0, 0, 1);
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_PSIGN: {            /* E < 0: -G, E == 0: 0, else G */
+        const unsigned es = op - 0x08u;
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        a64_put(A, V_NEG | (es << 22) | (0u << 5) | 2u);
+        a64_cmlt0(A, es, 3, 1);
+        a64_v3(A, A64_V_BSL, 3, 2, 0);
+        a64_put(A, V_CMEQ0 | (es << 22) | (1u << 5) | 4u);
+        a64_v3(A, A64_V_BIC, 0, 3, 4);
+        xst(x, 16, 0, G, 0);
+        break;
+    }
+    case SP_PMULHRSW:           /* (G * E + 0x4000) >> 15 from the exact products (not
+                                 * SQRDMULH, which saturates -32768 * -32768) */
+        xld(x, 16, 0, G, 0);
+        sse_src(x, d, 1, 16);
+        a64_v3(A, V_SMULL_4S, 2, 0, 1);
+        a64_v3(A, V_SMULL2_4S, 3, 0, 1);
+        v2op(x, V_RSHRN_4H_15, 0, 2);
+        v2op(x, V_RSHRN2_8H_15, 0, 3);
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_PABS:
+        sse_src(x, d, 1, 16);
+        a64_put(A, V_ABS | ((op - 0x1Cu) << 22) | (1u << 5) | 0u);
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_AES:
+        /* AESENC = MixColumns(SubBytes(ShiftRows(G))) ^ E: AESE with a zero
+         * key, AESMC, EOR; the DEC forms with AESD and AESIMC; LAST without
+         * the column mix */
+        sse_src(x, d, 1, 16);
+        if (op == 0xDBu) {      /* AESIMC */
+            v2op(x, V_AESIMC, 0, 1);
+            xst(x, 16, 0, G, 0);
+            break;
+        }
+        xld(x, 16, 0, G, 0);
+        a64_vzero(A, 2);
+        v2op(x, op >= 0xDEu ? V_AESD : V_AESE, 0, 2);
+        if ((op & 1u) == 0u) v2op(x, op >= 0xDEu ? V_AESIMC : V_AESMC, 0, 0);
+        a64_v3(A, A64_V_EOR, 0, 0, 1);
+        xst(x, 16, 0, G, 0);
+        break;
+    case SP_PCLMUL:             /* quadword imm[0] of G x quadword imm[4] of E */
+        xld(x, 8, 0, G, 8u * (imm & 1u));
+        if (reg) {
+            xld(x, 8, 1, E, 8u * ((imm >> 4) & 1u));
+        } else {
+            m = ea_mem(x, d, 16);
+            emit_vload(x, 16, 1, &m);
+            if ((imm & 0x10u) != 0u) a64_dup_elt(A, 64, 1, 1, 1);
+        }
+        a64_v3(A, V_PMULL_1Q, 0, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
     case SP_CMPF: {
@@ -3265,15 +3743,10 @@ static void e_push_pop(jx_t *x, const ji_t *d)
     switch (d->kind) {
     case K_PUSH_R:
         if (d->src == RSP) {
-            a64_addsub_imm(A, true, true, false, X16, sp, ss, false);
-            if (x->mt) a64_dmb_ishst(A);
-            site(x);
-            a64_ls_imm(A, ss, A64_ST, sp, X16, 0);
-            a64_mov(A, true, sp, X16);
+            a64_mov(A, true, S0, sp);       /* the value before the push */
+            emit_push_store(x, ss, S0);
         } else {
-            if (x->mt) a64_dmb_ishst(A);
-            site(x);
-            a64_ls_wb(A, ss, A64_ST, HR[d->src], sp, -(int64_t)ss, true);
+            emit_push_store(x, ss, HR[d->src]);
         }
         break;
     case K_PUSH_I: {
@@ -3282,21 +3755,21 @@ static void e_push_pop(jx_t *x, const ji_t *d)
             mov_imm(x, S0, d->imm);
             r = S0;
         }
-        if (x->mt) a64_dmb_ishst(A);
-        site(x);
-        a64_ls_wb(A, ss, A64_ST, r, sp, -(int64_t)ss, true);
+        emit_push_store(x, ss, r);
         break;
     }
     default:   /* K_POP_R */
         if (d->dst == RSP) {
             site(x);
-            a64_ls_imm(A, ss, A64_LDZ, X16, sp, 0);
-            if (x->mt) a64_dmb_ishld(A);
+            if (x->rc) {
+                a64_ldapr(A, ss, X16, sp);
+            } else {
+                a64_ls_imm(A, ss, A64_LDZ, X16, sp, 0);
+                if (x->mt) a64_dmb_ishld(A);
+            }
             a64_mov(A, true, sp, X16);
         } else {
-            site(x);
-            a64_ls_wb(A, ss, A64_LDZ, HR[d->dst], sp, (int64_t)ss, false);
-            if (x->mt) a64_dmb_ishld(A);
+            emit_pop_load(x, ss, HR[d->dst], (int64_t)ss);
         }
         break;
     }
@@ -3306,9 +3779,7 @@ static void push_imm(jx_t *x, uint64_t v)
 {
     const unsigned ss = stk(x);
     mov_imm(x, S0, v);
-    if (x->mt) a64_dmb_ishst(A);
-    site(x);
-    a64_ls_wb(A, ss, A64_ST, S0, HR[RSP], -(int64_t)ss, true);
+    emit_push_store(x, ss, S0);
 }
 
 static void e_incdec(jx_t *x, const ji_t *d)
@@ -3491,8 +3962,92 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
 }
 
 /* shift by CL, flags not needed */
+/* SHL/SHR/SAR by CL whose flags are used: the lazy form the interpreter
+ * writes (operand, count, result), stored only for a non-zero count -- a
+ * zero count leaves the flags and the register alone (but zero-extends a
+ * 32-bit one). Rotates by CL with live flags still go to the interpreter. */
+static void e_shift_rc_flags(jx_t *x, const ji_t *d)
+{
+    const unsigned sz = d->sz, kind = d->op, bits = 8u * sz;
+    const bool rex = d->rex != 0u, sf = sz == 8u;
+    materialize(x);
+    if (sz == 4u) a64_mov(A, false, HR[d->dst], HR[d->dst]);   /* zero-extended for any count */
+    uint32_t enc = 0;
+    (void)a64_logical_imm(sf ? 63u : 31u, false, &enc);
+    a64_logic_imm_enc(A, false, A64_ANDS, X17, HR[RCX], enc);
+    uint32_t *skip = x->a.p;
+    a64_bcond(A, A64_EQ, x->a.p);
+    mask_into(x, S2, rd_reg(x, d->dst, sz, rex, S0), sz);
+    if (kind == 5u) {
+        a64_dp2(A, sf, A64_LSRV, S3, S2, X17);
+    } else if (kind == 7u) {
+        if (sf) {
+            a64_dp2(A, true, A64_ASRV, S3, S2, X17);
+        } else {
+            if (sz < 4u) a64_sxt(A, false, S3, S2, bits);
+            a64_dp2(A, false, A64_ASRV, S3, sz < 4u ? S3 : S2, X17);
+        }
+    } else {
+        a64_dp2(A, sf, A64_LSLV, S3, S2, X17);
+    }
+    mask_into(x, S3, S3, sz);
+    a64_stp(A, S2, X17, RC, CPU_OFF(cc_a));
+    a64_ls_imm(A, 8, A64_ST, S3, RC, CPU_OFF(cc_r));
+    st_ccop(x, kind == 5u ? CC_SHR : kind == 7u ? CC_SAR : CC_SHL, sz);
+    wr_reg(x, d->dst, sz, rex, S3);
+    a64_patch_b(skip, x->a.p);
+    x->pf.kind = PK_MEM;
+}
+
+/* SHLD/SHRD r32/r64, r, imm8/CL: the double-width shift is EXTR,
+ *   SHRD d, s, n = (s:d) >> n,  SHLD d, s, n = (d:s) >> (bits - n).
+ * Flags, when used, in the lazy CC_SHLD/CC_SHRD form; a zero count (CL)
+ * leaves them and the register alone, except that a 32-bit register is
+ * zero-extended. */
+static void e_shd(jx_t *x, const ji_t *d)
+{
+    const unsigned sz = d->sz, bits = 8u * sz;
+    const bool sf = sz == 8u, left = d->op != 0u;
+    const unsigned dst = HR[d->dst], src = HR[d->src];
+    const bool fl = d->live && d->fw == FW_FULL;
+    uint32_t *skip = NULL;
+    if (d->kind == K_SHD_RI) {
+        const unsigned n = (unsigned)d->imm;    /* 1 .. bits-1 */
+        if (fl) mask_into(x, S2, dst, sz);
+        if (left) a64_extr(A, sf, dst, dst, src, bits - n);
+        else a64_extr(A, sf, dst, src, dst, n);
+        if (fl) a64_movz(A, true, X17, n, 0);
+    } else {
+        if (fl) materialize(x);
+        if (!sf) a64_mov(A, false, dst, dst);   /* zero-extended for any count */
+        uint32_t enc = 0;
+        (void)a64_logical_imm(sf ? 63u : 31u, false, &enc);
+        a64_logic_imm_enc(A, false, A64_ANDS, X17, HR[RCX], enc);
+        skip = x->a.p;
+        a64_bcond(A, A64_EQ, x->a.p);
+        if (fl) mask_into(x, S2, dst, sz);
+        /* the count is 1..bits-1 here, so -n taken mod bits is bits - n */
+        a64_addsub(A, sf, true, false, X16, ZR, X17, 0, 0);
+        a64_dp2(A, sf, left ? A64_LSLV : A64_LSRV, S3, dst, X17);
+        a64_dp2(A, sf, left ? A64_LSRV : A64_LSLV, X16, src, X16);
+        a64_logic(A, sf, A64_L_ORR, dst, S3, X16, 0, 0);
+    }
+    if (fl) {
+        a64_stp(A, S2, X17, RC, CPU_OFF(cc_a));
+        a64_ls_imm(A, 8, A64_ST, dst, RC, CPU_OFF(cc_r));
+        st_ccop(x, left ? CC_SHLD : CC_SHRD, sz);
+    }
+    if (skip != NULL) a64_patch_b(skip, x->a.p);
+    if (fl) x->pf.kind = PK_MEM;
+    else if (d->kind == K_SHD_RI) x->pf.kind = PK_NONE;
+}
+
 static void e_shift_rc(jx_t *x, const ji_t *d)
 {
+    if (d->fw == FW_FULL) {
+        e_shift_rc_flags(x, d);
+        return;
+    }
     const unsigned sz = d->sz, kind = d->op;
     const bool rex = d->rex != 0u;
     const unsigned dst = HR[d->dst], cl = HR[RCX];
@@ -3509,15 +4064,14 @@ static void e_shift_rc(jx_t *x, const ji_t *d)
         return;
     }
     if (sz == 4u) {
-        /* a zero count leaves the register as it was (no zero extension) */
-        a64_logic_imm_enc(A, false, A64_ANDS, X17, cl, enc31);
-        unsigned cnt = X17;
+        /* the W forms take the count mod 32, as x86 does, and a zero count
+         * still zero-extends the register, as on the hardware */
+        unsigned cnt = cl;
         if (kind == 0u) {
-            a64_addsub(A, false, true, false, X16, ZR, X17, 0, 0);
-            cnt = X16;
+            a64_addsub(A, false, true, false, X17, ZR, cl, 0, 0);
+            cnt = X17;
         }
-        a64_dp2(A, false, k_op[kind], X16, dst, cnt);
-        a64_csel(A, true, dst, X16, dst, A64_NE);
+        a64_dp2(A, false, k_op[kind], dst, dst, cnt);
         return;
     }
     const unsigned bits = 8u * sz;
@@ -3900,9 +4454,7 @@ static void e_push_m(jx_t *x, const ji_t *d)
     const unsigned ss = stk(x);
     mref_t m = ea_mem(x, d, ss);
     emit_load(x, ss, A64_LDZ, S0, &m);
-    if (x->mt) a64_dmb_ishst(A);
-    site(x);
-    a64_ls_wb(A, ss, A64_ST, S0, HR[RSP], -(int64_t)ss, true);
+    emit_push_store(x, ss, S0);
 }
 
 /* The memory operand's full address into X16; a misaligned one leaves the
@@ -4053,8 +4605,12 @@ static void e_leave(jx_t *x)
 {
     const unsigned ss = stk(x);
     site(x);
-    a64_ls_imm(A, ss, A64_LDZ, X16, HR[RBP], 0);
-    if (x->mt) a64_dmb_ishld(A);
+    if (x->rc) {
+        a64_ldapr(A, ss, X16, HR[RBP]);
+    } else {
+        a64_ls_imm(A, ss, A64_LDZ, X16, HR[RBP], 0);
+        if (x->mt) a64_dmb_ishld(A);
+    }
     a64_addsub_imm(A, true, false, false, HR[RSP], HR[RBP], ss, false);
     a64_mov(A, true, HR[RBP], X16);
 }
@@ -4091,14 +4647,7 @@ static void e_branch(jx_t *x, const ji_t *d)
     case K_RET: {
         const unsigned ss = stk(x);
         const int64_t inc = (int64_t)ss + (int64_t)d->imm;
-        site(x);
-        if (inc <= 255) {
-            a64_ls_wb(A, ss, A64_LDZ, S4, HR[RSP], inc, false);
-        } else {
-            a64_ls_imm(A, ss, A64_LDZ, S4, HR[RSP], 0);
-            addi(x, HR[RSP], HR[RSP], inc);
-        }
-        if (x->mt) a64_dmb_ishld(A);
+        emit_pop_load(x, ss, S4, inc);
         exit_indirect(x);
         break;
     }
@@ -4138,6 +4687,7 @@ static void emit_insn_body(jx_t *x, ji_t *d);
 
 static void emit_insn(jx_t *x, ji_t *d)
 {
+    x->rc = x->mt && g_jx_rcpc != 0u && !ua_has(d->pc);
     emit_insn_body(x, d);
     if (x->dbg_flags && !x->done) {
         materialize(x);
@@ -4173,6 +4723,9 @@ static void emit_insn_body(jx_t *x, ji_t *d)
         break;
     case K_SHIFT_RC:
         e_shift_rc(x, d);
+        break;
+    case K_SHD_RI: case K_SHD_RC:
+        e_shd(x, d);
         break;
     case K_IMUL_RR: case K_IMUL_RRI: case K_IMUL_RM: case K_IMUL_RMI:
         e_imul(x, d);
@@ -4441,7 +4994,7 @@ retry:
     x->block_pc = pc;
     x->dbg_flags = (g_jx_dbg & JXD_FLAGS) != 0u ||
                    (pc - g_xl_prog_base >= g_jx_fpc_lo && pc - g_xl_prog_base < g_jx_fpc_hi);
-    x->mt = jc->mt != 0;
+    x->mt = jc->mt != 0 || (g_jx_dbg & JXD_MT) != 0u;
     x->done = false;
     x->fail = false;
     x->nsites = x->ncold = x->nlits = 0;
@@ -4449,6 +5002,15 @@ retry:
     x->cur = -1;
     const bool ro = xl_code_is_readonly(pc, cur);
 
+#ifdef XL_PROFILE
+    uint64_t *jp = jp_slot(pc, (unsigned)x->n);
+    if (jp != NULL) {
+        mov_imm(x, X16, (uint64_t)(uintptr_t)jp);
+        a64_ls_imm(A, 8, A64_LDZ, X17, X16, 0);
+        a64_addsub_imm(A, true, false, false, X17, X17, 1, false);
+        a64_ls_imm(A, 8, A64_ST, X17, X16, 0);
+    }
+#endif
     /* entry: pending signals, then (code that may change) the self check */
     a64_ls_imm(A, 4, A64_LDZ, X16, RT, 8);
     cbz_cold(x, false, true, X16, CS_SIGNAL);
@@ -4510,6 +5072,7 @@ retry:
     jit_host_sync(x->entry, x->a.p);
     jit_insert(jc, b);
 #ifdef XL_PROFILE
+    if (jp != NULL) ((uint32_t *)(void *)(jp + 1))[1] = b->code_size;
     ++g_xb_trans;
     g_xb_uops += (uint64_t)x->n;
 #endif
@@ -4564,7 +5127,8 @@ static void verify_prepare(gthread_t *t, x86cpu_t *c, uint64_t pc)
     case K_IMUL_RR: case K_IMUL_RRI: case K_IMUL_RM: case K_IMUL_RMI:
     case K_MUL1_R: case K_MUL1_M: g_vmask = F_CF | F_OF; break;
     case K_SHIFT_RI: if (d.imm != 1u) g_vmask &= ~(uint64_t)F_OF; if (d.op < 2u) g_vmask &= F_CF | F_OF; break;
-    case K_SHIFT_RC: g_vmask = 0; break;
+    case K_SHIFT_RC: if (d.op < 4u) g_vmask = 0; break;    /* written out in full (or not at all) */
+    case K_SHD_RI: case K_SHD_RC: break;
     case K_BT_RR: case K_BT_RI: g_vmask = F_CF; break;
     default: break;
     }
@@ -4823,6 +5387,35 @@ bool guest_jit_fault(gthread_t *t, void *uc)
     }
     c->rip = s->pc;
     rebuild_flags(c, &s->pf, uc);
+    return true;
+}
+
+bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
+{
+    if (g_engine != 0) {
+        return false;
+    }
+    /* LDAPR{B,H}/STLR{B,H}, or FEAT_LRCPC2's LDAPUR/STLUR family */
+    const uint32_t insn = *(const uint32_t *)(uintptr_t)host_pc;
+    if ((insn & 0x3FFFFC00u) != 0x38BFC000u && (insn & 0x3FFFFC00u) != 0x089FFC00u &&
+        (insn & 0x3F200C00u) != 0x19000000u) {
+        return false;
+    }
+    jit_cache_t *jc = t->engine;
+    if (jc == NULL || host_pc < (uint64_t)(uintptr_t)jc->code ||
+        host_pc >= (uint64_t)(uintptr_t)jc->code_end) {
+        jc = t->engine32;
+        if (jc == NULL || host_pc < (uint64_t)(uintptr_t)jc->code ||
+            host_pc >= (uint64_t)(uintptr_t)jc->code_end) {
+            return false;
+        }
+    }
+    jit_block_t *b = jit_find_host(jc, host_pc);
+    if (b == NULL) {
+        return false;
+    }
+    ua_add(X86(t)->rip);    /* guest_jit_fault left the instruction's address there */
+    jit_kill(jc, b);
     return true;
 }
 

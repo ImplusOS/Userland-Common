@@ -155,6 +155,13 @@ typedef struct wm_window {
     bool owner_handles_close;
     /* WM_DESTROY_WINDOW from the owner is under way. */
     bool owner_destroying;
+    /* WM_SET_WINDOW_PARENT: the window this one is a dialog of, 0 for a
+     * top-level. Cleared when the parent goes away. See wm_scene_parent(). */
+    uint32_t parent_id;
+    /* While shown, the parent takes no input (WM_PARENT_MODAL). */
+    bool modal;
+    /* No resize edges (WM_PARENT_FIXED_SIZE). */
+    bool fixed_size;
     bool hover_close;
     bool hover_maximize;
     bool hover_minimize;

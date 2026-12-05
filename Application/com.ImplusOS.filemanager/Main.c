@@ -77,9 +77,10 @@ static void add_place(const char *label, ui_icon_t icon, uint32_t color, const c
 }
 
 /* Where Linux programs keep their files: the Chromium launcher gives them a
- * persistent /home/implus when the system disk is writable and /tmp on the
- * live media (Chromium/Start.c); a browser download lands in
- * <home>/Downloads either way. */
+ * persistent /home/implus when the system disk can hold a browser profile
+ * (writable, with symlinks) and /tmp otherwise -- on a FAT32 boot disk
+ * (Chromium/Start.c); a browser download lands in <home>/Downloads either
+ * way. */
 static void init_places(void)
 {
     bool is_dir = false;
@@ -115,17 +116,92 @@ void fm_status(const char *fmt, ...)
     ui_redraw();
 }
 
+/* ------------------------------------------------------------ dialog window
+ *
+ * A dialog is filled in between dialog_begin() and dialog_present(), which
+ * opens it as a window of its own over this one (ui_dialog_open: modal, so
+ * the window manager sends this window's clicks to it while it is up).
+ * dialog_answer() takes it down. */
+
+static void dialog_answer(bool confirm);
+
+/* Start a dialog of `kind`, taking down any that is open. */
+static void dialog_begin(fm_dialog_t kind)
+{
+    if (g.dlg.window) ui_dialog_close(g.dlg.window);
+    memset(&g.dlg, 0, sizeof(g.dlg));
+    g.dlg.kind = kind;
+    g.dlg.press = -1;
+}
+
+static void dialog_pointer(ui_widget_t *w, const ui_pointer_t *p)
+{
+    (void)w;
+    g.dlg.px = p->x;
+    g.dlg.py = p->y;
+    g.dlg.pin = p->inside;
+    if (p->pressed & INPUT_MOUSE_BTN_LEFT) {
+        const fm_hot_t *h = fm_dialog_hot_at(p->x, p->y);
+        g.dlg.press = h ? h->a : -1;
+    }
+    if (p->released & INPUT_MOUSE_BTN_LEFT) {
+        const fm_hot_t *h = fm_dialog_hot_at(p->x, p->y);
+        int32_t pressed = g.dlg.press;
+        g.dlg.press = -1;
+        if (h && pressed >= 0 && h->a == pressed) {
+            dialog_answer(pressed == 0);
+            return;
+        }
+    }
+    ui_redraw();
+}
+
+static bool dialog_on_key(ui_dialog_t *d, const input_keyboard_event_t *ev)
+{
+    (void)d;
+    bool enter = ev->keycode == KEY_ENTER || ev->ascii == '\r' || ev->ascii == '\n';
+    if (enter) dialog_answer(true);
+    else if (ev->keycode == KEY_ESC) dialog_answer(false);
+    return true;
+}
+
+/* The title bar's close button. */
+static void dialog_on_cancel(ui_dialog_t *d)
+{
+    (void)d;
+    dialog_answer(false);
+}
+
+static void dialog_present(void)
+{
+    uint32_t w = 0, h = 0;
+    fm_dialog_size(&w, &h);
+    ui_dialog_t *d = ui_dialog_open(w, h, g.dlg.window_title[0] ? g.dlg.window_title
+                                                               : "ファイル");
+    if (!d) {
+        /* Better no question than one that cannot be answered. */
+        g.dlg.kind = DLG_NONE;
+        fm_status("ダイアログを開けませんでした: %s", g.dlg.title);
+        return;
+    }
+    d->on_key = dialog_on_key;
+    d->on_cancel = dialog_on_cancel;
+    (void)ui_canvas(d->root, fm_paint_dialog, dialog_pointer, NULL);
+    g.dlg.window = d;
+    ui_redraw();
+}
+
 static void show_message(const char *title, const char *l1, const char *l2, ui_icon_t icon,
                          uint32_t icon_color)
 {
-    memset(&g.dlg, 0, sizeof(g.dlg));
-    g.dlg.kind = DLG_MESSAGE;
+    dialog_begin(DLG_MESSAGE);
     snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", title);
     if (l1) snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", l1);
     if (l2) snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", l2);
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "OK");
     g.dlg.icon = icon;
     g.dlg.icon_color = icon_color;
+    dialog_present();
 }
 
 /* ------------------------------------------------------------ navigation */
@@ -238,8 +314,8 @@ static void show_in_preview(fm_entry_t *e)
 
 static void ask_win32(const char *path)
 {
-    memset(&g.dlg, 0, sizeof(g.dlg));
-    g.dlg.kind = DLG_WIN32;
+    dialog_begin(DLG_WIN32);
+    snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "Windows プログラムの実行");
     snprintf(g.dlg.path, sizeof(g.dlg.path), "%s", path);
     snprintf(g.dlg.title, sizeof(g.dlg.title), "32 ビットの Windows プログラムです");
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s は x86 (32 ビット) 用です。",
@@ -252,6 +328,7 @@ static void ask_win32(const char *path)
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "キャンセル");
     g.dlg.icon = UI_ICON_INFO;
     g.dlg.icon_color = 0xFF3A7BD5u;
+    dialog_present();
 }
 
 static void open_entry(fm_entry_t *e, bool force_wine)
@@ -405,14 +482,16 @@ static void ask_delete(void)
     uint32_t n = fm_selected_count(&bytes);
     if (n == 0) return;
     if (!g.cwd_writable) { fm_status("このフォルダーからは削除できません (読み取り専用)"); return; }
-    memset(&g.dlg, 0, sizeof(g.dlg));
-    g.dlg.kind = DLG_DELETE;
+    dialog_begin(DLG_DELETE);
     fm_entry_t *one = fm_single_selection();
     if (n == 1 && one) {
+        snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s",
+                 one->is_dir ? "フォルダーの削除" : "ファイルの削除");
         snprintf(g.dlg.title, sizeof(g.dlg.title), "%s を完全に削除しますか？",
                  one->is_dir ? "このフォルダー" : "このファイル");
         snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s", one->name);
     } else {
+        snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "複数の項目の削除");
         snprintf(g.dlg.title, sizeof(g.dlg.title), "%u 個の項目を完全に削除しますか？", n);
     }
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]),
@@ -422,6 +501,7 @@ static void ask_delete(void)
     g.dlg.danger = true;
     g.dlg.icon = UI_ICON_TRASH;
     g.dlg.icon_color = 0xFFC42B1Cu;
+    dialog_present();
 }
 
 static void folder_totals(const char *dir, uint32_t depth, uint32_t *files, uint32_t *dirs,
@@ -480,10 +560,9 @@ static void prop_times(const char *path)
     if (info.flags & FILE_INFO_SYMLINK) prop("リンク先", "%s", info.link_target);
 }
 
-static void show_properties(const char *dir, fm_entry_t *e)
+static void fill_properties(const char *dir, fm_entry_t *e)
 {
-    memset(&g.dlg, 0, sizeof(g.dlg));
-    g.dlg.kind = DLG_PROPERTIES;
+    dialog_begin(DLG_PROPERTIES);
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "OK");
     char full[FM_PATH_MAX], sz[64], kb[96];
     uint64_t bytes = 0;
@@ -551,12 +630,26 @@ static void show_properties(const char *dir, fm_entry_t *e)
     prop("属性", "%s", writable ? "読み書き可能" : "読み取り専用 (書き込みできないメディア)");
 }
 
+static void show_properties(const char *dir, fm_entry_t *e)
+{
+    fill_properties(dir, e);
+    /* Titled like Explorer's: "<name> のプロパティ". */
+    snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", g.dlg.title);
+    dialog_present();
+}
+
 static void dialog_answer(bool confirm)
 {
     fm_dialog_t kind = g.dlg.kind;
+    if (kind == DLG_NONE) return;
     char path[FM_PATH_MAX];
     snprintf(path, sizeof(path), "%s", g.dlg.path);
     g.dlg.kind = DLG_NONE;
+    if (g.dlg.window) {
+        ui_dialog_close(g.dlg.window);
+        g.dlg.window = NULL;
+    }
+    ui_redraw();
     if (!confirm) return;
     if (kind == DLG_DELETE) fm_delete_selection();
     else if (kind == DLG_WIN32) launch_wine(path, NULL);
@@ -836,7 +929,6 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                     fm_run_command(cmd);
                 break;
             }
-            case HOT_DLG_BUTTON: dialog_answer(pressed.a == 0); break;
             case HOT_JOB_CANCEL: fm_job_cancel(); break;
             case HOT_VIEW_TOGGLE:
                 fm_run_command(pressed.a == 0 ? CMD_VIEW_DETAILS : CMD_VIEW_ICONS);
@@ -855,7 +947,9 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
             ui_redraw();
             return;
         }
-        if (g.dlg.kind != DLG_NONE && k != HOT_DLG_BUTTON) { ui_redraw(); return; }
+        /* The dialog's window takes this one's clicks while it is up; one
+         * already on its way when it opened is dropped. */
+        if (g.dlg.kind != DLG_NONE) { ui_redraw(); return; }
         if (g.focus == FOCUS_RENAME && k != HOT_RENAME_BOX) commit_rename();
         if (g.focus == FOCUS_ADDRESS && k != HOT_ADDRESS) g.focus = FOCUS_LIST;
         if (g.focus == FOCUS_SEARCH && k != HOT_SEARCH && k != HOT_SEARCH_CLEAR) g.focus = FOCUS_LIST;
@@ -983,11 +1077,8 @@ static bool on_key(const input_keyboard_event_t *ev)
     bool enter = ev->keycode == KEY_ENTER || ev->ascii == '\r' || ev->ascii == '\n';
     ui_redraw();
 
-    if (g.dlg.kind != DLG_NONE) {
-        if (enter) dialog_answer(true);
-        else if (ev->keycode == KEY_ESC) dialog_answer(false);
-        return true;
-    }
+    /* Keys for the dialog reach its own window (dialog_on_key). */
+    if (g.dlg.kind != DLG_NONE) return true;
     if (g.menu_open) {
         if (ev->keycode == KEY_ESC) g.menu_open = false;
         return true;

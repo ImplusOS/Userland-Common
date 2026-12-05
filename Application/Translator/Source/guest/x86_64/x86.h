@@ -40,6 +40,7 @@ enum {
     CC_EFLAGS = 0,  /* cpu->eflags holds them */
     CC_ADD, CC_ADC, CC_SUB, CC_SBB, CC_LOGIC, CC_INC, CC_DEC,
     CC_SHL, CC_SHR, CC_SAR, CC_MUL,
+    CC_SHLD, CC_SHRD,   /* a = the destination before, b = the count (1..bits-1) */
 };
 
 typedef union {
@@ -238,12 +239,14 @@ void x86_set_flags(x86cpu_t *c, uint64_t f);   /* arithmetic bits */
 /* Instruction groups in other files. Return 0, or an XL_EV_* event. */
 int x86_sse(insn_t *i, uint8_t op);             /* 0F xx (SSE, SSE2, MMX) */
 int x86_sse_body(insn_t *i, uint8_t op, unsigned imm);   /* ModRM decoded */
+int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm);  /* 0F 38 / 0F 3A */
 bool x86_sse_has_imm8(uint8_t op);
 int x86_x87(insn_t *i, uint8_t op);             /* D8..DF */
 int x86_fxsave(insn_t *i, uint64_t addr);
 int x86_fxrstor(insn_t *i, uint64_t addr);
 void x86_fpu_reset(x86cpu_t *c);
 void x86_cpuid(x86cpu_t *c);
+bool x86_host_aes(void);                        /* AES-NI/PCLMULQDQ reported, run natively */
 /* Point the host FP unit's rounding mode etc. at the guest MXCSR. */
 void x86_mxcsr_apply(x86cpu_t *c);
 /* Fold the host's sticky FP exception flags into the guest MXCSR. */

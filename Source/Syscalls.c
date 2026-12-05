@@ -15,10 +15,12 @@
 #include "../API/Source/Window.h"
 #include "../API/Source/Serial.h"
 #include "../API/Source/SystemInfo.h"
+#include "../API/Source/PciNames.h"
 #include "../API/Source/Audio.h"
 #include "../API/Source/Socket.h"
 #include "../API/Source/PnP.h"
 #include "../API/Source/WiFi.h"
+#include "../API/Source/Network.h"
 
 static uint32_t g_wm_request_id = 0;
 
@@ -1251,6 +1253,23 @@ int32_t window_set_close_policy(window_id_t wid, bool owner_handles)
     return ipc_send_message(window_get_wm_pid(), &command, sizeof(command));
 }
 
+_Static_assert(WINDOW_PARENT_MODAL == WM_PARENT_MODAL,
+               "Window.h and WM_Protocol.h disagree on WINDOW_PARENT_MODAL");
+_Static_assert(WINDOW_PARENT_FIXED_SIZE == WM_PARENT_FIXED_SIZE,
+               "Window.h and WM_Protocol.h disagree on WINDOW_PARENT_FIXED_SIZE");
+
+int32_t window_set_parent(window_id_t wid, window_id_t parent, uint32_t flags)
+{
+    if (wid == 0u || wid == parent) return WM_STATUS_INVALID_ARG;
+    wm_set_parent_t command;
+    memset(&command, 0, sizeof(command));
+    command.header.type = WM_SET_WINDOW_PARENT;
+    command.header.window_id = wid;
+    command.parent_id = parent;
+    command.flags = flags;
+    return ipc_send_message(window_get_wm_pid(), &command, sizeof(command));
+}
+
 static void window_release_backing_store(window_id_t wid)
 {
     if (wid == 0u) return;
@@ -1360,9 +1379,74 @@ void wifi_get_status(wifi_status_t *out_status)
     (void)syscall1(SYSCALL_WIFI_GET_STATUS, (uint64_t)(uintptr_t)out_status);
 }
 
+/* "a.b.c.d" -> host-order address; false unless all four parts parse. */
+static bool net_parse_ipv4(const char *s, const char *end, uint32_t *out)
+{
+    uint32_t addr = 0u;
+    for (int part = 0; part < 4; ++part) {
+        uint32_t v = 0u;
+        int digits = 0;
+        while (s < end && *s >= '0' && *s <= '9' && digits < 3) {
+            v = v * 10u + (uint32_t)(*s - '0');
+            ++s;
+            ++digits;
+        }
+        if (digits == 0 || v > 255u) return false;
+        addr = (addr << 8) | v;
+        if (part < 3) {
+            if (s >= end || *s != '.') return false;
+            ++s;
+        }
+    }
+    *out = addr;
+    return true;
+}
+
 uint32_t net_get_dhcp_dns_server(void)
 {
-    return (uint32_t)syscall0(SYSCALL_NET_GET_DHCP_DNS);
+    int32_t fd = file_open(NET_DHCP_LEASE_PATH, 0);
+    if (fd < 0) return 0u;
+    char buf[256];
+    int64_t n = file_read(fd, buf, sizeof(buf) - 1u);
+    file_close(fd);
+    if (n <= 0) return 0u;
+    buf[n] = '\0';
+    for (const char *line = buf; line != NULL && *line != '\0';) {
+        const char *eol = strchr(line, '\n');
+        const char *end = eol != NULL ? eol : line + strlen(line);
+        uint32_t dns = 0u;
+        if (strncmp(line, "dns=", 4) == 0 &&
+            net_parse_ipv4(line + 4, end, &dns)) {
+            return dns;
+        }
+        line = eol != NULL ? eol + 1 : NULL;
+    }
+    return 0u;
+}
+
+bool udp_send_from(uint32_t src_ipv4_addr,
+                   uint32_t dst_ipv4_addr,
+                   uint16_t src_port,
+                   uint16_t dst_port,
+                   const void *payload,
+                   uint16_t payload_len)
+{
+    uint64_t ports = ((uint64_t)src_port << 16) | dst_port;
+    return syscall5(SYSCALL_UDP_SEND_FROM, (uint64_t)src_ipv4_addr,
+                    (uint64_t)dst_ipv4_addr, ports,
+                    (uint64_t)(uintptr_t)payload,
+                    (uint64_t)payload_len) != 0u;
+}
+
+int32_t net_get_link(net_link_info_t *out)
+{
+    return (int32_t)syscall1(SYSCALL_NET_GET_LINK, (uint64_t)(uintptr_t)out);
+}
+
+int32_t net_set_ipv4(uint32_t address, uint32_t netmask, uint32_t gateway)
+{
+    return (int32_t)syscall3(SYSCALL_NET_SET_IPV4, (uint64_t)address,
+                             (uint64_t)netmask, (uint64_t)gateway);
 }
 
 int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_port)
@@ -1829,12 +1913,37 @@ int64_t os_get_device_count(uint32_t *out_count)
     return 0;
 }
 
+/* Copy a name into a fixed field, always terminated. */
+static void sysinfo_set_name(char *dst, size_t cap, const char *src)
+{
+    size_t i = 0;
+    for (; i + 1u < cap && src[i] != '\0'; ++i) {
+        dst[i] = src[i];
+    }
+    dst[i] = '\0';
+}
+
+/* The kernel reports PCI hardware by ID only; the names come from the table
+ * in PciNames.h. A name the kernel did fill in is kept. */
 int64_t os_get_device_info(uint32_t index, system_device_t *out_info)
 {
     if (out_info == NULL) {
         return -22;
     }
-    return syscall2(SYSCALL_GET_DEVICE_INFO, (uint64_t)index, (uint64_t)(uintptr_t)out_info);
+    int64_t result = syscall2(SYSCALL_GET_DEVICE_INFO, (uint64_t)index,
+                              (uint64_t)(uintptr_t)out_info);
+    if (result >= 0) {
+        if (out_info->vendor_name[0] == '\0') {
+            sysinfo_set_name(out_info->vendor_name, sizeof(out_info->vendor_name),
+                             pci_vendor_name(out_info->vendor_id));
+        }
+        if (out_info->device_name[0] == '\0') {
+            sysinfo_set_name(out_info->device_name, sizeof(out_info->device_name),
+                             pci_device_name(out_info->vendor_id,
+                                             out_info->device_id));
+        }
+    }
+    return result;
 }
 
 int64_t os_get_graphics_info(system_graphics_info_t *out_info)
@@ -1842,7 +1951,24 @@ int64_t os_get_graphics_info(system_graphics_info_t *out_info)
     if (out_info == NULL) {
         return -22;
     }
-    return syscall1(SYSCALL_GET_GRAPHICS_INFO, (uint64_t)(uintptr_t)out_info);
+    int64_t result = syscall1(SYSCALL_GET_GRAPHICS_INFO,
+                              (uint64_t)(uintptr_t)out_info);
+    if (result >= 0) {
+        /* No PCI display adapter at all (IDs 0:0) is a firmware framebuffer. */
+        const int no_pci = out_info->vendor_id == 0u && out_info->device_id == 0u;
+        if (out_info->vendor[0] == '\0') {
+            sysinfo_set_name(out_info->vendor, sizeof(out_info->vendor),
+                             no_pci ? PCI_NAME_UNKNOWN_VENDOR
+                                    : pci_vendor_name(out_info->vendor_id));
+        }
+        if (out_info->model[0] == '\0') {
+            sysinfo_set_name(out_info->model, sizeof(out_info->model),
+                             no_pci ? "Framebuffer"
+                                    : pci_device_name(out_info->vendor_id,
+                                                      out_info->device_id));
+        }
+    }
+    return result;
 }
 
 int64_t os_get_arch_info(system_arch_info_t *out_info)

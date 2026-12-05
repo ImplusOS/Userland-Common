@@ -65,8 +65,12 @@ void xl_host_signal(int sig, xl_siginfo_t *info, void *uc)
     uint64_t pc = *host_uc_pc_ptr(uc);
     if ((XL_SIGBIT(sig) & XL_SYNC_SIGS) != 0u && info->si_code > 0) {
         /* in generated code: put the guest state back first */
-        (void)guest_jit_fault(t, uc);
+        const bool jit = guest_jit_fault(t, uc);
         t->fault_sig = sig;
+        if (jit && sig == XL_SIGBUS && info->si_code == XL_BUS_ADRALN &&
+            guest_jit_align_fault(t, pc)) {
+            t->fault_sig = 0;       /* nothing to raise: the instruction runs again */
+        }
         t->fault_code = info->si_code;
         t->fault_addr = info->u.addr;
         t->fault_host_pc = pc;

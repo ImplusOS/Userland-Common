@@ -140,21 +140,30 @@ static void route_mouse(wm_state_t *state, const input_mouse_event_t *event)
     ipc_send_message(window->owner_pid, &outgoing, sizeof(outgoing));
 }
 
+/* Alt+Tab target: a shown top-level of another family. Dialogs are not
+ * stops of their own -- they come along when their parent is raised, and
+ * the focus goes on to a modal one. */
+static bool cycle_candidate(wm_state_t *state, wm_window_t *window,
+                            const wm_window_t *current_root)
+{
+    return window->visible && !window->minimized && !window->close_requested &&
+           window != current_root && wm_scene_parent(state, window) == NULL;
+}
+
 static void cycle_focus(wm_state_t *state)
 {
     wm_window_t *current = wm_scene_find(&state->scene, state->scene.focused_id);
-    wm_window_t *candidate = current ? current->z_next :
+    wm_window_t *current_root = current ? wm_scene_group_root(state, current) : NULL;
+    wm_window_t *candidate = current_root ? current_root->z_next :
         state->scene.layer_top[WM_LAYER_NORMAL];
-    while (candidate && (!candidate->visible || candidate->minimized ||
-                         candidate->close_requested))
+    while (candidate && !cycle_candidate(state, candidate, current_root))
         candidate = candidate->z_next;
     if (!candidate) {
         candidate = state->scene.layer_top[WM_LAYER_NORMAL];
-        while (candidate && (!candidate->visible || candidate->minimized ||
-                             candidate->close_requested))
+        while (candidate && !cycle_candidate(state, candidate, current_root))
             candidate = candidate->z_next;
     }
-    if (candidate && candidate != current) {
+    if (candidate) {
         wm_scene_raise(state, candidate);
         wm_scene_focus(state, candidate);
     }
@@ -293,7 +302,8 @@ static void toggle_maximize(wm_state_t *state, wm_window_t *window)
 
 static void snap_window(wm_state_t *state, wm_window_t *window)
 {
-    if (!state || !window || window->maximized) return;
+    /* A dialog stays where it was dropped. */
+    if (!state || !window || window->maximized || window->parent_id != 0u) return;
     wm_rect_t area = wm_display_work_area_for_rect(state, window->frame);
     int32_t x = window->frame.x;
     int32_t y = window->frame.y;
@@ -338,6 +348,9 @@ static void update_hover(wm_state_t *state)
     wm_hit_zone_t zone = WM_HIT_NONE;
     wm_window_t *hit = wm_scene_hit_test(state,
         (int32_t)state->scene.cursor_x, (int32_t)state->scene.cursor_y, &zone);
+    /* A window that waits on a modal dialog shows no hover on its
+     * controls and edges: none of them would respond. */
+    if (hit && wm_scene_input_target(state, hit) != hit) zone = WM_HIT_CONTENT;
     uint32_t hit_id = hit ? hit->id : 0u;
     bool launcher_active = state->launcher_open;
     if (state->input.last_hover_window_id == hit_id &&
@@ -532,7 +545,7 @@ static bool handle_taskbar_click(wm_state_t *state)
         if (!window) return true;
         if (window->minimized || !window->visible) {
             wm_scene_restore(state, window);
-        } else if (window->has_focus) {
+        } else if (wm_scene_group_has_focus(state, window)) {
             wm_scene_minimize(state, window);
         } else {
             wm_scene_raise(state, window);
@@ -662,7 +675,8 @@ static bool handle_launcher_click(wm_state_t *state)
     return true;
 }
 
-static void handle_window_click(wm_state_t *state, uint64_t now_ms)
+/* True when the click was used up here and must not reach a client. */
+static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
 {
     wm_hit_zone_t zone = WM_HIT_NONE;
     wm_window_t *window = wm_scene_hit_test(state,
@@ -676,26 +690,38 @@ static void handle_window_click(wm_state_t *state, uint64_t now_ms)
             if (argument && argument[0]) (void)process_spawn_with_arg(target, argument);
             else                         (void)process_spawn(target);
         }
-        return;
+        return false;
+    }
+    /* A window waiting on a modal dialog only brings the dialog forward:
+     * the click must not reach it, its controls or the dialog (which would
+     * see it at a clamped position, possibly over one of its buttons). */
+    wm_window_t *dialog = wm_scene_input_target(state, window);
+    if (dialog != window) {
+        wm_scene_raise(state, dialog);
+        wm_scene_focus(state, dialog);
+        state->input.last_title_click_window = 0u;
+        return true;
     }
     wm_scene_raise(state, window);
     wm_scene_focus(state, window);
-    if (zone == WM_HIT_CLOSE)    { wm_scene_destroy_window(state, window->id); return; }
-    if (zone == WM_HIT_MAXIMIZE) { toggle_maximize(state, window); return; }
-    if (zone == WM_HIT_MINIMIZE) { wm_scene_minimize(state, window); return; }
-    if (zone == WM_HIT_TITLE &&
+    if (zone == WM_HIT_CLOSE)    { wm_scene_destroy_window(state, window->id); return false; }
+    if (zone == WM_HIT_MAXIMIZE) { toggle_maximize(state, window); return false; }
+    if (zone == WM_HIT_MINIMIZE) { wm_scene_minimize(state, window); return false; }
+    /* A dialog has no maximize button, so no double-click for it either. */
+    if (zone == WM_HIT_TITLE && window->parent_id == 0u &&
         state->input.last_title_click_window == window->id &&
         now_ms - state->input.last_title_click_ms <= 350u) {
         toggle_maximize(state, window);
         state->input.last_title_click_window = 0u;
         state->input.last_title_click_ms     = 0u;
-        return;
+        return false;
     }
     if (zone == WM_HIT_TITLE) {
         state->input.last_title_click_window = window->id;
         state->input.last_title_click_ms     = now_ms;
     }
     begin_pointer_action(state, window, zone);
+    return false;
 }
 
 static void handle_mouse_event(wm_state_t *state,
@@ -810,7 +836,7 @@ static void handle_mouse_event(wm_state_t *state,
         } else if (handle_launcher_click(state)) {
             consumed = true;
         } else {
-            handle_window_click(state, get_uptime_ms());
+            consumed = handle_window_click(state, get_uptime_ms());
         }
     }
     if (!consumed && !state->launcher_open && !state->notification_center_open &&

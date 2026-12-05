@@ -75,6 +75,14 @@ uint64_t x86_get_flags(x86cpu_t *c)
     case CC_MUL:
         cf = of = b != 0u;
         break;
+    case CC_SHLD:       /* the JIT's SHLD/SHRD; OF is the sign change, as below */
+        cf = (a >> (bits - b)) & 1u;
+        of = ((r ^ a) & sign) != 0u;
+        break;
+    case CC_SHRD:
+        cf = (a >> (b - 1u)) & 1u;
+        of = ((r ^ a) & sign) != 0u;
+        break;
     default:
         break;
     }
@@ -799,6 +807,9 @@ static int op_0f(insn_t *i)
         const unsigned bits = (unsigned)sz * 8u;
         cnt &= sz == 8 ? 63u : 31u;
         if (cnt == 0u) {
+            if (sz == 4 && l.reg >= 0) {
+                st(i, &l, 4, ld(i, &l, 4));     /* zero-extended all the same */
+            }
             break;
         }
         const uint64_t m = szmask(sz);
@@ -1701,7 +1712,9 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         loc_t l = rm_loc(i);
         uint64_t v = ld(i, &l, s);
         uint64_t r = x86_shift(c, i->reg & 7, s, v, cnt);
-        if ((cnt & (s == 8 ? 63u : 31u)) != 0u) {
+        /* A zero count changes nothing -- but a 32-bit register is still
+         * written, so its upper half is cleared, as on the hardware. */
+        if ((cnt & (s == 8 ? 63u : 31u)) != 0u || (s == 4 && l.reg >= 0)) {
             st(i, &l, s, r);
         }
         break;

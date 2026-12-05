@@ -298,6 +298,12 @@ extern uint64_t g_xl_guest_stack_lo, g_xl_guest_stack_hi;
 extern char g_xl_self_path[512];
 /* The environment the translator was started with. */
 extern char **g_xl_envp;
+/* The host's AT_HWCAP. On an AArch64 host: */
+extern uint64_t g_xl_host_hwcap;
+#define XL_HWCAP_A64_AES   (1ULL << 3)
+#define XL_HWCAP_A64_PMULL (1ULL << 4)
+#define XL_HWCAP_A64_LRCPC  (1ULL << 15)    /* LDAPR */
+#define XL_HWCAP_A64_ILRCPC (1ULL << 26)    /* LDAPUR/STLUR (FEAT_LRCPC2) */
 /* Where the guest program was loaded (its load bias; 0 for a fixed one). */
 extern uint64_t g_xl_prog_base;
 
@@ -429,3 +435,9 @@ void guest_thread_enter(gthread_t *t);
  * return true; false if the fault was elsewhere (the CPU structure is
  * then already up to date). */
 bool guest_jit_fault(gthread_t *t, void *uc);
+/* After guest_jit_fault: an alignment fault (SIGBUS, BUS_ADRALN) at host_pc
+ * that the translator caused itself -- its acquire/release accesses need an
+ * aligned address where the guest's plain ones do not. True when it was
+ * one: the guest instruction is retranslated without them and simply runs
+ * again, no signal raised. */
+bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc);

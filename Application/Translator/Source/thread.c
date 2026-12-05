@@ -125,6 +125,9 @@ XL_NORETURN void xl_thread_loop(gthread_t *self)
             break;
         }
         case XL_EV_FAULT:
+            if (t->fault_sig == 0) {
+                break;          /* recovered (guest_jit_align_fault) */
+            }
             if (t->in_frame_setup) {
                 /* The handler's frame could not be written: Linux kills
                  * the process with SIGSEGV. */

@@ -109,6 +109,70 @@ wm_window_t *wm_scene_find(wm_scene_t *scene, uint32_t id)
     return scene->id_table[id];
 }
 
+/* ------------------------------------------------------------ dialogs
+ *
+ * A window may belong to another one (WM_SET_WINDOW_PARENT): a dialog and
+ * the window it was opened from. A parent and everything under it is a
+ * family that is raised, minimized and restored together, with the
+ * dialogs always above the parent; a modal dialog also takes the parent's
+ * input for as long as it is shown. */
+
+static bool window_shown(const wm_window_t *window)
+{
+    return window->visible && !window->minimized && !window->close_requested &&
+           window->transition != WM_TRANSITION_MINIMIZE;
+}
+
+wm_window_t *wm_scene_parent(wm_state_t *state, const wm_window_t *window)
+{
+    if (!state || !window || window->parent_id == 0u) return NULL;
+    return wm_scene_find(&state->scene, window->parent_id);
+}
+
+wm_window_t *wm_scene_group_root(wm_state_t *state, wm_window_t *window)
+{
+    /* wm_scene_set_parent() refuses a cycle; the bound is only a guard. */
+    for (uint32_t depth = 0u; window && depth < WM_MAX_WINDOWS; ++depth) {
+        wm_window_t *parent = wm_scene_parent(state, window);
+        if (!parent) return window;
+        window = parent;
+    }
+    return window;
+}
+
+bool wm_scene_group_has_focus(wm_state_t *state, wm_window_t *window)
+{
+    if (!state || !window) return false;
+    wm_window_t *focused = wm_scene_find(&state->scene, state->scene.focused_id);
+    return focused &&
+           wm_scene_group_root(state, focused) == wm_scene_group_root(state, window);
+}
+
+/* The topmost shown modal dialog of `parent`, or NULL. */
+static wm_window_t *modal_child(wm_state_t *state, const wm_window_t *parent)
+{
+    for (int layer = (int)WM_LAYER_COUNT - 1; layer >= 0; --layer) {
+        for (wm_window_t *window = state->scene.layer_top[layer];
+             window; window = window->z_next) {
+            if (window->parent_id == parent->id && window->modal &&
+                window_shown(window))
+                return window;
+        }
+    }
+    return NULL;
+}
+
+wm_window_t *wm_scene_input_target(wm_state_t *state, wm_window_t *window)
+{
+    if (!state) return window;
+    for (uint32_t depth = 0u; window && depth < WM_MAX_WINDOWS; ++depth) {
+        wm_window_t *dialog = modal_child(state, window);
+        if (!dialog) break;
+        window = dialog;
+    }
+    return window;
+}
+
 wm_rect_t wm_window_visual_bounds(const wm_state_t *state, const wm_window_t *window)
 {
     if (!state || !window) return (wm_rect_t){0, 0, 0, 0};
@@ -294,14 +358,33 @@ int32_t wm_scene_create_window(wm_state_t *state, int32_t owner_pid,
     return (int32_t)id;
 }
 
+/* Where the focus goes when `window`, already closing, gives it up: back to
+ * the window it is a dialog of, else to the topmost other window. */
+static void focus_after_close(wm_state_t *state, uint32_t id, wm_window_t *parent)
+{
+    if (parent && window_shown(parent)) wm_scene_focus(state, parent);
+    else wm_scene_focus_next(state, id);
+}
+
 void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id)
 {
     wm_window_t *window = wm_scene_find(&state->scene, id);
     if (!window) return;
+    wm_window_t *parent = wm_scene_parent(state, window);
     wm_window_mark_frame_damage(state, window);
     layer_remove(&state->scene, window);
     state->scene.id_table[id] = NULL;
     --state->scene.window_count;
+    /* Its dialogs become top-levels: the id is free to be reused, and a
+     * dialog must not end up belonging to whatever window gets it next. */
+    for (uint32_t i = 1u; i <= WM_MAX_WINDOWS; ++i) {
+        wm_window_t *child = state->scene.id_table[i];
+        if (child && child->parent_id == id) {
+            child->parent_id = 0u;
+            child->modal = false;
+            wm_window_mark_frame_damage(state, child);
+        }
+    }
     for (uint32_t i = 0; i < state->scene.input_sub_count;) {
         if (state->scene.input_subs[i].window_id == id) {
             state->scene.input_subs[i] =
@@ -332,7 +415,7 @@ void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id)
     }
     free(window->shadow_mask);
     free(window);
-    if (state->scene.focused_id == 0u) wm_scene_focus_next(state, id);
+    if (state->scene.focused_id == 0u) focus_after_close(state, id, parent);
 
     if (owner_pid > 0 && owner_pid != process_get_current_pid() && !spare_owner) {
         bool has_other = false;
@@ -398,7 +481,8 @@ void wm_scene_destroy_window(wm_state_t *state, uint32_t id)
         return;
     }
     window->close_requested = true;
-    if (state->scene.focused_id == id) wm_scene_focus_next(state, id);
+    if (state->scene.focused_id == id)
+        focus_after_close(state, id, wm_scene_parent(state, window));
     wm_animation_start(state, window, WM_TRANSITION_CLOSE, WM_ANIM_HIDE_MS);
 }
 
@@ -453,26 +537,50 @@ void wm_scene_show(wm_state_t *state, wm_window_t *window)
     wm_animation_start(state, window, WM_TRANSITION_SHOW, WM_ANIM_SHOW_MS);
 }
 
+/* A window goes down with its family: minimizing a dialog minimizes the
+ * window it belongs to, and that window takes all of its dialogs along. */
 void wm_scene_minimize(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window || window->minimized) return;
-    if (state->scene.focused_id == window->id) wm_scene_focus_next(state, window->id);
-    wm_animation_start(state, window, WM_TRANSITION_MINIMIZE, WM_ANIM_HIDE_MS);
+    wm_window_t *root = wm_scene_group_root(state, window);
+    bool had_focus = wm_scene_group_has_focus(state, root);
+    for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
+        wm_window_t *member = state->scene.id_table[id];
+        if (!member || !member->visible || member->minimized ||
+            member->close_requested ||
+            member->transition == WM_TRANSITION_MINIMIZE ||
+            wm_scene_group_root(state, member) != root)
+            continue;
+        wm_animation_start(state, member, WM_TRANSITION_MINIMIZE, WM_ANIM_HIDE_MS);
+    }
+    /* After the transitions have started: wm_scene_focus_next() passes over
+     * a window on its way down, so no member of the family takes it. */
+    if (had_focus) wm_scene_focus_next(state, 0u);
 }
 
 void wm_scene_restore(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window) return;
-    window->visible = true;
-    window->minimized = false;
+    wm_window_t *root = wm_scene_group_root(state, window);
+    for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
+        wm_window_t *member = state->scene.id_table[id];
+        if (!member || member->close_requested ||
+            wm_scene_group_root(state, member) != root)
+            continue;
+        bool hidden = member->minimized || !member->visible ||
+                      member->transition == WM_TRANSITION_MINIMIZE;
+        member->visible = true;
+        member->minimized = false;
+        if (hidden)
+            wm_animation_start(state, member, WM_TRANSITION_RESTORE, WM_ANIM_SHOW_MS);
+    }
     wm_scene_raise(state, window);
     wm_scene_focus(state, window);
-    wm_animation_start(state, window, WM_TRANSITION_RESTORE, WM_ANIM_SHOW_MS);
 }
 
-void wm_scene_raise(wm_state_t *state, wm_window_t *window)
+static void raise_one(wm_state_t *state, wm_window_t *window)
 {
-    if (!state || !window || state->scene.layer_top[window->layer] == window) return;
+    if (state->scene.layer_top[window->layer] == window) return;
     wm_window_mark_frame_damage(state, window);
     wm_layer_t layer = window->layer;
     layer_remove(&state->scene, window);
@@ -480,9 +588,47 @@ void wm_scene_raise(wm_state_t *state, wm_window_t *window)
     wm_window_mark_frame_damage(state, window);
 }
 
+/* Bring the dialogs of `parent` (and theirs) above it, keeping their
+ * order among themselves. */
+static void raise_children(wm_state_t *state, const wm_window_t *parent,
+                           uint32_t depth)
+{
+    if (depth >= 8u) return;
+    uint32_t ids[WM_MAX_WINDOWS];
+    uint32_t count = 0u;
+    for (int layer = 0; layer < (int)WM_LAYER_COUNT; ++layer) {
+        for (wm_window_t *window = state->scene.layer_bottom[layer];
+             window && count < WM_MAX_WINDOWS; window = window->z_prev) {
+            if (window->parent_id == parent->id) ids[count++] = window->id;
+        }
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        wm_window_t *child = wm_scene_find(&state->scene, ids[i]);
+        if (!child) continue;
+        raise_one(state, child);
+        raise_children(state, child, depth + 1u);
+    }
+}
+
+/* Raising any member raises the whole family, parent first and dialogs
+ * above it; the window asked for ends up on top of its siblings. */
+void wm_scene_raise(wm_state_t *state, wm_window_t *window)
+{
+    if (!state || !window) return;
+    wm_window_t *root = wm_scene_group_root(state, window);
+    raise_one(state, root);
+    raise_children(state, root, 0u);
+    if (window != root) {
+        raise_one(state, window);
+        raise_children(state, window, 0u);
+    }
+}
+
 void wm_scene_focus(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window || window->close_requested) return;
+    /* A window with a modal dialog open hands the focus on to the dialog. */
+    window = wm_scene_input_target(state, window);
     wm_window_t *old = wm_scene_find(&state->scene, state->scene.focused_id);
     if (old == window) return;
     if (old) {
@@ -506,13 +652,64 @@ void wm_scene_focus_next(wm_state_t *state, uint32_t excluded_id)
     for (int layer = (int)WM_LAYER_FLOATING; layer >= (int)WM_LAYER_NORMAL; --layer) {
         for (wm_window_t *window = state->scene.layer_top[layer];
              window; window = window->z_next) {
-            if (window->id != excluded_id && window->visible && !window->minimized &&
-                !window->close_requested) {
+            if (window->id != excluded_id && window_shown(window)) {
                 wm_scene_focus(state, window);
                 return;
             }
         }
     }
+}
+
+static void center_on_parent(wm_state_t *state, wm_window_t *window,
+                             const wm_window_t *parent)
+{
+    int32_t title = (int32_t)state->theme.title_height;
+    int32_t parent_h = (int32_t)parent->frame.h + (parent->is_system ? 0 : title);
+    int32_t window_h = (int32_t)window->frame.h + (window->is_system ? 0 : title);
+    wm_rect_t frame = window->frame;
+    frame.x = parent->frame.x +
+              ((int32_t)parent->frame.w - (int32_t)frame.w) / 2;
+    frame.y = parent->frame.y + (parent_h - window_h) / 2;
+    wm_rect_t area = wm_display_work_area_for_rect(state, parent->frame);
+    if (area.w != 0u && area.h != 0u) {
+        int32_t right = area.x + (int32_t)area.w;
+        int32_t bottom = area.y + (int32_t)area.h;
+        if (frame.x + (int32_t)frame.w > right) frame.x = right - (int32_t)frame.w;
+        if (frame.y + window_h > bottom) frame.y = bottom - window_h;
+        if (frame.x < area.x) frame.x = area.x;
+        if (frame.y < area.y) frame.y = area.y;
+    }
+    window->restore_frame = frame;
+    (void)wm_scene_set_frame(state, window, frame);
+}
+
+bool wm_scene_set_parent(wm_state_t *state, wm_window_t *window,
+                         wm_window_t *parent, uint32_t flags)
+{
+    if (!state || !window) return false;
+    if (parent) {
+        /* Not under itself, directly or through its own dialogs. */
+        uint32_t depth = 0u;
+        for (wm_window_t *p = parent; p; p = wm_scene_parent(state, p)) {
+            if (p == window || ++depth > WM_MAX_WINDOWS) return false;
+        }
+    }
+    wm_window_mark_frame_damage(state, window);  /* the taskbar entry too */
+    window->parent_id = parent ? parent->id : 0u;
+    window->modal = parent != NULL && (flags & WM_PARENT_MODAL) != 0u;
+    window->fixed_size = (flags & WM_PARENT_FIXED_SIZE) != 0u;
+    if (parent) {
+        /* A dialog is neither maximized nor snapped. */
+        window->maximized = false;
+        center_on_parent(state, window, parent);
+        wm_scene_raise(state, window);
+        /* A modal dialog takes the focus from the family it now blocks. */
+        wm_window_t *focused = wm_scene_find(&state->scene, state->scene.focused_id);
+        if (focused && wm_scene_input_target(state, focused) != focused)
+            wm_scene_focus(state, focused);
+    }
+    wm_window_mark_frame_damage(state, window);
+    return true;
 }
 
 /*
@@ -554,10 +751,11 @@ static wm_hit_zone_t window_zone(const wm_state_t *state,
     int32_t total_height = (int32_t)(state->theme.title_height + window->frame.h);
     int32_t bottom = total_height - local_y;
     const int32_t edge = 7;
-    bool left_edge = local_x <= edge;
-    bool right_edge = right <= edge;
-    bool top_edge = local_y <= edge;
-    bool bottom_edge = bottom <= edge;
+    bool resizable = !window->fixed_size;
+    bool left_edge = resizable && local_x <= edge;
+    bool right_edge = resizable && right <= edge;
+    bool top_edge = resizable && local_y <= edge;
+    bool bottom_edge = resizable && bottom <= edge;
     if (top_edge && left_edge) return WM_HIT_RESIZE_TOP_LEFT;
     if (top_edge && right_edge) return WM_HIT_RESIZE_TOP_RIGHT;
     if (bottom_edge && left_edge) return WM_HIT_RESIZE_BOTTOM_LEFT;
@@ -572,7 +770,9 @@ static wm_hit_zone_t window_zone(const wm_state_t *state,
          * end up drawn in one place and clicked in another. */
         wm_rect_t bar = {window->frame.x, window->frame.y, window->frame.w,
                          state->theme.title_height};
-        if (wm_decoration_has_title_buttons(bar.w)) {
+        uint32_t buttons = wm_decoration_title_button_count(window);
+        if (wm_decoration_has_title_buttons(bar.w, buttons)) {
+            /* In wm_title_button_t order: a dialog has the first only. */
             static const struct {
                 wm_title_button_t button;
                 wm_hit_zone_t zone;
@@ -581,7 +781,7 @@ static wm_hit_zone_t window_zone(const wm_state_t *state,
                 {WM_TITLE_BUTTON_MAXIMIZE, WM_HIT_MAXIMIZE},
                 {WM_TITLE_BUTTON_MINIMIZE, WM_HIT_MINIMIZE},
             };
-            for (uint32_t i = 0u; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+            for (uint32_t i = 0u; i < buttons; ++i) {
                 wm_rect_t box = wm_decoration_title_button_rect(state, bar,
                                                                 controls[i].button);
                 if (point_in_rect(x, y, box)) return controls[i].zone;

@@ -59,9 +59,15 @@
  *                           that a site uses to recognise a returning user.
  *                           Keeping it in tmpfs made every boot look like a
  *                           first visit, even when the network and the user
- *                           were unchanged.  Live media has no writable
- *                           root, so it deliberately falls back to a
- *                           session-only /tmp profile there.
+ *                           were unchanged.  It takes a filesystem that
+ *                           can hold symlinks, though: Chromium's profile
+ *                           lock (SingletonLock, SingletonSocket,
+ *                           SingletonCookie) is three symlinks, and the
+ *                           browser aborts ("Failed to create a
+ *                           ProcessSingleton") when it cannot make them.
+ *                           FAT32 -- the boot disk, installed or live --
+ *                           holds none, so there it deliberately falls back
+ *                           to a session-only /tmp profile.
  *   --ignore-gpu-blocklist  turn the GPU process's work on -- but only when
  *                           the kernel reports a real 3D render node (virgl).
  *                           Chromium's software rendering list disables every
@@ -143,12 +149,23 @@ static int32_t ensure_directory(const char *path)
     return file_stat(path, &st) == 0 && st.exists != 0u && st.is_dir != 0u;
 }
 
+/* Whether symlinks can be made in `dir` (see --user-data-dir above). */
+static int32_t dir_takes_symlinks(const char *dir)
+{
+    file_info_t info = {0};
+    (void)file_get_info(dir, &info, FILE_INFO_WANT_LINKS);
+    return (info.flags & FILE_INFO_LINKS) != 0u;
+}
+
 /* Return the directory tree Chromium should retain across reboots.  The
  * launcher runs before dropping to uid 1000, so this also works on a newly
- * installed FAT volume which does not yet contain /home. */
+ * installed volume which does not yet contain /home.  Nothing is created
+ * on a filesystem the profile could not live on. */
 static int32_t persistent_profile_available(void)
 {
-    return ensure_directory("/home") &&
+    return dir_takes_symlinks("/") &&
+           ensure_directory("/home") &&
+           dir_takes_symlinks("/home") &&
            ensure_directory(CHROME_PERSISTENT_HOME) &&
            ensure_directory(CHROME_PERSISTENT_HOME "/.config") &&
            ensure_directory(CHROME_PERSISTENT_HOME "/.cache") &&

@@ -4,6 +4,7 @@
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
 #include "../Font/WM_Font.h"
+#include "../SceneGraph/WM_Node.h"
 #include "../../../../Userland/API/Source/Time.h"
 #include "../../../../Userland/API/Source/Network.h"
 #include "../../../../Userland/API/Source/Process.h"
@@ -296,12 +297,20 @@ static bool cursor_in(const wm_state_t *state, wm_rect_t r)
            cy >= r.y && cy < r.y + (int32_t)r.h;
 }
 
+/* A window gets a button unless it is shell chrome or a dialog: a dialog
+ * is reached through the window it belongs to. */
+static bool on_taskbar(const wm_window_t *w)
+{
+    return w && w->visible && !w->is_system && !w->close_requested &&
+           w->parent_id == 0u;
+}
+
 static uint32_t visible_window_count(const wm_state_t *state)
 {
     uint32_t count = 0u;
     for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
         const wm_window_t *w = state->scene.id_table[id];
-        if (w && w->visible && !w->is_system && !w->close_requested) ++count;
+        if (on_taskbar(w)) ++count;
     }
     return count;
 }
@@ -412,7 +421,7 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
     uint32_t drawn = 0u;
     for (uint32_t id = 1u; id <= WM_MAX_WINDOWS && btn_w != 0u; ++id) {
         wm_window_t *win = state->scene.id_table[id];
-        if (!win || !win->visible || win->is_system || win->close_requested) continue;
+        if (!on_taskbar(win)) continue;
         if (drawn >= slots) break;
         /* Each slot is a square button followed by TB_BTN_GAP; only when
          * the bar is crowded do the buttons narrow. */
@@ -420,15 +429,17 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         wm_rect_t btn = {btn_x, dock.y + pad, btn_w - gap, square};
         bool hover = cursor_in(state, btn);
         uint32_t radius = destination_radius(state, btn);
-        draw_destination(state, canvas, btn, plate, win->has_focus, hover);
+        /* Active while it or one of its dialogs has the focus. */
+        bool active = wm_scene_group_has_focus(state, win);
+        draw_destination(state, canvas, btn, plate, active, hover);
         /* A minimised window is still running, so it keeps its place on the
          * bar; M3's way of saying "present but not active" is an outline
          * rather than a filled container. */
-        if (win->minimized && !win->has_focus)
+        if (win->minimized && !active)
             wm_canvas_stroke_rounded(canvas, btn, radius, 1u, th->border);
 
-        uint32_t on_container = win->has_focus ? th->text
-                                               : th->text_dim;
+        uint32_t on_container = active ? th->text
+                                       : th->text_dim;
         /* Icon only -- no title text on the bar. */
         if (btn.w >= TB_ICON_SZ) {
             uint32_t isz = TB_ICON_SZ;
@@ -545,7 +556,7 @@ wm_taskbar_hit_t wm_taskbar_hit_test(wm_state_t *state, int32_t x, int32_t y)
     uint32_t tested = 0u;
     for (uint32_t id = 1u; id <= WM_MAX_WINDOWS && btn_w != 0u; ++id) {
         wm_window_t *win = state->scene.id_table[id];
-        if (!win || !win->visible || win->is_system || win->close_requested) continue;
+        if (!on_taskbar(win)) continue;
         if (tested >= slots) break;
         if (x >= btn_x && x < btn_x + (int32_t)btn_w) {
             result.kind = WM_TASKBAR_HIT_WINDOW;

@@ -90,15 +90,29 @@ The x86_64 guest has three engines that compute identical results:
     registers and flags from the host signal context, and the guest gets
     its SIGSEGV on the right instruction with the right state. Every
     instruction does all its memory accesses before writing a register.
-    Once there is a second thread, loads are followed by `DMB ISHLD` and
-    stores preceded by `DMB ISHST` (x86's TSO); LOCKed read-modify-writes,
-    XCHG, XADD and CMPXCHG are `LDAXR`/`STLXR` loops plus `DMB ISH`
-    (misaligned ones go to the interpreter).
+    Once there is a second thread, accesses keep x86's order (TSO). With
+    FEAT_LRCPC (the arm64 kernel reports it in `AT_HWCAP`) a general-register
+    load is `LDAPR`/`LDAPUR` (acquire) and a store `STLR`/`STLUR`
+    (release), a 16-byte SSE store two `STLUR`s, high half first: only a
+    store followed by a load may then pass, which is what TSO allows. The
+    alternative, a `DMB ISHLD` after each load and a `DMB ISHST` before each
+    store (still used for SIMD loads, and without LRCPC), costs ~5 ns per
+    store on an Apple M3 against ~0.3 for `STLR`. Acquire/release accesses
+    need an aligned address where x86's do not: a misaligned one takes an
+    alignment fault (SIGBUS, `BUS_ADRALN`), and `guest_jit_align_fault()`
+    puts that guest instruction on a list of DMB-form instructions, drops
+    its translation and runs it again -- once per instruction (32768 of
+    them; past 3/4 of that the whole process goes back to DMBs). LOCKed
+    read-modify-writes, XCHG, XADD and CMPXCHG are `LDAXR`/`STLXR` loops
+    plus `DMB ISH` (misaligned ones go to the interpreter).
   - **SSE.** Moves, logic, integer SIMD, unpack/pack, shuffles, shifts,
     PMOVMSKB, scalar and packed FP arithmetic, MIN/MAX, compares and the
     common conversions are AdvSIMD; FP results are checked for NaN and the
     interpreter redoes the instruction when there is one (x86 NaN rules
-    differ from AArch64's). Everything else (x87, MMX, string instructions,
+    differ from AArch64's). So are the XMM forms of SSSE3 (PSHUFB is TBL,
+    PALIGNR EXT, ...), and AES-NI and PCLMULQDQ are the host's AES and
+    PMULL instructions: AESENC is AESE with a zero key, AESMC and EOR.
+    Everything else (x87, MMX, string instructions,
     CPUID...) calls the interpreter for that one instruction from
     generated code.
   - **Linking.** A direct exit jumps to the dispatcher once, which then
@@ -133,6 +147,26 @@ xkbcomp compiling a full keymap 0.75 / 0.17 / 0.02 s. On arm64 ImplusOS
 (same host, HVF), block engine / JIT: the benchmark 1.22 / 0.048 s, the
 dash loop 7.6 / 0.26 s, xkbcomp 0.46 / 0.048 s.
 
+## CPU features
+
+CPUID describes a Westmere (family 6, model 0x2C) with SSE, SSE2, SSE3 and
+SSSE3, and AES-NI and PCLMULQDQ when the host has AES and PMULL (the arm64
+kernel passes those in `AT_HWCAP` from `ID_AA64ISAR0_EL1`). Not reported:
+SSE4.x, POPCNT, AVX and up. The interpreter also has the SSE4.1 inserts and
+extracts (PINSRB/D/Q, PEXTRB/W/D/Q, EXTRACTPS), unreported: every real CPU
+with AES-NI has SSE4.1, and the AES-NI CTR loops of OpenSSL, BoringSSL and
+ring insert the counter with PINSRD without asking.
+
+What the guest's libraries pick depends on this. With AES-NI, TLS stacks
+use the AES-NI/CLMUL code instead of constant-time software AES and GHASH,
+which under translation was most of the CPU time of an HTTPS download (the
+Discord installer: `aes_nohw` alone was 40-70% of its samples). The model
+is Westmere rather than Sandy Bridge for glibc: it tunes by the model, and
+for an AVX-less Sandy Bridge with SSSE3 it would pick the SSSE3 memcpy
+(PALIGNR loops) over the unaligned-SSE2 one, which runs best here
+(`ld.so --list-diagnostics` shows `Fast_Unaligned_Copy=0x1`).
+`XL_NOSSSE3=1` reports SSE3 alone, as before SSSE3 was implemented.
+
 ## 32-bit code (WoW64)
 
 Wine runs 32-bit Windows programs inside a 64-bit process, switching the
@@ -159,7 +193,7 @@ translated natively for what 32-bit OpenSSL runs most: PAND/PANDN/POR/PXOR,
 PADDQ/PSUBQ, the packed add/sub/compare/min/max/unpack/multiply ops that
 have a 64-bit NEON form, PSRLQ/PSLLQ by an immediate, MOVD and MOVQ to and
 from `mm`, PMULUDQ, PINSRW and PEXTRW (`mmx_plan()` / `e_mmx_native()` in
-`x86_jit.c`). OpenSSL picks these paths because CPUID reports SSE2 but no
+`x86_jit.c`). OpenSSL picked these paths while CPUID reported SSE2 but no
 SSSE3, PCLMULQDQ or AES-NI. In Steam's bootstrapper they had been 3.7
 million helper calls a second, each spilling and reloading every guest
 register. Verify mode (`XL_JIT_DEBUG=v`) compares `mm[]` too.
@@ -200,6 +234,8 @@ Wine's fixed mappings of 1 MiB and more below 4 GiB.
 At run time (environment of the translated program):
 
 - `XL_DEBUG=1` — log the load and unusual events.
+- `XL_NOSSSE3=1` — CPUID reports no SSSE3, AES-NI or PCLMULQDQ, so a
+  program takes its SSE2 paths (see "CPU features").
 - `XL_STRACE=1` — log every guest system call (canonical names, path
   arguments as strings) with its result; `XL_STRACE=2` also logs the call
   before it is made, which shows a call that blocks.
@@ -251,7 +287,9 @@ these narrow down which translation is at fault:
   interpreter from the same state and the two results compared (registers,
   XMM, RIP, the flags the instruction defines); the first mismatch at each
   guest PC is logged with its bytes. `v` skips instructions that write
-  memory, which cannot be run twice.
+  memory, which cannot be run twice. `m` translates with the memory order of
+  a multi-threaded process from the start (so a single-threaded test covers
+  those code paths), `r` keeps that order with DMBs instead of LDAPR/STLR.
 - `XL_JIT_FBK=<lo>-<hi>`: instruction kinds `lo..hi` (the `K_*` enum in
   `x86_jit.c`) go to the interpreter. Running the program once per kind
   finds the kind whose translation is broken.
@@ -290,14 +328,18 @@ starts itself (AUTOSTART), whose environment cannot be set:
 ## Testing
 
 The x86_64 guest is checked differentially: a test program that runs
-~159,500 instruction/operand combinations (integer ALU with flags,
-shifts, multiply/divide, bit ops, SSE/SSE2/SSE3 with NaN, infinities and
+~208,000 instruction/operand combinations (integer ALU with flags,
+shifts, multiply/divide, bit ops, SHLD/SHRD and the shifts by CL with
+every count class (0, 1, < width, = width, > width) and with the flags
+read or not, SSE/SSE2/SSE3 with NaN, infinities and
 denormals, conversions, x87; all sixteen conditions read straight after
 each flag-setting form with SETcc and with Jcc, including (U)COMISS/SD;
 the carry read by ADC/SBB/INC after a logic op or TEST cleared it, over a
 stale CF = 1; plain and LOCKed read-modify-writes on memory, aligned and not; every
 immediate of the SSE shuffles, every count of the SSE shifts, memory
-operands of the SSE forms the JIT runs natively) prints its results; the same source built for macOS
+operands of the SSE forms the JIT runs natively; SSSE3 in its XMM and MMX
+forms, AES-NI, PCLMULQDQ, the SSE4.1 inserts and extracts, every PALIGNR
+immediate, xmm8-15) prints its results; the same source built for macOS
 x86_64 and run under Rosetta gives the reference output, and every engine
 must match it line for line. The sources are in `Tests/`:
 
@@ -317,6 +359,13 @@ x86_64-elf-ld -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
 diff <(grep -v ^cmpxchg ref.txt) <(grep -v ^cmpxchg out.txt)
 ```
 
+`-DXD_EXT_ONLY` builds only the 0F 38 / 0F 3A part and the SHLD/SHRD and
+shift-by-CL part (48,613 lines), quick
+enough to run under each engine (`XL_NOJIT=1`, `XL_NOBLOCKS=1`,
+`XL_JIT_DEBUG=v`) through a serial console; with `XL_JIT_DEBUG=m`, `mr` and
+`vm` it also covers the multi-threaded memory-order forms (and, through the
+misaligned memory operands, the alignment-fault recovery).
+
 `Tests/x86_bench.c` (built the same way, with -O2) is the benchmark behind
 the numbers above. Two more programs cover what the differential test
 cannot, linked against glibc from the Linux runtime stage (`x86_64-elf-gcc
@@ -329,9 +378,12 @@ cannot, linked against glibc from the Linux runtime stage (`x86_64-elf-gcc
   ending a loop that never leaves its block, and a SIGSEGV whose handler
   checks the registers and flags and fixes the address so the faulting
   store is retried;
-- `Tests/x86_mt_test.c` -- message passing between threads with no fences
-  (fails within a few runs if loads or stores are not kept in order) and
-  LOCKed counters and a CMPXCHG spinlock from four threads.
+- `Tests/x86_mt_test.c` -- message passing between threads with no fences,
+  in lock step, free-running and with 16-byte SSE stores (aligned and not),
+  and LOCKed counters and a CMPXCHG spinlock from four threads. The
+  free-running form is the one that notices: with the JIT's ordering
+  switched off it counts ~190,000 violations in 20 M rounds, the lock-step
+  form none.
 
 The interpreters can be exercised on a plain Linux machine of the host CPU
 (the translator is an ordinary static Linux program): run

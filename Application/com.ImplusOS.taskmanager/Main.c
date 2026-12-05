@@ -110,8 +110,6 @@ typedef enum {
     HOT_PERF_TILE,      /* a = device index                 */
     HOT_MENU_ITEM,      /* a = menu action                  */
     HOT_SCRIM,
-    HOT_DLG_OK,
-    HOT_DLG_CANCEL,
 } hot_kind_t;
 
 typedef enum {
@@ -354,11 +352,18 @@ static bool     g_pin;
 
 static bool     g_menu_open;
 static int32_t  g_menu_x, g_menu_y, g_menu_pid;
+/* The end-task confirmation, a window of its own (ask_end) that is modal
+ * to the task manager's, and the pointer over it. */
 static bool     g_dialog_open;
+static ui_dialog_t *g_dialog_window;
 static int32_t  g_dialog_pid;
 static bool     g_dialog_tree;        /* end the app with everything under it */
 static uint32_t g_dialog_members;
 static char     g_dialog_name[64];
+static int32_t  g_dlg_px = -1, g_dlg_py = -1;
+static bool     g_dlg_pin;
+static int32_t  g_dlg_press = -1;     /* button the left button went down on */
+static int32_t  g_dlg_btn[2][4];      /* end, cancel: x, y, w, h as painted */
 
 /* ------------------------------------------------------------ format */
 
@@ -2129,9 +2134,16 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
         stat_kv(c, kx, ky, 140, "ベンダー", g_gfx.vendor, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u × %u", g_gfx.display_width, g_gfx.display_height);
         stat_kv(c, kx, ky, 140, "解像度", kv, kw); ky += 20;
-        const char *accel = (g_gfx.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_VIRGL) ? "virgl (3D)"
-                          : (g_gfx.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_3D) ? "3D"
-                          : "なし (ソフトウェア描画)";
+        char accel_buf[40];
+        const char *accel = "なし (ソフトウェア描画)";
+        if ((g_gfx.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_3D) != 0u) {
+            if (g_gfx.render_api[0] != '\0') {
+                snprintf(accel_buf, sizeof(accel_buf), "%.15s (3D)", g_gfx.render_api);
+                accel = accel_buf;
+            } else {
+                accel = "3D";
+            }
+        }
         stat_kv(c, kx, ky, 140, "アクセラレーション", accel, kw); ky += 20;
     }
     fmt_rate(g_cmd_rate, kv, sizeof(kv));
@@ -2241,14 +2253,17 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     }
 }
 
-static void paint_dialog(ui_canvas_t *c, int32_t cw, int32_t ch)
+#define DIALOG_W 460u
+#define DIALOG_H 196u
+
+/* All of the confirmation window's content area. */
+static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
 {
+    (void)widget;
     const theme_t *th = TH();
-    hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
-    ui_draw_fill(c, 0, 0, cw, ch, color_alpha(0xFF000000u, 32u));
-    int32_t w = 460, h = 196;
-    int32_t x = (cw - w) / 2, y = (ch - h) / 2;
-    ui_draw_round(c, x, y, w, h, THEME_RADIUS_LARGE, th->surface);
+    int32_t w = c->w, h = c->h;
+    int32_t x = 0, y = 0;
+    ui_draw_fill(c, 0, 0, w, h, th->surface);
     char title[128], body[160];
     snprintf(title, sizeof(title), "%s を終了しますか？", g_dialog_name);
     ui_draw_text(c, x + 24, y + 24, title, THEME_FONT_TITLE, th->text, w - 48);
@@ -2268,15 +2283,17 @@ static void paint_dialog(ui_canvas_t *c, int32_t cw, int32_t ch)
     int32_t okw = ui_text_width(ok, px) + 48, bh = 40, by = y + h - 24 - bh;
     int32_t okx = x + w - 24 - okw;
     ui_draw_round(c, okx, by, okw, bh, bh / 2, th->danger);
-    if (g_pin && g_px >= okx && g_px < okx + okw && g_py >= by && g_py < by + bh)
+    if (g_dlg_pin && g_dlg_px >= okx && g_dlg_px < okx + okw && g_dlg_py >= by &&
+        g_dlg_py < by + bh)
         ui_draw_round(c, okx, by, okw, bh, bh / 2, color_alpha(th->on_danger, THEME_HOVER_PCT));
     text_mid(c, okx + 24, by, bh, ok, px, th->on_danger, 0);
-    hot_add(okx, by, okw, bh, HOT_DLG_OK, 0, 0);
     int32_t cw2 = ui_text_width(cancel, px) + 24, cx = okx - 8 - cw2;
-    if (g_pin && g_px >= cx && g_px < cx + cw2 && g_py >= by && g_py < by + bh)
+    if (g_dlg_pin && g_dlg_px >= cx && g_dlg_px < cx + cw2 && g_dlg_py >= by &&
+        g_dlg_py < by + bh)
         ui_draw_round(c, cx, by, cw2, bh, bh / 2, color_alpha(th->accent, THEME_HOVER_PCT));
     text_mid(c, cx + 12, by, bh, cancel, px, th->accent, 0);
-    hot_add(cx, by, cw2, bh, HOT_DLG_CANCEL, 0, 0);
+    const int32_t buttons[2][4] = { { okx, by, okw, bh }, { cx, by, cw2, bh } };
+    memcpy(g_dlg_btn, buttons, sizeof(g_dlg_btn));
 }
 
 /* ------------------------------------------------------------ paint */
@@ -2307,7 +2324,6 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     }
 
     if (g_menu_open) paint_menu(c, cw, ch);
-    if (g_dialog_open) paint_dialog(c, cw, ch);
 }
 
 /* ------------------------------------------------------------ actions */
@@ -2334,22 +2350,20 @@ static void toggle_app(int32_t pid, int open)   /* open: 1, close: 0, flip: -1 *
     build_views();
 }
 
-static void ask_end(int32_t pid)
+static void close_dialog(void)
 {
-    const proc_t *p = find_proc(pid);
-    if (!p || !can_end(pid)) return;
-    g_dialog_open = true;
-    g_dialog_pid = pid;
-    /* On the Processes page an app goes with everything it started, as
-     * "End task" does in Windows; Details ends exactly the one process. */
-    g_dialog_tree = is_app_row(p);
-    g_dialog_members = p->members;
-    snprintf(g_dialog_name, sizeof(g_dialog_name), "%s", p->label);
+    g_dialog_open = false;
+    if (g_dialog_window) {
+        ui_dialog_close(g_dialog_window);
+        g_dialog_window = NULL;
+    }
+    ui_redraw();
 }
 
 static void do_end(void)
 {
-    g_dialog_open = false;
+    if (!g_dialog_open) return;
+    close_dialog();
     int32_t root_index = g_index_of[g_dialog_pid];
     bool failed = false;
     if (g_dialog_tree && root_index >= 0) {
@@ -2369,6 +2383,73 @@ static void do_end(void)
     }
     if (g_sel_pid == g_dialog_pid) g_sel_pid = -1;
     sample();
+}
+
+static int32_t dialog_button_at(int32_t x, int32_t y)
+{
+    for (int32_t i = 0; i < 2; ++i) {
+        const int32_t *r = g_dlg_btn[i];
+        if (x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) return i;
+    }
+    return -1;
+}
+
+static void dialog_pointer(ui_widget_t *w, const ui_pointer_t *p)
+{
+    (void)w;
+    g_dlg_px = p->x;
+    g_dlg_py = p->y;
+    g_dlg_pin = p->inside;
+    if (p->pressed & INPUT_MOUSE_BTN_LEFT) g_dlg_press = dialog_button_at(p->x, p->y);
+    if (p->released & INPUT_MOUSE_BTN_LEFT) {
+        int32_t button = dialog_button_at(p->x, p->y), pressed = g_dlg_press;
+        g_dlg_press = -1;
+        if (button >= 0 && button == pressed) {
+            if (button == 0) do_end();
+            else close_dialog();
+            return;
+        }
+    }
+    ui_redraw();
+}
+
+static bool dialog_on_key(ui_dialog_t *d, const input_keyboard_event_t *ev)
+{
+    (void)d;
+    if (ev->ascii == '\r' || ev->ascii == '\n') do_end();
+    else if (ev->keycode == KEY_ESC) close_dialog();
+    return true;
+}
+
+/* The title bar's close button. */
+static void dialog_on_cancel(ui_dialog_t *d)
+{
+    (void)d;
+    close_dialog();
+}
+
+static void ask_end(int32_t pid)
+{
+    const proc_t *p = find_proc(pid);
+    if (!p || !can_end(pid) || g_dialog_open) return;
+    g_dialog_pid = pid;
+    /* On the Processes page an app goes with everything it started, as
+     * "End task" does in Windows; Details ends exactly the one process. */
+    g_dialog_tree = is_app_row(p);
+    g_dialog_members = p->members;
+    snprintf(g_dialog_name, sizeof(g_dialog_name), "%s", p->label);
+    /* Its own window, modal to this one: the window manager centres it
+     * over the task manager and sends this window's clicks to it. */
+    ui_dialog_t *d = ui_dialog_open(DIALOG_W, DIALOG_H, "タスクの終了");
+    if (!d) return;
+    d->on_key = dialog_on_key;
+    d->on_cancel = dialog_on_cancel;
+    (void)ui_canvas(d->root, paint_dialog, dialog_pointer, NULL);
+    g_dialog_window = d;
+    g_dialog_open = true;
+    g_dlg_pin = false;
+    g_dlg_press = -1;
+    memset(g_dlg_btn, 0, sizeof(g_dlg_btn));
 }
 
 static void menu_action(menu_action_t action)
@@ -2463,8 +2544,6 @@ static void click(const hot_t *h)
     case HOT_CPU_MODE:  g_cpu_per_core = !g_cpu_per_core; break;
     case HOT_PERF_TILE: g_perf_sel = (uint32_t)h->a; break;
     case HOT_MENU_ITEM: menu_action((menu_action_t)h->a); break;
-    case HOT_DLG_OK:    do_end(); break;
-    case HOT_DLG_CANCEL: g_dialog_open = false; break;
     default: break;
     }
 }
@@ -2515,8 +2594,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 clamp_scroll(h->a);
                 break;
             case HOT_SCRIM:
-                /* a click outside an open menu closes it; a dialog wants
-                 * an answer, so the scrim behind it just eats the click */
+                /* a click outside an open menu closes it */
                 g_menu_open = false;
                 break;
             case HOT_EXPAND:
@@ -2581,11 +2659,8 @@ static bool on_key(const input_keyboard_event_t *ev)
     bool shift = (ev->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
     ui_redraw();
 
-    if (g_dialog_open) {
-        if (ev->ascii == '\r' || ev->ascii == '\n') do_end();
-        else if (ev->keycode == KEY_ESC) g_dialog_open = false;
-        return true;
-    }
+    /* Keys for the confirmation reach its own window (dialog_on_key). */
+    if (g_dialog_open) return true;
     if (g_menu_open) {
         if (ev->keycode == KEY_ESC) g_menu_open = false;
         return true;

@@ -1118,6 +1118,13 @@ int guest_run(gthread_t *t)
     }
 }
 
+bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
+{
+    (void)t;
+    (void)host_pc;
+    return false;
+}
+
 bool guest_jit_fault(gthread_t *t, void *uc)
 {
     (void)t;

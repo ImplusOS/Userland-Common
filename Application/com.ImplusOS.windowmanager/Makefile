@@ -64,12 +64,16 @@ test:
 		Core/WM_Display.c Core/WM_EventQueue.c
 	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_DesktopEntryTest \
 		Tests/WM_DesktopEntryTest.c Linux/WM_DesktopEntry.c
+	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_SceneTest \
+		Tests/WM_SceneTest.c SceneGraph/WM_Node.c Core/WM_Display.c \
+		Compositor/WM_Damage.c
 	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_VirglTest \
 		Tests/WM_VirglTest.c Compositor/WM_Virgl.c Compositor/WM_Raster.c \
 		Compositor/WM_Damage.c
 	@$(TEST_DIR)/WM_CoreTest
 	@$(TEST_DIR)/WM_VirglTest
 	@$(TEST_DIR)/WM_DesktopEntryTest
+	@$(TEST_DIR)/WM_SceneTest
 
 clean:
 	rm -rf $(BUILD_DIR)

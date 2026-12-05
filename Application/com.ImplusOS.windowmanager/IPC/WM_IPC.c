@@ -220,6 +220,23 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
                 ((const struct close_policy_message *)message->data)->owner_handles;
         break;
     }
+    case WM_SET_WINDOW_PARENT: {
+        if (!message_has(message, sizeof(wm_set_parent_t))) break;
+        window = owned_window(state, message, header);
+        if (!window) break;
+        const wm_set_parent_t *command = (const void *)message->data;
+        wm_window_t *parent = NULL;
+        if (command->parent_id != 0u) {
+            /* Only a window of the same process: a dialog may not take
+             * another program's window out of the user's hands. */
+            parent = wm_scene_find(&state->scene, command->parent_id);
+            if (!parent || parent->owner_pid != message->sender_pid ||
+                parent->close_requested)
+                break;
+        }
+        (void)wm_scene_set_parent(state, window, parent, command->flags);
+        break;
+    }
     case WM_GET_CONTENT_RECT: {
         struct {
             wm_msg_header_t header;

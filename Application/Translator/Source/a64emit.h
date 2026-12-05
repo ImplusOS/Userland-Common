@@ -612,6 +612,25 @@ static inline void a64_stlr(a64_t *a, unsigned sz, unsigned rt, unsigned rn)
     a64_put(a, (a64_log2sz(sz) << 30) | 0x089FFC00u | (rn << 5) | rt);
 }
 
+/* FEAT_LRCPC: LDAPR{B,H} Rt, [Rn] -- load-acquire (RCpc), zero-extended */
+static inline void a64_ldapr(a64_t *a, unsigned sz, unsigned rt, unsigned rn)
+{
+    a64_put(a, (a64_log2sz(sz) << 30) | 0x38BFC000u | (rn << 5) | rt);
+}
+
+/* FEAT_LRCPC2: STLUR / LDAPUR / LDAPURS{B,H,W} Rt, [Rn, #simm9]; kind as
+ * for a64_ls_imm (A64_ST, A64_LDZ, A64_LDSX, A64_LDSW) */
+static inline void a64_rcpc_imm(a64_t *a, unsigned sz, unsigned kind, unsigned rt, unsigned rn,
+                                int64_t off)
+{
+    uint32_t opc = kind == A64_ST ? 0u : kind == A64_LDZ ? 1u : kind == A64_LDSX ? 2u : 3u;
+    if (opc >= 2u && (sz == 8u || (sz == 4u && opc == 3u))) {
+        opc = 1u;   /* nothing to extend */
+    }
+    a64_put(a, (a64_log2sz(sz) << 30) | 0x19000000u | (opc << 22) |
+               (((uint32_t)off & 0x1FFu) << 12) | (rn << 5) | rt);
+}
+
 static inline void a64_ldaxr(a64_t *a, unsigned sz, unsigned rt, unsigned rn)
 {
     a64_put(a, (a64_log2sz(sz) << 30) | 0x085FFC00u | (rn << 5) | rt);

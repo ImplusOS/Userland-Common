@@ -376,6 +376,94 @@ static void t_sse2(void)
     }
 }
 
+/* ---- 0F 38 / 0F 3A: SSSE3 (XMM and MMX forms), AES-NI, PCLMULQDQ and the
+ * SSE4.1 inserts and extracts; register and memory operands, every
+ * immediate that matters, xmm8-15 ---- */
+
+#define I36(M) I16(M, 0) I16(M, 16) I4(M, 32)
+#define M_PALIGNR(i) XI("palignr", i)
+#define M_PALIGNRM(i) XIM("palignr", i)
+#define M_PCLMUL(i) XI("pclmulqdq", i)
+#define M_PCLMULM(i) XIM("pclmulqdq", i)
+#define M_KEYGEN(i) XI("aeskeygenassist", i)
+#define M_KEYGENM(i) XIM("aeskeygenassist", i)
+#define XR(insn) do { v2q x = A, y = B; __asm__ volatile(insn " %1, %0" : "+x"(x) : "x"(y)); \
+    pxi(insn, 0, A, B, x); } while (0)
+/* MMX: mm0 = a, mm1 or memory = b */
+#define MOP(insn) do { u64 r_ = (u64)A[0], b_ = (u64)B[0]; __asm__ volatile("movq %0, %%mm0\n\tmovq %1, %%mm1\n\t" \
+    insn " %%mm1, %%mm0\n\tmovq %%mm0, %0\n\temms" : "+m"(r_) : "m"(b_) : "mm0", "mm1"); \
+    v2q r = { (long long)r_, 0 }; pxi(insn "-mmx", 0, A, B, r); } while (0)
+#define MOPM(insn) do { u64 r_ = (u64)A[0], b_ = (u64)B[1]; __asm__ volatile("movq %0, %%mm0\n\t" \
+    insn " %1, %%mm0\n\tmovq %%mm0, %0\n\temms" : "+m"(r_) : "m"(b_) : "mm0"); \
+    v2q r = { (long long)r_, 0 }; pxi(insn "-mmx-m", 0, A, B, r); } while (0)
+#define M_PALIGNRMMX(i) do { u64 r_ = (u64)A[1], b_ = (u64)B[0]; __asm__ volatile("movq %0, %%mm2\n\tmovq %1, %%mm5\n\t" \
+    "palignr $" #i ", %%mm5, %%mm2\n\tmovq %%mm2, %0\n\temms" : "+m"(r_) : "m"(b_) : "mm2", "mm5"); \
+    v2q r = { (long long)r_, 0 }; pxi("palignr-mmx", (i), A, B, r); } while (0);
+#define M_PEXTR(insn, i, reg) do { u64 g = 0xa5a5a5a5a5a5a5a5UL; __asm__ volatile(insn " $" #i ", %1, %" reg "0" : "+r"(g) : "x"(A)); \
+    v2q r = { (long long)g, 0 }; pxi(insn, (i), A, A, r); } while (0);
+#define M_PEXTRM(insn, i) do { v2q m = B; __asm__ volatile(insn " $" #i ", %1, %0" : "+m"(m) : "x"(A)); \
+    pxi(insn "-m", (i), A, B, m); } while (0);
+#define M_PINSR(insn, i, reg) do { v2q x = A; u64 g = (u64)B[1]; __asm__ volatile(insn " $" #i ", %" reg "1, %0" : "+x"(x) : "r"(g)); \
+    pxi(insn, (i), A, B, x); } while (0);
+#define M_PINSRM(insn, i) do { v2q x = A; __asm__ volatile(insn " $" #i ", %1, %0" : "+x"(x) : "m"(B)); \
+    pxi(insn "-m", (i), A, B, x); } while (0);
+#define M_PEXTRB(i) M_PEXTR("pextrb", i, "k") M_PEXTRM("pextrb", i)
+#define M_PEXTRW4(i) M_PEXTRM("pextrw", i)
+#define M_PEXTRD(i) M_PEXTR("pextrd", i, "k") M_PEXTRM("pextrd", i) M_PEXTR("extractps", i, "k") M_PEXTRM("extractps", i)
+#define M_PEXTRQ(i) M_PEXTR("pextrq", i, "") M_PEXTRM("pextrq", i)
+#define M_PINSRB(i) M_PINSR("pinsrb", i, "k") M_PINSRM("pinsrb", i)
+#define M_PINSRD(i) M_PINSR("pinsrd", i, "k") M_PINSRM("pinsrd", i)
+#define M_PINSRQ(i) M_PINSR("pinsrq", i, "") M_PINSRM("pinsrq", i)
+/* the high registers, for the REX bits */
+#define XH(insn) do { register v2q x __asm__("xmm9") = A; register v2q y __asm__("xmm14") = B; \
+    __asm__ volatile(insn " %1, %0" : "+x"(x) : "x"(y)); pxi(insn "-hi", 0, A, B, x); } while (0)
+#define XHI(insn, imm) do { register v2q x __asm__("xmm11") = A; register v2q y __asm__("xmm8") = B; \
+    __asm__ volatile(insn " $" #imm ", %1, %0" : "+x"(x) : "x"(y)); pxi(insn "-hi", (imm), A, B, x); } while (0)
+
+static void t_ext(void)
+{
+    static const u64 lanes[][2] = {
+        { 0x0123456789abcdefUL, 0xfedcba9876543210UL }, { 0x8000ffff7fff0001UL, 0x00ff80017ffe8000UL },
+        { 0x80808080807f7f7fUL, 0x0001ff00fe02fd03UL }, { 0x7fffffff80000000UL, 0xffffffff00000001UL },
+        { 0xffffffffffffffffUL, 0x0000000000000000UL }, { 0x8f0e8d0c8b0a8908UL, 0x0706050403020100UL },
+        { 0x3243f6a8885a308dUL, 0x313198a2e0370734UL }, { 0x2b7e151628aed2a6UL, 0xabf7158809cf4f3cUL },
+    };
+    const unsigned NL = sizeof(lanes) / sizeof(lanes[0]);
+    for (unsigned i = 0; i < NL; ++i) for (unsigned k = 0; k < NL; k += 3) {
+        const unsigned j = (i + k + 1) % NL;
+        const v2q A = { (long long)lanes[i][0], (long long)lanes[i][1] };
+        const v2q B = { (long long)lanes[j][0], (long long)lanes[j][1] };
+        XR("pshufb"); XR("phaddw"); XR("phaddd"); XR("phaddsw"); XR("pmaddubsw"); XR("phsubw");
+        XR("phsubd"); XR("phsubsw"); XR("psignb"); XR("psignw"); XR("psignd"); XR("pmulhrsw");
+        XR("pabsb"); XR("pabsw"); XR("pabsd");
+        XM("pshufb"); XM("phaddw"); XM("phsubd"); XM("phaddsw"); XM("pmaddubsw"); XM("psignw");
+        XM("pmulhrsw"); XM("pabsb"); XM("pabsd");
+        MOP("pshufb"); MOP("phaddw"); MOP("phaddd"); MOP("phaddsw"); MOP("pmaddubsw"); MOP("phsubw");
+        MOP("phsubd"); MOP("phsubsw"); MOP("psignb"); MOP("psignw"); MOP("psignd"); MOP("pmulhrsw");
+        MOP("pabsb"); MOP("pabsw"); MOP("pabsd");
+        MOPM("pshufb"); MOPM("phaddd"); MOPM("pmaddubsw"); MOPM("psignb"); MOPM("pabsw");
+        XR("aesenc"); XR("aesenclast"); XR("aesdec"); XR("aesdeclast"); XR("aesimc");
+        XM("aesenc"); XM("aesenclast"); XM("aesdec"); XM("aesdeclast"); XM("aesimc");
+        M_PCLMUL(0x00) M_PCLMUL(0x01) M_PCLMUL(0x10) M_PCLMUL(0x11) M_PCLMUL(0xee) M_PCLMUL(0xff)
+        M_PCLMULM(0x00) M_PCLMULM(0x01) M_PCLMULM(0x10) M_PCLMULM(0x11)
+        M_KEYGEN(0x00) M_KEYGEN(0x01) M_KEYGEN(0x1b) M_KEYGEN(0x36) M_KEYGEN(0xff) M_KEYGENM(0x80)
+        XH("pshufb"); XH("phaddw"); XH("pmaddubsw"); XH("psignd"); XH("pmulhrsw"); XH("pabsw");
+        XH("aesenc"); XH("aesdeclast"); XHI("palignr", 7); XHI("pclmulqdq", 0x10);
+        if (k == 0) {
+            I36(M_PALIGNR) I8(M_PALIGNRM) M_PALIGNRM(17) M_PALIGNRM(40) I16(M_PALIGNRMMX, 0)
+            I16(M_PEXTRB, 0) I8(M_PEXTRW4) I4(M_PEXTRD, 0) M_PEXTRQ(0) M_PEXTRQ(1)
+            I16(M_PINSRB, 0) I4(M_PINSRD, 0) M_PINSRQ(0) M_PINSRQ(1)
+            {   /* xmm13 and r12/r9 */
+                register v2q x __asm__("xmm13") = A;
+                register u64 g __asm__("r12") = 0x5a5a5a5a5a5a5a5aUL;
+                register u64 h __asm__("r9") = (u64)B[0];
+                __asm__ volatile("pextrq $1, %1, %0\n\tpinsrd $2, %k2, %1" : "+r"(g), "+x"(x) : "r"(h));
+                v2q r = { (long long)g, x[1] }; pxi("pextrq/pinsrd-hi", 0, A, B, r);
+            }
+        }
+    }
+}
+
 /* ---- conditions read straight after the instruction that set them -------
  * (a translator may evaluate them from the instruction's operands instead
  * of computing EFLAGS): all sixteen with SETcc, then with Jcc, which
@@ -709,8 +797,65 @@ static void t_cond(void)
     }
 }
 
+/* SHLD/SHRD (immediate and CL, 32- and 64-bit) and the shifts by CL, as
+ * the JIT runs them: flags read straight after, flags overwritten (the
+ * result alone), and a zero count, which leaves the register -- all 64 bits
+ * of it -- and the flags as they were. Results are printed in full. */
+static void rep_full(const char *n, int sz, u64 a, u64 b, u64 c, u64 r, u64 f, u64 mask)
+{
+    ps(n); ph((u64)sz); ph(a); ph(b); ph(c); ph(r); ph(f & mask); nl();
+}
+#define SHD_MASK(c) ((c) == 0 ? 0x8d5UL : 0xc5UL | ((c) == 1 ? 0x800UL : 0))
+#define SHDI(mn, mod, n) do { u64 _r = a, _f; __asm__ volatile( \
+    "pushq %3\n\tpopfq\n\t" mn " $" #n ", %" mod "2, %" mod "0\n\tpushfq\n\tpopq %1" \
+    : "+r"(_r), "=&r"(_f) : "r"(b), "r"(IF) : "cc", "memory"); \
+    rep_full(mn, 0, a, b, n, _r, _f, SHD_MASK(n)); \
+    _r = a; __asm__ volatile(mn " $" #n ", %" mod "1, %" mod "0\n\ttestq %0, %0" : "+r"(_r) : "r"(b) : "cc"); \
+    rep_full(mn "-dead", 0, a, b, n, _r, 0, 0); } while (0)
+#define SHDC(mn, mod, bits) do { u64 _r = a, _f; __asm__ volatile( \
+    "pushq %4\n\tpopfq\n\t" mn " %%cl, %" mod "2, %" mod "0\n\tpushfq\n\tpopq %1" \
+    : "+r"(_r), "=&r"(_f) : "r"(b), "c"(n), "r"(IF) : "cc", "memory"); \
+    rep_full(mn, 0, a, b, n, _r, _f, SHD_MASK(n & (bits - 1))); \
+    _r = a; __asm__ volatile(mn " %%cl, %" mod "1, %" mod "0\n\ttestq %0, %0" : "+r"(_r) : "r"(b), "c"(n) : "cc"); \
+    rep_full(mn "-dead", 0, a, b, n, _r, 0, 0); } while (0)
+#define SHC32(mn) do { u64 _r = a, _f; __asm__ volatile( \
+    "pushq %3\n\tpopfq\n\t" mn " %%cl, %k0\n\tpushfq\n\tpopq %1" \
+    : "+r"(_r), "=&r"(_f) : "c"(n), "r"(IF) : "cc", "memory"); \
+    rep_full(mn, 4, a, 0, n, _r, _f, SHD_MASK(n & 31)); \
+    _r = a; __asm__ volatile(mn " %%cl, %k0\n\ttestq %0, %0" : "+r"(_r) : "c"(n) : "cc"); \
+    rep_full(mn "-dead", 4, a, 0, n, _r, 0, 0); } while (0)
+#define SHCAH(mn) do { u64 _r = a, _f; __asm__ volatile( \
+    "movq %0, %%rax\n\tpushq %3\n\tpopfq\n\t" mn " %%cl, %%ah\n\tpushfq\n\tpopq %1\n\tmovq %%rax, %0" \
+    : "+r"(_r), "=&r"(_f) : "c"(n), "r"(IF) : "rax", "cc", "memory"); \
+    rep_full(mn "-ah", 1, a, 0, n, _r, _f, (n & 31) <= 8 ? SHD_MASK(n & 31) : 0); } while (0)
+
+static void t_shd(void)
+{
+    static const u64 bs[] = { 0, 1, 0x80000000, 0xffffffff, 0x8000000000000000UL,
+                              0xffffffffffffffffUL, 0x123456789abcdef0UL, 0xfedcba9876543210UL };
+    static const u64 cs[] = { 0, 1, 2, 7, 8, 31, 32, 33, 63, 64 };
+    for (unsigned i = 0; i < NV; ++i) for (unsigned j = 0; j < sizeof(bs) / sizeof(bs[0]); ++j)
+        for (u64 cin = 0; cin < 2; ++cin) {
+            const u64 a = vals[i], b = bs[j], IF = 0x202 | cin;
+            SHDI("shldl", "k", 1); SHDI("shldl", "k", 2); SHDI("shldl", "k", 13); SHDI("shldl", "k", 31);
+            SHDI("shrdl", "k", 1); SHDI("shrdl", "k", 2); SHDI("shrdl", "k", 13); SHDI("shrdl", "k", 31);
+            SHDI("shldq", "q", 1); SHDI("shldq", "q", 13); SHDI("shldq", "q", 32); SHDI("shldq", "q", 63);
+            SHDI("shrdq", "q", 1); SHDI("shrdq", "q", 13); SHDI("shrdq", "q", 32); SHDI("shrdq", "q", 63);
+            for (unsigned k = 0; k < sizeof(cs) / sizeof(cs[0]); ++k) {
+                const u64 n = cs[k];
+                SHDC("shldl", "k", 32); SHDC("shrdl", "k", 32);
+                SHDC("shldq", "q", 64); SHDC("shrdq", "q", 64);
+                if (j == 0) {
+                    SHC32("shll"); SHC32("shrl"); SHC32("sarl");
+                    SHCAH("shlb"); SHCAH("shrb"); SHCAH("sarb");
+                }
+            }
+        }
+}
+
 int main(void)
 {
+#ifndef XD_EXT_ONLY     /* -DXD_EXT_ONLY: t_shd and t_ext alone, for a quick run */
     t_int();
     t_sse();
     t_x87();
@@ -719,6 +864,9 @@ int main(void)
     t_iret();
     t_carry();
     t_cond();
+#endif
+    t_shd();
+    t_ext();
     ps("done"); nl();
     return 0;
 }

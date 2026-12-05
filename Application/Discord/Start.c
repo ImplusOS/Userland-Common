@@ -39,9 +39,11 @@
  *
  * $XDG_CONFIG_HOME/discord holds both the downloaded application and the
  * user's login state, so it goes where Chromium's profile goes: below
- * /home/implus on an installed system (a writable root that keeps it across
- * reboots, so the ~200 MB download happens once), and in the tmpfs /tmp on
- * live media, where it is fetched again on every boot.
+ * /home/implus on a root that keeps it across reboots (so the ~200 MB
+ * download happens once) and can hold symlinks -- Electron's profile lock is
+ * Chromium's, three symlinks, and it aborts without them -- and otherwise in
+ * the tmpfs /tmp, where it is fetched again on every boot. A FAT32 root (the
+ * boot disk, installed or live) holds no symlinks.
  *
  * process_spawn_with_arg() takes one argument string that the kernel splits
  * on whitespace into argv[1..] (no quoting -- see LINUX_ARGV_MAX in
@@ -115,12 +117,23 @@ static int32_t ensure_directory(const char *path)
     return file_stat(path, &st) == 0 && st.exists != 0u && st.is_dir != 0u;
 }
 
+/* Whether symlinks can be made in `dir` (see WHERE IT INSTALLS). */
+static int32_t dir_takes_symlinks(const char *dir)
+{
+    file_info_t info = {0};
+    (void)file_get_info(dir, &info, FILE_INFO_WANT_LINKS);
+    return (info.flags & FILE_INFO_LINKS) != 0u;
+}
+
 /* The launcher runs before dropping to uid 1000, so this also works on a
- * newly installed volume which does not yet contain /home. Live media has no
- * writable root and fails here. */
+ * newly installed volume which does not yet contain /home. A root that
+ * cannot hold the profile -- read-only, or without symlinks -- fails here,
+ * before anything is created on it. */
 static int32_t persistent_home_available(void)
 {
-    return ensure_directory("/home") &&
+    return dir_takes_symlinks("/") &&
+           ensure_directory("/home") &&
+           dir_takes_symlinks("/home") &&
            ensure_directory(DISCORD_PERSISTENT_HOME) &&
            ensure_directory(DISCORD_PERSISTENT_HOME "/.config") &&
            ensure_directory(DISCORD_PERSISTENT_HOME "/.cache") &&

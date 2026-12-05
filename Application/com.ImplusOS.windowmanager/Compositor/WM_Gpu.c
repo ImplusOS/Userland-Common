@@ -575,7 +575,7 @@ static uint64_t window_signature(const wm_window_t *w, uint64_t theme)
 {
     struct {
         uint32_t w, h;
-        uint8_t flags[8];
+        uint8_t flags[9];
     } key;
     memset(&key, 0, sizeof(key));
     key.w = w->frame.w;
@@ -588,6 +588,7 @@ static uint64_t window_signature(const wm_window_t *w, uint64_t theme)
     key.flags[5] = w->hover_minimize;
     key.flags[6] = w->surface_opaque;
     key.flags[7] = w->surface != NULL;
+    key.flags[8] = (uint8_t)wm_decoration_title_button_count(w);
     uint64_t h = fnv(theme, &key, sizeof(key));
     h = fnv(h, w->title, strnlen(w->title, sizeof(w->title)));
     return h;

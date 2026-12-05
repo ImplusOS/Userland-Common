@@ -1242,6 +1242,14 @@ static void serial_write_dec(uint32_t value)
 int Enable_Login = false;
 
 void _start(void) {
+    /* System services first. Address configuration is the DHCP client's
+     * (the kernel only starts the stack on its static address), and the
+     * sooner it runs the sooner the lease and /etc/resolv.conf are there. */
+    static const char *const dhcp_paths[] = {
+        "/Userland/com.ImplusOS.dhcpclient/com.ImplusOS.dhcpclient.ELF",
+    };
+    (void)spawn_with_fallbacks(dhcp_paths, 1);
+
     int boot_count = read_boot_count();
     bool first_boot = (boot_count == 0);
     boot_count++;
