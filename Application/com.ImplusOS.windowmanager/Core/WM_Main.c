@@ -6,6 +6,7 @@
 #include "../Animation/WM_Animation.h"
 #include "../Compositor/WM_Compositor.h"
 #include "../Compositor/WM_Damage.h"
+#include "../Compositor/WM_Spatial.h"
 #include "../Font/WM_Font.h"
 #include "../Input/WM_Input.h"
 #include "../IPC/WM_IPC.h"
@@ -102,6 +103,9 @@ static bool wm_service_do_deferred_work(wm_state_t *state)
         return true;
     }
 
+    /* The spatial wallpaper's layers, one PNG per step. */
+    if (wm_spatial_load_step(state)) return true;
+
     if (state->assets.metadata_loaded && !state->assets.icons_loaded) {
         bool loaded_one = wm_assets_load_next_icon(&state->assets);
         /* The desktop-icon grid is painted into the static background, and
@@ -149,6 +153,7 @@ void wm_service_init(wm_state_t *state)
     (void)wm_assets_load_logo(&state->assets);
 
     (void)wm_assets_reload_wallpaper(&state->assets);
+    wm_spatial_init(state);
 
     (void)wm_display_update_from_system(state);
     uint32_t width  = state->display_topology.width;
@@ -281,6 +286,7 @@ void wm_service_main_loop(void)
         }
         bool animating     = wm_animation_tick(&g_wm_state, now_ms);
         animating = wm_panel_animation_tick(&g_wm_state, now_ms) || animating;
+        animating = wm_spatial_tick(&g_wm_state, now_ms) || animating;
         bool notifications = wm_notification_tick(&g_wm_state, now_ms);
 
         bool pending_frame = wm_compositor_has_pending_frame(&g_wm_state);

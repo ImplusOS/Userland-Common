@@ -311,9 +311,79 @@ static const char *sig_name(int sig)
     }
 }
 
+/* A SIGILL the guest catches itself still says where it happened.
+ *
+ * Chromium-based programs install a crash handler (Crashpad) for SIGILL, which
+ * writes its report and re-raises: the process just exits with status 132 and
+ * nothing names the instruction. That is the one case worth knowing -- an
+ * opcode the decoder lacks -- and it is otherwise invisible. A deliberate trap
+ * (`ud2`, 0f 0b, from __builtin_trap() or a Rust abort) looks the same from
+ * outside, so print the bytes too, and the mapping the pc is in. Rare by
+ * nature; the first few per process are enough. */
+static void log_handled_sigill(gthread_t *t, int code)
+{
+    static int logged;
+    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 8) {
+        return;
+    }
+    uint64_t pc = guest_pc(t);
+    const uint8_t *p = (const uint8_t *)(uintptr_t)pc;
+    char hex[3 * 16 + 1];
+    for (int i = 0; i < 16; ++i) {
+        static const char digits[] = "0123456789abcdef";
+        hex[3 * i] = digits[p[i] >> 4];
+        hex[3 * i + 1] = digits[p[i] & 15u];
+        hex[3 * i + 2] = ' ';
+    }
+    hex[3 * 16 - 1] = '\0';
+    xl_log("%s SIGILL (code %d) at pc %lx, handled by the guest: %s",
+           g_xl_exe_path, code, pc, hex);
+
+    static char maps[16384];
+    long fd = host_openat(HOST_AT_FDCWD, "/proc/self/maps",
+                          HOST_O_RDONLY | HOST_O_CLOEXEC, 0);
+    if (fd < 0) {
+        return;
+    }
+    size_t n = 0;
+    for (;;) {
+        long r = host_read((int)fd, maps + n, sizeof(maps) - 1u - n);
+        if (r <= 0) break;
+        n += (size_t)r;
+        if (n >= sizeof(maps) - 1u) break;
+    }
+    (void)host_close((int)fd);
+    maps[n] = '\0';
+    for (char *line = maps; *line != '\0';) {
+        char *end = line;
+        while (*end != '\0' && *end != '\n') ++end;
+        uint64_t lo = 0, hi = 0;
+        const char *q = line;
+        for (; *q != '-' && *q != '\0' && q < end; ++q) {
+            lo = (lo << 4) | (uint64_t)(*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10);
+        }
+        if (*q == '-') ++q;
+        for (; *q != ' ' && *q != '\0' && q < end; ++q) {
+            hi = (hi << 4) | (uint64_t)(*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10);
+        }
+        if (pc >= lo && pc < hi) {
+            char saved = *end;
+            *end = '\0';
+            xl_log("  in %s (offset %lx)", line, pc - lo);
+            *end = saved;
+            break;
+        }
+        line = (*end == '\n') ? end + 1 : end;
+    }
+}
+
 void xl_signal_raise_sync(gthread_t *t, int sig, int code, uint64_t addr)
 {
     const xl_ksigaction_t *act = &g_actions[sig];
+    if (sig == XL_SIGILL && act->handler != XL_SIG_DFL &&
+        act->handler != XL_SIG_IGN && (t->guest_mask & XL_SIGBIT(sig)) == 0u) {
+        log_handled_sigill(t, code);
+    }
     if (act->handler == XL_SIG_DFL || act->handler == XL_SIG_IGN ||
         (t->guest_mask & XL_SIGBIT(sig)) != 0u) {
         /* Nothing in the guest will catch it: the process dies of it, as

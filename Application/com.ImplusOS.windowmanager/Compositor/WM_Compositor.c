@@ -3,6 +3,7 @@
 #include "WM_Damage.h"
 #include "WM_Gpu.h"
 #include "WM_Raster.h"
+#include "WM_Spatial.h"
 #include "../Decoration/WM_Decoration.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../UI/WM_Notification.h"
@@ -12,6 +13,7 @@
 #include "../UI/WM_Desktop.h"
 #include "../UI/WM_WifiPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
+#include "../../../../Userland/API/Source/Process.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -121,7 +123,17 @@ void wm_compositor_generate_background(wm_state_t *state)
                    state->compositor.framebuffer_height,
                    state->compositor.framebuffer_width);
     wm_canvas_fill(&canvas, display_bounds(state), state->theme.color.bg);
-    if (state->assets.wallpaper_pixels) {
+    wm_rect_t flat;
+    if (wm_spatial_ready(state)) {
+        wm_spatial_draw(state, &canvas);
+    } else if (state->assets.wallpaper_pixels &&
+               wm_spatial_flat_rect(state, &flat)) {
+        /* The layers are still loading: the same picture, at the zoom the
+         * layers will have, so nothing moves when they take over. */
+        wm_canvas_blit_scaled(&canvas, flat, state->assets.wallpaper_pixels,
+                              state->assets.wallpaper_width,
+                              state->assets.wallpaper_height, 255u, 0u);
+    } else if (state->assets.wallpaper_pixels) {
         uint32_t fb_w = state->compositor.framebuffer_width;
         uint32_t fb_h = state->compositor.framebuffer_height;
         uint32_t img_w = state->assets.wallpaper_width;
@@ -162,6 +174,7 @@ bool wm_compositor_has_pending_frame(const wm_state_t *state)
     if (!state) return false;
     const wm_compositor_t *c = &state->compositor;
     if (!wm_region_is_empty(&c->damage)) return true;
+    if (wm_spatial_needs_frame()) return true;
     return c->previous_cursor_visible != state->scene.cursor_visible ||
            c->previous_cursor_x       != state->scene.cursor_x       ||
            c->previous_cursor_y       != state->scene.cursor_y       ||
@@ -176,6 +189,7 @@ bool wm_compositor_pending_is_cursor_only(const wm_state_t *state)
      * frame (a window repaint, a hover highlight, the clock), and that is
      * exactly what the cadence is there to batch. */
     if (!wm_region_is_empty(&c->damage)) return false;
+    if (wm_spatial_needs_frame()) return false;
     return c->previous_cursor_visible != state->scene.cursor_visible ||
            c->previous_cursor_x       != state->scene.cursor_x       ||
            c->previous_cursor_y       != state->scene.cursor_y       ||
@@ -234,6 +248,92 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
         }
     }
     return NULL;
+}
+
+/* The work area (the screen above the taskbar) is under one opaque
+ * window, a maximized one say: the wallpaper does not show, and moving its
+ * layers would repaint the screen for nothing. */
+static bool desktop_hidden(wm_state_t *state)
+{
+    wm_rect_t area = display_bounds(state);
+    wm_rect_t dock = wm_taskbar_rect(state);
+    if (dock.w != 0u && dock.h != 0u && dock.y > area.y &&
+        dock.y < area.y + (int32_t)area.h)
+        area.h = (uint32_t)(dock.y - area.y);
+    wm_layer_t layer = WM_LAYER_DESKTOP;
+    return opaque_clip_anchor(state, area, &layer) != NULL;
+}
+
+/* What moving the wallpaper's layers can change on the CPU: the screen less
+ * the largest opaque window, inset by its rounded corners. A maximized
+ * window still leaves a margin of wallpaper around it, and repainting the
+ * window under that for every step of the motion would be most of the
+ * cost. Windows over the opaque one composite over it, not the wallpaper,
+ * and the ones under it do not show. */
+static void add_spatial_damage(wm_state_t *state)
+{
+    wm_rect_t screen = display_bounds(state);
+    wm_rect_t cover = {0, 0, 0u, 0u};
+    uint64_t best = 0u;
+    for (int layer = (int)WM_LAYER_OVERLAY;
+         layer >= (int)WM_LAYER_NORMAL; --layer) {
+        for (wm_window_t *w = state->scene.layer_top[layer]; w;
+             w = w->z_next) {
+            if (!w->visible || w->minimized || w->close_requested ||
+                !w->surface_opaque || w->visual_alpha < 0.999f ||
+                w->visual_scale < 0.999f || w->visual_scale > 1.001f)
+                continue;
+            wm_rect_t r = wm_rect_intersection((wm_rect_t){
+                w->frame.x, w->frame.y, w->frame.w,
+                w->frame.h + (w->is_system ? 0u : state->theme.title_height)
+            }, screen);
+            uint64_t area = (uint64_t)r.w * r.h;
+            if (area > best) {
+                best = area;
+                cover = r;
+            }
+        }
+    }
+    uint32_t inset = state->theme.corner_radius;
+    if (best == 0u || cover.w <= 2u * inset || cover.h <= 2u * inset) {
+        wm_region_add_full(&state->compositor.damage);
+        return;
+    }
+    cover.x += (int32_t)inset;
+    cover.y += (int32_t)inset;
+    cover.w -= 2u * inset;
+    cover.h -= 2u * inset;
+    int32_t sx1 = screen.x + (int32_t)screen.w;
+    int32_t sy1 = screen.y + (int32_t)screen.h;
+    int32_t cx1 = cover.x + (int32_t)cover.w;
+    int32_t cy1 = cover.y + (int32_t)cover.h;
+    wm_rect_t strips[4] = {
+        {screen.x, screen.y, screen.w, (uint32_t)(cover.y - screen.y)},
+        {screen.x, cy1, screen.w, (uint32_t)(sy1 - cy1)},
+        {screen.x, cover.y, (uint32_t)(cover.x - screen.x), cover.h},
+        {cx1, cover.y, (uint32_t)(sx1 - cx1), cover.h},
+    };
+    for (uint32_t i = 0u; i < 4u; ++i)
+        if (strips[i].w != 0u && strips[i].h != 0u)
+            wm_region_add(&state->compositor.damage, strips[i], screen);
+}
+
+/* Moving the wallpaper's layers on the CPU repaints the whole screen. When
+ * those frames take longer than this on average, the layers stay put
+ * instead (wm_spatial_cpu_give_up()). */
+#define WM_SPATIAL_CPU_BUDGET_MS 45u
+#define WM_SPATIAL_CPU_SAMPLES   6u
+
+static void measure_spatial_frame(uint64_t started_ms)
+{
+    static uint32_t average_ms;
+    static uint32_t samples;
+    uint64_t now = get_uptime_ms();
+    uint32_t took = now > started_ms ? (uint32_t)(now - started_ms) : 0u;
+    average_ms = samples == 0u ? took : (average_ms * 3u + took) / 4u;
+    if (++samples >= WM_SPATIAL_CPU_SAMPLES &&
+        average_ms > WM_SPATIAL_CPU_BUDGET_MS)
+        wm_spatial_cpu_give_up();
 }
 
 static void draw_scene(wm_state_t *state, wm_canvas_t *canvas)
@@ -379,9 +479,26 @@ static void add_cursor_damage(wm_state_t *state)
 void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
 {
     if (!state || !state->compositor.shadow || !state->compositor.background) return;
+
+    /* The wallpaper's layers moved. The GPU draws them at their new place
+     * every frame anyway and only has to show the whole screen; the CPU
+     * path re-stacks them into the background and repaints everything. */
+    bool gpu = wm_gpu_active();
+    bool spatial_moved = wm_spatial_needs_frame();
+    wm_spatial_frame_done();
+    bool present_all = false;
+    uint64_t spatial_started = 0u;
+    if (gpu) {
+        present_all = spatial_moved && !desktop_hidden(state);
+    } else if (wm_spatial_cpu_stale() && !desktop_hidden(state)) {
+        spatial_started = get_uptime_ms();
+        wm_compositor_generate_background(state);
+        add_spatial_damage(state);
+    }
+
     add_cursor_damage(state);
     wm_region_t damage = state->compositor.damage;
-    if (wm_region_is_empty(&damage)) return;
+    if (wm_region_is_empty(&damage) && !present_all) return;
     wm_region_reset(&state->compositor.damage);
 
     wm_rect_t full = display_bounds(state);
@@ -390,8 +507,9 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
     if (damage.full) rects[0] = full;
     else memcpy(rects, damage.rects, sizeof(wm_rect_t)*rect_count);
 
-    if (wm_gpu_active()) {
-        if (wm_gpu_render(state, rects, rect_count, damage.full, now_ms)) {
+    if (gpu) {
+        if (wm_gpu_render(state, rects, rect_count, damage.full, present_all,
+                          now_ms)) {
             remember_cursor_state(state);
             return;
         }
@@ -442,4 +560,5 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
     }
     remember_cursor_state(state);
     reset_window_damage(state);
+    if (spatial_started != 0u) measure_spatial_frame(spatial_started);
 }

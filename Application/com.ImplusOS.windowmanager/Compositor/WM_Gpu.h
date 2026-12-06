@@ -10,6 +10,8 @@
  * lets the GPU blend them:
  *
  *   background   the wallpaper and desktop icons, uploaded when regenerated;
+ *                with a spatial wallpaper (WM_Spatial.h), the icons only,
+ *                over one texture per wallpaper layer, which the GPU moves;
  *   one layer per window, holding its frame, shadow and client pixels at
  *                rest (scale 1, opacity 1), re-rasterized only where the
  *                client drew or when the decoration itself changed;
@@ -39,9 +41,11 @@ void wm_gpu_resize(wm_state_t *state);
 void wm_gpu_background_changed(void);
 /* Renders one frame. `rects` is the screen damage (cursor included) and is
  * used to decide what to re-rasterize and what to show; `full` means the
- * whole screen. Returns false when the GPU path failed and has shut itself
- * down -- the caller then repaints the whole screen on the CPU. */
+ * whole screen. `present_all` shows the whole screen without re-rasterizing
+ * anything for it: the wallpaper's layers moved. Returns false when the GPU
+ * path failed and has shut itself down -- the caller then repaints the
+ * whole screen on the CPU. */
 bool wm_gpu_render(wm_state_t *state, const wm_rect_t *rects, uint32_t count,
-                   bool full, uint64_t now_ms);
+                   bool full, bool present_all, uint64_t now_ms);
 /* Hands the scanout back to the display driver and frees every GPU object. */
 void wm_gpu_shutdown(void);

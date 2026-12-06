@@ -554,6 +554,30 @@ XL_NORETURN void xl_main(uint64_t *sp)
         }
     }
 
+    if (g_xl_strace) {
+        /* Say which process this is: the trace lines carry only a tid, and
+         * a browser's children all run the same file. In pieces short
+         * enough for a serial console line. */
+        char line[200];
+        size_t n = 0;
+        for (int k = i; k < argc; ++k) {
+            for (const char *c = argv[k];; ++c) {
+                const char ch = *c != '\0' ? *c : ' ';
+                line[n++] = ch;
+                if (n + 1 >= sizeof(line)) {
+                    line[n] = '\0';
+                    xl_log("strace: %s", line);
+                    n = 0;
+                }
+                if (*c == '\0') break;
+            }
+        }
+        if (n != 0u) {
+            line[n] = '\0';
+            xl_log("strace: %s", line);
+        }
+    }
+
     elf_image_t prog, interp;
     const char *why = "";
     int rc = load_elf(path, &prog, &why);

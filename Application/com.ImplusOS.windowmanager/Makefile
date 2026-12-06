@@ -54,8 +54,10 @@ $(ELF): $(OBJS)
 # file and display syscalls stubbed out, so they run here rather than needing
 # a QEMU boot; `make test` is the fast check before one.
 TEST_DIR   := $(BUILD_DIR)/Tests
-TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -I. -I../../API/Source -I../../Source \
-               -Wall -Wextra -g
+# API/Source by -iquote: on a case-insensitive file system (macOS) a plain
+# -I makes the host's <time.h> resolve to API/Source/Time.h.
+TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -I. -iquote ../../API/Source \
+               -I../../Source -Wall -Wextra -g
 
 test:
 	@mkdir -p $(TEST_DIR)
@@ -70,8 +72,12 @@ test:
 	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_VirglTest \
 		Tests/WM_VirglTest.c Compositor/WM_Virgl.c Compositor/WM_Raster.c \
 		Compositor/WM_Damage.c
+	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_SpatialTest \
+		Tests/WM_SpatialTest.c Compositor/WM_SpatialScene.c \
+		Compositor/WM_Raster.c Compositor/WM_Damage.c -lm
 	@$(TEST_DIR)/WM_CoreTest
 	@$(TEST_DIR)/WM_VirglTest
+	@$(TEST_DIR)/WM_SpatialTest
 	@$(TEST_DIR)/WM_DesktopEntryTest
 	@$(TEST_DIR)/WM_SceneTest
 

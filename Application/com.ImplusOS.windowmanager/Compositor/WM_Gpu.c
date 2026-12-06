@@ -2,8 +2,10 @@
 
 #include "WM_Damage.h"
 #include "WM_Raster.h"
+#include "WM_Spatial.h"
 #include "WM_Virgl.h"
 #include "../Decoration/WM_Decoration.h"
+#include "../UI/WM_Desktop.h"
 #include "../UI/WM_Icons.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_StartMenu.h"
@@ -110,7 +112,7 @@ static const char g_fragment_shader[] =
     "  2: END\n";
 
 #define WM_GPU_CMD_WORDS     (64u * 1024u)
-#define WM_GPU_MAX_QUADS     (WM_MAX_WINDOWS + 8u)
+#define WM_GPU_MAX_QUADS     (WM_MAX_WINDOWS + 8u + WM_SPATIAL_MAX_LAYERS)
 #define WM_GPU_VERTEX_STRIDE 16u                      /* float2 pos, uv */
 #define WM_GPU_VB_BYTES      (WM_GPU_MAX_QUADS * 4u * WM_GPU_VERTEX_STRIDE)
 #define WM_GPU_TEX_ALIGN     64u
@@ -120,7 +122,7 @@ static const char g_fragment_shader[] =
 #define WM_GPU_TILE          64u
 #define WM_GPU_MAX_TILES     ((WM_GPU_TEX_MAX / WM_GPU_TILE) * \
                               (WM_GPU_TEX_MAX / WM_GPU_TILE))
-#define WM_GPU_MAX_BOS       (WM_MAX_WINDOWS + 8u)
+#define WM_GPU_MAX_BOS       (WM_MAX_WINDOWS + 8u + WM_SPATIAL_MAX_LAYERS)
 #define WM_GPU_CURSOR_FILL   0xFFFFFFFFu   /* as WM_Compositor.c's sprite */
 
 typedef struct {
@@ -165,6 +167,12 @@ static struct {
     gpu_texture_t vertices;
     gpu_texture_t background;
     bool background_dirty;
+    /* The background texture holds the desktop icons alone, the wallpaper
+     * being the spatial planes under it. */
+    bool background_icons_only;
+    gpu_texture_t planes[WM_SPATIAL_MAX_LAYERS];
+    uint32_t plane_count;
+    uint32_t plane_generation;
     gpu_texture_t overlay;
     uint8_t *overlay_tiles; /* 1 = tile may hold non-transparent pixels */
     uint32_t tiles_x, tiles_y;
@@ -386,7 +394,15 @@ static void release_window_layers(void)
     }
 }
 
-/* The size-dependent objects: render target, background and overlay. */
+static void release_planes(void)
+{
+    for (uint32_t i = 0u; i < WM_SPATIAL_MAX_LAYERS; ++i)
+        texture_release(&g.planes[i]);
+    g.plane_count = 0u;
+}
+
+/* The size-dependent objects: render target, background and overlay (and
+ * the wallpaper's planes, fitted to the screen). */
 static void release_surfaces(void)
 {
     if (g.target_surface) {
@@ -400,6 +416,7 @@ static void release_surfaces(void)
     texture_release(&g.target);
     texture_release(&g.background);
     texture_release(&g.overlay);
+    release_planes();
     free(g.overlay_tiles);
     g.overlay_tiles = NULL;
 }
@@ -900,8 +917,53 @@ static bool present(wm_rect_t r)
     return true;
 }
 
+/* Every plane fits in a texture: the back one is the screen plus its
+ * overscan, which a screen near the size limit can push past it. Then the
+ * background texture shows the CPU's stack of the layers, at rest. */
+static bool planes_fit(void)
+{
+    for (uint32_t i = 0u; i < wm_spatial_plane_count(); ++i) {
+        const wm_spatial_plane_t *p = wm_spatial_plane(i);
+        if (p && (p->rect.w > WM_GPU_TEX_MAX || p->rect.h > WM_GPU_TEX_MAX))
+            return false;
+    }
+    return true;
+}
+
+/* The wallpaper's planes, one texture each, rebuilt when the planes were
+ * (a new screen size). */
+static bool update_planes(void)
+{
+    uint32_t generation = wm_spatial_generation();
+    uint32_t count = wm_spatial_plane_count();
+    if (g.plane_count == count && g.plane_generation == generation)
+        return true;
+    release_planes();
+    for (uint32_t i = 0u; i < count; ++i) {
+        const wm_spatial_plane_t *p = wm_spatial_plane(i);
+        gpu_texture_t *t = &g.planes[i];
+        if (!p || !p->pixels) continue;
+        if (!texture_create(t, p->rect.w, p->rect.h)) {
+            release_planes();
+            return false;
+        }
+        for (uint32_t row = 0u; row < p->rect.h; ++row)
+            memcpy(&t->pixels[row * t->width],
+                   &p->pixels[(size_t)row * p->rect.w],
+                   (size_t)p->rect.w * sizeof(uint32_t));
+        if (!texture_upload(t, (wm_rect_t){0, 0, p->rect.w, p->rect.h})) {
+            release_planes();
+            return false;
+        }
+    }
+    g.plane_count = count;
+    g.plane_generation = generation;
+    return true;
+}
+
 static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
-                         uint32_t count, bool full, uint64_t now_ms)
+                         uint32_t count, bool full, bool present_all,
+                         uint64_t now_ms)
 {
     wm_rect_t screen = {0, 0, g.width, g.height};
     uint64_t theme = theme_signature(state);
@@ -911,7 +973,39 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     g.bos[g.bo_count++] = g.target.bo;
     g.bos[g.bo_count++] = g.vertices.bo;
 
-    if (g.background_dirty && state->compositor.background) {
+    /* A spatial wallpaper: its layers, each where the pointer has moved
+     * it, and the desktop icons over them in the background texture. */
+    bool spatial = wm_spatial_ready(state) && planes_fit();
+    if (spatial) {
+        if (!update_planes()) return false;
+        for (uint32_t i = 0u; i < g.plane_count; ++i) {
+            const wm_spatial_plane_t *p = wm_spatial_plane(i);
+            if (!p || !g.planes[i].bo) continue;
+            float dx, dy;
+            wm_spatial_plane_offset(i, &dx, &dy);
+            float x = (float)p->rect.x + dx, y = (float)p->rect.y + dy;
+            g.bos[g.bo_count++] = g.planes[i].bo;
+            add_quad(&g.planes[i], x, y, x + (float)p->rect.w,
+                     y + (float)p->rect.h, p->rect.w, p->rect.h, 1.0f,
+                     i == 0u);
+        }
+    } else if (g.plane_count != 0u) {
+        release_planes();
+    }
+    if (spatial != g.background_icons_only) {
+        g.background_icons_only = spatial;
+        g.background_dirty = true;
+    }
+    if (g.background_dirty && spatial) {
+        if (!texture_wait_idle(&g.background)) return false;
+        texture_clear(&g.background, screen);
+        wm_canvas_t canvas;
+        canvas_for(&canvas, &g.background);
+        wm_canvas_set_clip(&canvas, screen);
+        wm_desktop_draw(state, &canvas);
+        if (!texture_upload(&g.background, screen)) return false;
+        g.background_dirty = false;
+    } else if (g.background_dirty && state->compositor.background) {
         if (!texture_wait_idle(&g.background)) return false;
         for (uint32_t row = 0u; row < g.height; ++row)
             memcpy(&g.background.pixels[row * g.background.width],
@@ -922,7 +1016,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     }
     g.bos[g.bo_count++] = g.background.bo;
     add_quad(&g.background, 0.0f, 0.0f, (float)g.width, (float)g.height,
-             g.width, g.height, 1.0f, true);
+             g.width, g.height, 1.0f, !spatial);
 
     for (uint32_t layer = WM_LAYER_NORMAL; layer <= WM_LAYER_OVERLAY; ++layer) {
         for (wm_window_t *w = state->scene.layer_bottom[layer]; w;
@@ -977,7 +1071,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     /* The whole scene is redrawn each frame -- a few dozen quads are
      * nothing to a GPU -- but only the damaged part is announced. */
     wm_rect_t shown = {0, 0, 0u, 0u};
-    if (full) {
+    if (full || present_all) {
         shown = screen;
     } else {
         int64_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
@@ -998,7 +1092,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
 }
 
 bool wm_gpu_render(wm_state_t *state, const wm_rect_t *rects, uint32_t count,
-                   bool full, uint64_t now_ms)
+                   bool full, bool present_all, uint64_t now_ms)
 {
     if (!g.active || !state) return false;
     if (state->compositor.framebuffer_width != g.width ||
@@ -1008,7 +1102,8 @@ bool wm_gpu_render(wm_state_t *state, const wm_rect_t *rects, uint32_t count,
         full = true;
     }
     wm_virgl_stream_reset(&g.cmd);
-    if (render_frame(state, rects, count, full, now_ms)) return true;
+    if (render_frame(state, rects, count, full, present_all, now_ms))
+        return true;
     shutdown_device();
     return false;
 }
