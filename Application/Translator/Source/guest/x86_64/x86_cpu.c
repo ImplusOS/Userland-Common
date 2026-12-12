@@ -1427,9 +1427,18 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         i->adsz32 = 1;          /* 32-bit code: 32-bit addresses */
     }
 
+    /* A REX prefix counts only right before the opcode: one followed by
+     * another prefix, REX included, is ignored. Steam's client jumps
+     * through r10 with 48 41 FF E2. */
     uint8_t op;
     for (;;) {
         op = fetch8(i);
+        if (!i->m32 && (op & 0xF0u) == 0x40u) {     /* in 32-bit code: INC / DEC */
+            i->rex = op;
+            continue;
+        }
+        const uint8_t rex = i->rex;
+        i->rex = 0;
         switch (op) {
         case 0x66: i->p66 = 1; continue;
         case 0x67:
@@ -1445,11 +1454,8 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         case 0x65: i->seg = 5; continue;
         default: break;
         }
+        i->rex = rex;
         break;
-    }
-    if (!i->m32 && (op & 0xF0u) == 0x40u) {    /* in 32-bit code: INC / DEC */
-        i->rex = op;
-        op = fetch8(i);
     }
     i->opsz = REX_W(i) ? 8 : (i->p66 ? 2 : 4);
     const int sz = i->opsz;

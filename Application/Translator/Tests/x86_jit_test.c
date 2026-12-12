@@ -1,6 +1,7 @@
 /* JIT-specific checks: self-modifying code, code remapped at the same
  * address, async signals in a tight loop, register/flag state seen by a
- * SIGSEGV handler and restart after it fixes the address. */
+ * SIGSEGV handler and restart after it fixes the address, and REX prefixes
+ * that do not count. */
 typedef unsigned long size_t;
 typedef unsigned long u64;
 int printf(const char *, ...);
@@ -94,6 +95,28 @@ int main(void)
         : "=a"(rax_out), "=r"(fl_out), "=r"(lt), "=r"(z) : : "rbx", "rcx", "memory", "cc");
     printf("fault: handler rax=%lu rbx=%lu flags=%03lx rip_ok=%d | after: cell=%lu lt=%d z=%d flags=%03lx\n",
            seen_rax, seen_rbx, seen_fl & 0x8d5, seen_rip != 0, good_cell, lt, z, fl_out & 0x8d5);
+
+    /* 6. only the REX right before the opcode counts */
+    unsigned char *c5 = mmap(0, 4096, 7, 0x22, -1, 0);
+    static const unsigned char jmp_r10[] = {
+        0x49, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0,     /* movabs r10, target */
+        0x48, 0x41, 0xFF, 0xE2,                 /* rex.W rex.B jmp r10 */
+        0x0F, 0x0B };                           /* ud2 */
+    static const unsigned char rex_66[] = {
+        0xB8, 0x11, 0x11, 0x11, 0x11,           /* mov eax, 0x11111111 */
+        0x48, 0x66, 0xB8, 0x34, 0x12,           /* (rex.W) mov ax, 0x1234 */
+        0xC3 };
+    static const unsigned char rex_rex[] = {
+        0x48, 0x40, 0xB8, 0x78, 0x56, 0x34, 0x12,   /* (rex.W) rex mov eax, imm32 */
+        0xC3 };
+    u64 target = (u64)(c5 + 64);
+    memcpy(c5, jmp_r10, sizeof(jmp_r10));
+    memcpy(c5 + 2, &target, 8);
+    put_fn(c5 + 64, 77);
+    memcpy(c5 + 128, rex_66, sizeof(rex_66));
+    memcpy(c5 + 192, rex_rex, sizeof(rex_rex));
+    printf("rex: jmp=%d ax=%x imm=%x (want 77 11111234 12345678)\n", ((int (*)(void))c5)(),
+           ((int (*)(void))(c5 + 128))(), ((int (*)(void))(c5 + 192))());
     return 0;
 }
 

@@ -1,0 +1,25 @@
+# Steam, installed into the signed-in user's Wine prefix on its first start.
+#
+# Read by the Wine launcher (Userland/Application/Wine/Start.c), which the
+# Start-menu entry com.ImplusOS.steam.desktop runs with this file's path.
+# Only the installer is staged next to this file (fetched by the Makefile);
+# when Program is not in the prefix yet, the launcher runs Setup first. Steam
+# then updates itself from Valve's CDN on every start, as it does on Windows.
+
+Name=Steam
+
+# Where SteamSetup.exe puts the client (a 32-bit installer, so under
+# "Program Files (x86)"), started by this Windows path rather than through
+# Wine's Z: drive so that Steam finds itself in its own install folder.
+Program=C:\Program Files (x86)\Steam\steam.exe
+
+# steamwebhelper (the client's Chromium) cannot start its sandboxed child
+# processes under Wine: its GPU process failed to launch (error 43) three
+# times, the webhelper shut itself down and the client exited. Without the
+# sandbox -- what every Wine recipe for Steam passes -- and without GPU use
+# (there is no Direct3D device to give it), it renders in software.
+Arguments=-no-cef-sandbox -cef-disable-gpu -cef-disable-gpu-compositing
+
+# Run when Program is missing: the NSIS installer in silent mode (/S), which
+# installs without its wizard and does not start Steam itself.
+Setup=SteamSetup.exe /S

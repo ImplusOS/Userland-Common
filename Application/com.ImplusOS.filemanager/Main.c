@@ -43,6 +43,7 @@
 
 #include "Process.h"
 #include "Serial.h"
+#include "Session.h"
 #include "Window.h"
 #include "Input.h"
 
@@ -61,6 +62,7 @@ static fm_place_t g_places[10];
 static uint32_t   g_place_count;
 static char       g_home[FM_PATH_MAX] = "/tmp";
 static char       g_downloads[FM_PATH_MAX] = "/tmp/Downloads";
+static char       g_wine_c[FM_PATH_MAX] = "/tmp/.wine/drive_c";
 
 uint32_t fm_place_count(void) { return g_place_count; }
 const fm_place_t *fm_place(uint32_t i) { return i < g_place_count ? &g_places[i] : NULL; }
@@ -76,20 +78,26 @@ static void add_place(const char *label, ui_icon_t icon, uint32_t color, const c
     p->rule = rule;
 }
 
-/* Where Linux programs keep their files: the Chromium launcher gives them a
- * persistent /home/implus when the system disk can hold a browser profile
- * (writable, with symlinks) and /tmp otherwise -- on a FAT32 boot disk
- * (Chromium/Start.c); a browser download lands in <home>/Downloads either
- * way. */
+/* Home is the signed-in user's folder (/home/<user>, Session.h), which is
+ * also where Linux programs keep their files: the launchers hand it to them
+ * as HOME, so a browser download lands in <home>/Downloads and Wine's C:
+ * drive is <home>/.wine/drive_c. Without a session -- or when the home
+ * cannot hold a Wine prefix's symlinks, which then goes to /tmp for the
+ * boot (session_profile_env()) -- /tmp stands in, as it always used to. */
 static void init_places(void)
 {
-    bool is_dir = false;
-    if (fm_path_exists("/home/implus", &is_dir) && is_dir) snprintf(g_home, sizeof(g_home), "/home/implus");
+    session_t user;
+    if (session_get(&user)) {
+        char home[SESSION_PATH_MAX];
+        if (session_user_dir("", home, sizeof(home))) snprintf(g_home, sizeof(g_home), "%s", home);
+    }
     fm_join(g_home, "Downloads", g_downloads, sizeof(g_downloads));
+    const char *wine_home = session_profile_env() == NULL ? g_home : "/tmp";
+    snprintf(g_wine_c, sizeof(g_wine_c), "%s/.wine/drive_c", wine_home);
     uint32_t text = fm_theme()->text_dim;
     add_place("ホーム", UI_ICON_HOME, text, g_home, false);
     add_place("ダウンロード", UI_ICON_DOWNLOAD, 0xFF3FA66Bu, g_downloads, false);
-    add_place("Wine (C:)", UI_ICON_DRIVE, 0xFF2F7DD1u, "/tmp/wine/drive_c", false);
+    add_place("Wine (C:)", UI_ICON_DRIVE, 0xFF2F7DD1u, g_wine_c, false);
     add_place("PC", UI_ICON_COMPUTER, text, "/", true);
     add_place("アプリケーション", UI_ICON_APPS, 0xFF7A5BC7u, "/Userland", false);
     if (strcmp(g_home, "/tmp") != 0) add_place("一時ファイル (/tmp)", UI_ICON_FOLDER, 0xFFE8B23Fu, "/tmp", false);
@@ -897,7 +905,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 bool is_dir = false;
                 if (strcmp(pl->path, g_downloads) == 0 && !fm_path_exists(pl->path, &is_dir))
                     (void)file_mkdir(pl->path);   /* Chromium makes it on its first download */
-                if (strncmp(pl->path, "/tmp/wine", 9) == 0 && !fm_path_exists(pl->path, &is_dir)) {
+                if (strcmp(pl->path, g_wine_c) == 0 && !fm_path_exists(pl->path, &is_dir)) {
                     show_message("Wine の C: ドライブはまだありません",
                                  "Wine を一度起動すると作成されます (スタート メニューの「Wine 設定」など)。",
                                  NULL, UI_ICON_INFO, 0xFF2F7DD1u);

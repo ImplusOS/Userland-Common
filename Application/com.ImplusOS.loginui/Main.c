@@ -1,527 +1,989 @@
 /*
- * com.ImplusOS.loginui -- the graphical login screen.
+ * com.ImplusOS.loginui -- the login screen.
  *
- * Spawned by the init process (Userland.ELF) after the userland services are
- * up and before the window manager. It:
- *   - paints the window manager's wallpaper as the backdrop,
- *   - lists the known users (icon + name) at the bottom-left, each row
- *     clickable, with no panel behind the section,
- *   - shows a create-user screen when the user database is empty,
- *   - on a correct password, records the session in tmpfs and starts the
- *     window-manager session, then idles as the session leader.
+ * Spawned by the init process (Userland.ELF) once the userland services are
+ * up, before the window manager. It draws straight to the framebuffer, and
+ * draws it the way the window manager will: the WM's own rasteriser, font
+ * renderer, icons and theme are compiled in from its tree (see Makefile), so
+ * the screen is the desktop's wallpaper with a taskbar along the bottom (the
+ * logo, a power button, the clock) and one window in the middle with the
+ * WM's frame, shadow and title bar:
  *
- * The credential store is entirely userland: /var/System/users.db (writable
- * tmpfs), one "name:salt_hex:hash_hex" record per line, hash =
- * PBKDF2-HMAC-SHA256 via Library/Crypto. There is no kernel user model; the
- * chosen uid is derived from the record position (1000 + index) and written
- * to /run/session.uid for other userland components to read.
+ *   "サインイン"      the accounts in a list, a password box, and the
+ *                     buttons to sign in or to make another account;
+ *   "ユーザーの作成"  name, password and confirmation. It is the first thing
+ *                     shown when there is no account yet -- the system asks
+ *                     for one before anything else can start.
+ *
+ * Signing in makes the account's folder, /home/<name>, records the session
+ * in /run (Session.h) and starts the window-manager session; this process
+ * then stays resident as the session leader. The accounts are in
+ * /home/.users.db, on the boot disk (Accounts.h).
+ *
+ * Drawing is incremental. The wallpaper, with the window's shadow baked in
+ * once (build_shade()), stays in memory; each frame compares what the
+ * window, the taskbar and the power menu show with the last frame
+ * (refresh()) and repaints and presents only the parts that changed. A key
+ * repaints the window, the clock's seconds repaint the taskbar, and the
+ * pointer alone moves two small squares.
+ *
+ * Unattended login, for test rigs: /var/System/autologin, or the image's
+ * Resource/autologin.conf, holding "name" (an existing account, no
+ * password) or "name:password" (made on first boot). The shipped one is
+ * only a comment.
  */
 
-#include <stdint.h>
-#include <stddef.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
-#include <math.h>
 
+#include "File.h"
 #include "Graphics.h"
 #include "Input.h"
-#include "File.h"
 #include "Process.h"
-#include "Window.h"
-
-#include "Crypto/Crypto.h"
-#include "Unicode/UTF8/UTF8.h"
-
-/* ------------------------------------------------------------- stb glue */
-
-static void *ui_realloc_sized(void *p, size_t oldsz, size_t newsz) {
-    if (newsz == 0) { if (p) free(p); return NULL; }
-    void *q = malloc(newsz);
-    if (q && p) { memcpy(q, p, oldsz < newsz ? oldsz : newsz); free(p); }
-    return q;
-}
-
-#define STB_TRUETYPE_IMPLEMENTATION
-#define STBTT_STATIC
-#define STBTT_malloc(x, u) ((void)(u), malloc(x))
-#define STBTT_free(x, u)   ((void)(u), free(x))
-#define STBTT_fmod(x, y)   fmod(x, y)
-#include "Header/stb_truetype.h"
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wsign-conversion"
-#pragma GCC diagnostic ignored "-Wconversion"
-#pragma GCC diagnostic ignored "-Wtype-limits"
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wshadow"
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STBI_NO_STDIO
-#define STBI_NO_SIMD
-#define STBI_NO_THREAD_LOCALS
-#define STBI_ONLY_PNG
-#define STBI_MALLOC(sz)             malloc(sz)
-#define STBI_REALLOC(p, ns)         ui_realloc_sized(p, 0, ns)
-#define STBI_REALLOC_SIZED(p, o, n) ui_realloc_sized(p, o, n)
-#define STBI_FREE(p)                free(p)
-#include "Header/stb_image.h"
-#pragma GCC diagnostic pop
-
 #include "Theme.h"
+#include "Window.h"
+#include "../../API/Source/Time.h"
+
+#include "Core/WM_Assets.h"
+#include "Compositor/WM_Raster.h"
+#include "Font/WM_Font.h"
+#include "Theme/WM_Theme.h"
+#include "UI/WM_Icons.h"
+
+#include "../../../Kernel/Source/include/kernel/keycodes.h"
+
+#include "Accounts.h"
 
 /* ------------------------------------------------------------- resources */
 
-#define FONT_PATH        "/Userland/com.ImplusOS.windowmanager/Resource/Fonts/NotoSansJP-Regular.ttf"
-#define FONT_PATH_ALT    "/BootManager/Resource/Fonts/NotoSansJP-Regular.ttf"
-#define WALLPAPER_PATH   "/Userland/com.ImplusOS.windowmanager/Resource/Background.png"
-#define MD_ICON_DIR      "/Userland/com.ImplusOS.windowmanager/Resource/Icons/md/"
+#define WM_DIR          "/Userland/com.ImplusOS.windowmanager"
+#define WM_PATH         WM_DIR "/com.ImplusOS.windowmanager.ELF"
+#define SYSNOTIF        "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF"
+#define FONT_PATH       WM_DIR "/Resource/Fonts/NotoSansJP-Regular.ttf"
+#define FONT_PATH_ALT   "/BootManager/Resource/Fonts/NotoSansJP-Regular.ttf"
+#define WALLPAPER_PATH  WM_DIR "/Resource/Background.png"
+#define LOGO_PATH       WM_DIR "/Resource/Icons/Logo.png"
+#define THEME_SHIPPED   WM_DIR "/Resource/Themes/Default.theme"
+#define THEME_USER      "/var/System/shell.theme"
 
-/*
- * The login screen is drawn with the desktop theme (Theme.h), read from the
- * same files the window manager uses, so signing in and the session that
- * follows look like one system.
- *
- * Everything here works in 24-bit RGB with a separate alpha argument, so
- * colours are unwrapped with RGB() at the point of use.
- */
-#define RGB(c) ((c) & 0x00FFFFFFu)
+#define AUTOLOGIN_FILE  "/var/System/autologin"
+#define AUTOLOGIN_SEED  "/Userland/com.ImplusOS.loginui/Resource/autologin.conf"
 
-static theme_t g_theme;
+/* ------------------------------------------------------------- metrics */
 
-#define USER_DB_DIR      "/var/System"
-#define USER_DB_FILE     "/var/System/users.db"
-#define SESSION_DIR      "/run"
-#define SESSION_USER     "/run/session.user"
-#define SESSION_UID      "/run/session.uid"
-#define USER_DB_MAX_BYTES (256u * 1024u)
+/* The UI toolkit's (API/Source/UI.c), so the window's insides look like
+ * every other ImplusOS application's. */
+#define ROW_H       48
+#define CTRL_H      36
+#define LIST_PAD    4
+#define LABEL_H     22
+#define PAD         20
 
-#define WM_PATH   "/Userland/com.ImplusOS.windowmanager/com.ImplusOS.windowmanager.ELF"
-#define SYSNOTIF  "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF"
+#define WINDOW_W    400u
+#define LIST_ROWS_MAX 4u
 
-#define MAX_USERS 32u
+/* The taskbar's (WM_Taskbar.c). */
+#define TB_PAD          3
+#define TB_TRAY_ICON_W  34u
+#define TB_CLOCK_PAD    8
+#define TB_CLOCK_MARGIN 6
+#define TB_CLOCK_FONT   (THEME_FONT_SMALL - 1.0f)
+#define TB_ICON_SZ      18u
 
-/* ------------------------------------------------------------- globals */
+/* The decoration's (WM_Decoration.c). */
+#define DECOR_ICON_SIZE   16u
+#define DECOR_SHADOW_PCT  25u
+#define BTN_GLYPH         16u
 
-static uint32_t *g_fb;
-static int       g_w, g_h;
+#define POWER_MENU_W    208u
+#define POWER_ROW_H     40u
 
-static uint8_t        *g_font_buf;
-static stbtt_fontinfo  g_font;
-static bool            g_font_ok;
+/* What the pointer can be over. */
+enum {
+    C_NONE = 0,
+    C_CLOSE,
+    C_LIST,
+    C_PASSWORD,
+    C_NEW,
+    C_SIGNIN,
+    C_NAME,
+    C_NEWPW,
+    C_NEWPW2,
+    C_CANCEL,
+    C_CREATE,
+    C_POWER,
+    C_RESTART,
+    C_SHUTDOWN,
+    C_ROW = 100,        /* + the account's index */
+};
 
-static uint32_t *g_wallpaper;      /* pre-composited backdrop, g_w*g_h */
+typedef enum { VIEW_SIGNIN, VIEW_CREATE } view_t;
 
-typedef struct { char name[64]; uint32_t uid; } login_user_t;
-static login_user_t g_users[MAX_USERS];
-static uint32_t     g_user_count;
+typedef struct {
+    char     buf[128];
+    uint32_t len;
+} field_t;
 
-/* ------------------------------------------------------------- pixels */
+typedef struct {
+    wm_rect_t frame;            /* the window, title bar included */
+    wm_rect_t close;            /* its close button, or empty      */
+    int32_t   y_heading;
+    int32_t   y_subheading;
+    /* sign-in */
+    wm_rect_t list;
+    uint32_t  rows;             /* rows the list shows             */
+    int32_t   y_pw_label;
+    wm_rect_t pw;
+    wm_rect_t btn_new;
+    wm_rect_t btn_signin;
+    /* create */
+    int32_t   y_name_label;
+    wm_rect_t name;
+    int32_t   y_name_hint;
+    int32_t   y_npw_label;
+    wm_rect_t npw;
+    int32_t   y_npw2_label;
+    wm_rect_t npw2;
+    wm_rect_t btn_cancel;
+    wm_rect_t btn_create;
+    /* both */
+    int32_t   y_status;
+    /* the taskbar */
+    wm_rect_t dock;
+    wm_rect_t logo;
+    wm_rect_t power;
+    wm_rect_t clock;
+    wm_rect_t menu;
+    wm_rect_t menu_restart;
+    wm_rect_t menu_shutdown;
+} layout_t;
 
-static inline uint32_t blend(uint32_t src, uint32_t dst, uint8_t a) {
-    uint32_t sr = (src >> 16) & 0xFF, sg = (src >> 8) & 0xFF, sb = src & 0xFF;
-    uint32_t dr = (dst >> 16) & 0xFF, dg = (dst >> 8) & 0xFF, db = dst & 0xFF;
-    uint32_t r = (sr * a + dr * (255u - a)) / 255u;
-    uint32_t g = (sg * a + dg * (255u - a)) / 255u;
-    uint32_t b = (sb * a + db * (255u - a)) / 255u;
-    return 0xFF000000u | (r << 16) | (g << 8) | b;
+/* ------------------------------------------------------------- state */
+
+static wm_theme_t g_wt;
+static wm_font_t  g_font;
+
+static uint32_t *g_fb;          /* the display's buffer                     */
+static uint32_t *g_scene;       /* everything but the pointer               */
+static uint32_t *g_wall;        /* the wallpaper at screen size, or NULL    */
+static uint32_t  g_w, g_h;
+
+static uint32_t *g_logo;
+static uint32_t  g_logo_w, g_logo_h;
+
+static account_t g_accounts[ACCOUNTS_MAX];
+static uint32_t  g_count;
+
+static struct {
+    view_t   view;
+    int32_t  focus;             /* C_LIST, C_PASSWORD, C_NAME, ...      */
+    int32_t  sel;               /* the chosen account                   */
+    uint32_t scroll;            /* first row the list shows             */
+    field_t  pw, name, npw, npw2;
+    char     status[192];
+    bool     status_error;
+    bool     power_open;
+    uint32_t fails;
+    uint64_t lock_until;
+    int32_t  mx, my;
+    bool     button_down;
+    int32_t  pressed;           /* control the button went down on      */
+    int32_t  hot;               /* control under the pointer            */
+    char     clock[32];
+} g;
+
+static layout_t L;
+
+/* The wallpaper with the window's shadow over it, for the part of the
+ * screen the shadow reaches: painted once per window frame, since the
+ * shadow costs more than everything else on the screen together. */
+static uint32_t *g_shade;
+static wm_rect_t g_shade_box;   /* where it sits on the screen, or empty */
+
+static const theme_t *th(void) { return &g_wt.color; }
+
+/* ------------------------------------------------------------- helpers */
+
+static bool in_rect(wm_rect_t r, int32_t x, int32_t y)
+{
+    return r.w && r.h && x >= r.x && y >= r.y &&
+           x < r.x + (int32_t)r.w && y < r.y + (int32_t)r.h;
 }
 
-static inline void px(int x, int y, uint32_t color, uint8_t a) {
-    if (x < 0 || y < 0 || x >= g_w || y >= g_h) return;
-    uint32_t *d = &g_fb[y * g_w + x];
-    *d = (a == 255) ? (0xFF000000u | color) : blend(color, *d, a);
+static uint32_t radius_for(wm_rect_t r, uint32_t want)
+{
+    return wm_min_u32(want, wm_pill_radius(r.w, r.h));
 }
 
-static void fill_rect(int x, int y, int w, int h, uint32_t color, uint8_t a) {
-    for (int j = y; j < y + h; ++j) {
-        if (j < 0 || j >= g_h) continue;
-        for (int i = x; i < x + w; ++i) {
-            if (i < 0 || i >= g_w) continue;
-            uint32_t *d = &g_fb[j * g_w + i];
-            *d = (a == 255) ? (0xFF000000u | color) : blend(color, *d, a);
-        }
-    }
+static void field_clear(field_t *f)
+{
+    memset(f->buf, 0, sizeof(f->buf));
+    f->len = 0u;
 }
 
-static void fill_round_rect(int x, int y, int w, int h, int rad, uint32_t color, uint8_t a) {
-    if (rad * 2 > w) rad = w / 2;
-    if (rad * 2 > h) rad = h / 2;
-    int rsq = rad * rad;
-    for (int j = 0; j < h; ++j) {
-        for (int i = 0; i < w; ++i) {
-            int cx = i, cy = j, dxv = 0, dyv = 0;
-            if (i < rad && j < rad)              { dxv = rad - 1 - i; dyv = rad - 1 - j; }
-            else if (i >= w - rad && j < rad)    { dxv = i - (w - rad); dyv = rad - 1 - j; }
-            else if (i < rad && j >= h - rad)    { dxv = rad - 1 - i; dyv = j - (h - rad); }
-            else if (i >= w - rad && j >= h - rad){ dxv = i - (w - rad); dyv = j - (h - rad); }
-            else { px(x + cx, y + cy, color, a); continue; }
-            if (dxv * dxv + dyv * dyv <= rsq) px(x + cx, y + cy, color, a);
-        }
-    }
+static void set_status(const char *text, bool error)
+{
+    snprintf(g.status, sizeof(g.status), "%s", text ? text : "");
+    g.status_error = error;
 }
 
-static void stroke_round_rect(int x, int y, int w, int h, int rad, uint32_t color, uint8_t a) {
-    for (int i = 0; i < w; ++i) { px(x + i, y, color, a); px(x + i, y + h - 1, color, a); }
-    for (int j = 0; j < h; ++j) { px(x, y + j, color, a); px(x + w - 1, y + j, color, a); }
-    (void)rad;
+static void text_at(wm_canvas_t *c, int32_t x, int32_t y, const char *s,
+                    uint32_t color, float size, uint32_t max_w)
+{
+    if (g_font.loaded) wm_font_draw(&g_font, c, x, y, s, color, size, max_w);
 }
 
-static void fill_circle(int cx, int cy, int r, uint32_t color, uint8_t a) {
-    for (int j = -r; j <= r; ++j)
-        for (int i = -r; i <= r; ++i)
-            if (i * i + j * j <= r * r) px(cx + i, cy + j, color, a);
+/* Text centred vertically in a box `h` tall starting at `y`. */
+static void text_mid(wm_canvas_t *c, int32_t x, int32_t y, int32_t h,
+                     const char *s, uint32_t color, float size, uint32_t max_w)
+{
+    text_at(c, x, y + (h - (int32_t)size - 3) / 2, s, color, size, max_w);
 }
 
-/* ------------------------------------------------------------- text */
-
-static bool font_load(void) {
-    const char *paths[] = { FONT_PATH, FONT_PATH_ALT };
-    for (unsigned k = 0; k < 2; ++k) {
-        file_stat_t st;
-        if (file_stat(paths[k], &st) < 0 || !st.exists || st.is_dir || st.size == 0 ||
-            st.size > 64u * 1024u * 1024u)
-            continue;
-        int32_t fd = file_open(paths[k], 0);
-        if (fd < 0) continue;
-        uint8_t *buf = malloc(st.size);
-        if (!buf) { file_close(fd); continue; }
-        uint32_t got = 0;
-        while (got < st.size) {
-            int64_t n = file_read(fd, buf + got, st.size - got);
-            if (n <= 0) break;
-            got += (uint32_t)n;
-        }
-        file_close(fd);
-        if (got != st.size) { free(buf); continue; }
-        int off = stbtt_GetFontOffsetForIndex(buf, 0);
-        if (off < 0 || !stbtt_InitFont(&g_font, buf, off)) { free(buf); continue; }
-        g_font_buf = buf;
-        g_font_ok = true;
-        return true;
-    }
-    return false;
+static uint32_t text_w(const char *s, float size)
+{
+    return g_font.loaded ? wm_font_measure(&g_font, s, size) : 0u;
 }
 
-static int text_width(const char *s, float scale) {
-    if (!g_font_ok || !s) return 0;
-    const char *p = s, *e = s + strlen(s);
-    int w = 0, has_prev = 0;
-    utf8_codepoint_t prev = 0;
-    while (p < e) {
-        utf8_codepoint_t cp;
-        if (utf8_next(&p, e, &cp) != 0) continue;
-        if (has_prev) w += (int)(stbtt_GetCodepointKernAdvance(&g_font, (int)prev, (int)cp) * scale);
-        int adv, lsb;
-        stbtt_GetCodepointHMetrics(&g_font, (int)cp, &adv, &lsb);
-        w += (int)(adv * scale);
-        prev = cp; has_prev = 1;
-    }
-    return w;
+/* A rounded box with a `bw`-pixel outline, the toolkit's "boxed". */
+static void boxed(wm_canvas_t *c, wm_rect_t r, uint32_t radius,
+                  uint32_t fill, uint32_t border, uint32_t bw)
+{
+    radius = radius_for(r, radius);
+    wm_canvas_fill_rounded(c, r, radius, border);
+    if (r.w <= bw * 2u || r.h <= bw * 2u) return;
+    wm_rect_t in = { r.x + (int32_t)bw, r.y + (int32_t)bw, r.w - bw * 2u, r.h - bw * 2u };
+    wm_canvas_fill_rounded(c, in, radius > bw ? radius - bw : 0u, fill);
 }
 
-static void draw_glyph(int x, int y, int cp, float scale, uint32_t color) {
-    int x0, y0, x1, y1;
-    stbtt_GetCodepointBitmapBox(&g_font, cp, scale, scale, &x0, &y0, &x1, &y1);
-    int bw = x1 - x0, bh = y1 - y0;
-    if (bw <= 0 || bh <= 0) return;
-    uint8_t *bmp = malloc((size_t)(bw * bh));
-    if (!bmp) return;
-    stbtt_MakeCodepointBitmap(&g_font, bmp, bw, bh, bw, scale, scale, cp);
-    for (int j = 0; j < bh; ++j)
-        for (int i = 0; i < bw; ++i) {
-            uint8_t av = bmp[j * bw + i];
-            if (av) px(x + x0 + i, y + y0 + j, color, av);
-        }
-    free(bmp);
-}
+/* ------------------------------------------------------------- layout */
 
-static void draw_text(int x, int y, const char *s, float scale, uint32_t color) {
-    if (!g_font_ok || !s) return;
-    const char *p = s, *e = s + strlen(s);
-    int pen = x, has_prev = 0;
-    utf8_codepoint_t prev = 0;
-    while (p < e) {
-        utf8_codepoint_t cp;
-        if (utf8_next(&p, e, &cp) != 0) continue;
-        int adv, lsb;
-        stbtt_GetCodepointHMetrics(&g_font, (int)cp, &adv, &lsb);
-        if (cp == ' ') { pen += (int)(adv * scale); prev = 0; has_prev = 0; continue; }
-        if (has_prev) pen += (int)(stbtt_GetCodepointKernAdvance(&g_font, (int)prev, (int)cp) * scale);
-        draw_glyph(pen, y, (int)cp, scale, color);
-        pen += (int)(adv * scale);
-        prev = cp; has_prev = 1;
-    }
-}
+static bool first_account(void) { return g_count == 0u; }
 
-static float scale_for(float px_height) {
-    return g_font_ok ? stbtt_ScaleForPixelHeight(&g_font, px_height) : 0.0f;
-}
+static void layout_taskbar(void)
+{
+    uint32_t dh = g_wt.dock_height < 34u ? 34u : g_wt.dock_height;
+    if (dh > g_h) dh = g_h;
+    L.dock = (wm_rect_t){ 0, (int32_t)(g_h - dh), g_w, dh };
 
-/* baseline helper: draw text whose visual top sits at y */
-static void draw_text_top(int x, int y, const char *s, float px_height, uint32_t color) {
-    if (!g_font_ok) return;
-    int asc, desc, gap;
-    stbtt_GetFontVMetrics(&g_font, &asc, &desc, &gap);
-    float sc = scale_for(px_height);
-    draw_text(x, y + (int)(asc * sc), s, sc, color);
-}
+    uint32_t square = dh > (uint32_t)TB_PAD * 2u ? dh - (uint32_t)TB_PAD * 2u : 0u;
+    L.logo = (wm_rect_t){ TB_PAD, L.dock.y + TB_PAD, square, square };
 
-/* ------------------------------------------------------------- wallpaper */
-
-static void compose_wallpaper(void) {
-    g_wallpaper = malloc((size_t)g_w * (size_t)g_h * 4);
-    if (!g_wallpaper) return;
-
-    /* default: deep vertical gradient */
-    for (int y = 0; y < g_h; ++y) {
-        float t = (float)y / (float)g_h;
-        uint8_t r = (uint8_t)(18 + (10 - 18) * t);
-        uint8_t g = (uint8_t)(20 + (28 - 20) * t);
-        uint8_t b = (uint8_t)(40 + (58 - 40) * t);
-        uint32_t c = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-        for (int x = 0; x < g_w; ++x) g_wallpaper[y * g_w + x] = c;
-    }
-
-    file_stat_t st;
-    if (file_stat(WALLPAPER_PATH, &st) < 0 || !st.exists || st.is_dir ||
-        st.size == 0 || st.size > 32u * 1024u * 1024u)
-        return;
-    int32_t fd = file_open(WALLPAPER_PATH, 0);
-    if (fd < 0) return;
-    uint8_t *raw = malloc(st.size);
-    if (!raw) { file_close(fd); return; }
-    uint32_t got = 0;
-    while (got < st.size) {
-        int64_t n = file_read(fd, raw + got, st.size - got);
-        if (n <= 0) break;
-        got += (uint32_t)n;
-    }
-    file_close(fd);
-    if (got != st.size) { free(raw); return; }
-
-    int iw, ih, comp;
-    uint8_t *img = stbi_load_from_memory(raw, (int)st.size, &iw, &ih, &comp, 4);
-    free(raw);
-    if (!img) return;
-
-    /* cover-fit + light dim so the foreground UI stays readable */
-    uint32_t snum, sden;
-    if ((uint64_t)iw * (uint64_t)g_h > (uint64_t)ih * (uint64_t)g_w) {
-        snum = (uint32_t)g_h; sden = (uint32_t)ih;
+    /* The clock slot is as wide as its wider row, as on the desktop. */
+    char date[32];
+    const char *time_part = g.clock;
+    snprintf(date, sizeof(date), "%s", g.clock);
+    char *space = strchr(date, ' ');
+    if (space) {
+        *space = '\0';
+        time_part = g.clock + (space - date) + 1;
     } else {
-        snum = (uint32_t)g_w; sden = (uint32_t)iw;
+        date[0] = '\0';
     }
-    uint32_t sw = (uint32_t)iw * snum / sden;
-    uint32_t sh = (uint32_t)ih * snum / sden;
-    int ox = (sw > (uint32_t)g_w) ? (int)((sw - (uint32_t)g_w) / 2) : 0;
-    int oy = (sh > (uint32_t)g_h) ? (int)((sh - (uint32_t)g_h) / 2) : 0;
+    uint32_t tw = wm_max_u32(text_w(time_part, TB_CLOCK_FONT), text_w(date, TB_CLOCK_FONT));
+    uint32_t cw = (tw ? tw : 80u) + (uint32_t)TB_CLOCK_PAD * 2u;
+    L.clock = (wm_rect_t){ (int32_t)g_w - (int32_t)cw - TB_CLOCK_MARGIN, L.dock.y, cw, dh };
 
-    for (int y = 0; y < g_h; ++y) {
-        uint32_t sy = (uint32_t)(((int64_t)(y + oy) * sden) / snum);
-        if (sy >= (uint32_t)ih) sy = (uint32_t)ih - 1;
-        const uint8_t *srow = img + sy * (uint32_t)iw * 4;
-        for (int x = 0; x < g_w; ++x) {
-            uint32_t sx = (uint32_t)(((int64_t)(x + ox) * sden) / snum);
-            if (sx >= (uint32_t)iw) sx = (uint32_t)iw - 1;
-            const uint8_t *s = srow + sx * 4;
-            uint8_t r = (uint8_t)((uint32_t)s[0] * 90u / 100u);
-            uint8_t g = (uint8_t)((uint32_t)s[1] * 90u / 100u);
-            uint8_t b = (uint8_t)((uint32_t)s[2] * 90u / 100u);
-            g_wallpaper[y * g_w + x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-        }
-    }
-    stbi_image_free(img);
+    L.power = (wm_rect_t){ L.clock.x - (int32_t)TB_TRAY_ICON_W - 2, L.dock.y + TB_PAD,
+                           TB_TRAY_ICON_W, square };
+
+    uint32_t mh = POWER_ROW_H * 2u + 16u;
+    int32_t mx = L.power.x + (int32_t)L.power.w - (int32_t)POWER_MENU_W;
+    if (mx < 8) mx = 8;
+    L.menu = (wm_rect_t){ mx, L.dock.y - (int32_t)mh - 8, POWER_MENU_W, mh };
+    L.menu_restart  = (wm_rect_t){ mx + 8, L.menu.y + 8, POWER_MENU_W - 16u, POWER_ROW_H };
+    L.menu_shutdown = (wm_rect_t){ mx + 8, L.menu.y + 8 + (int32_t)POWER_ROW_H,
+                                   POWER_MENU_W - 16u, POWER_ROW_H };
 }
 
-static void paint_backdrop(void) {
-    if (g_wallpaper)
-        memcpy(g_fb, g_wallpaper, (size_t)g_w * (size_t)g_h * 4);
+static void layout_window(void)
+{
+    uint32_t title_h = g_wt.title_height;
+    int32_t x0 = PAD, w0 = (int32_t)WINDOW_W - PAD * 2;
+    int32_t y = (int32_t)title_h + 1 + 18;      /* relative to the frame */
+
+    if (g.view == VIEW_SIGNIN) {
+        L.y_heading = y;
+        y += LABEL_H + 6;
+        L.rows = g_count < LIST_ROWS_MAX ? g_count : LIST_ROWS_MAX;
+        if (L.rows == 0u) L.rows = 1u;
+        uint32_t lh = L.rows * ROW_H + LIST_PAD * 2u;
+        L.list = (wm_rect_t){ x0, y, (uint32_t)w0, lh };
+        y += (int32_t)lh + 16;
+        L.y_pw_label = y;
+        y += LABEL_H;
+        L.pw = (wm_rect_t){ x0, y, (uint32_t)w0, CTRL_H };
+        y += CTRL_H + 8;
+        L.y_status = y;
+        y += 18 + 14;
+        L.btn_new = (wm_rect_t){ x0, y, 156u, CTRL_H };
+        L.btn_signin = (wm_rect_t){ x0 + w0 - 124, y, 124u, CTRL_H };
+        y += CTRL_H + PAD;
+    } else {
+        L.y_heading = y;
+        if (first_account()) {
+            y += 26;
+            L.y_subheading = y;
+            y += LABEL_H + 12;
+        } else {
+            L.y_subheading = -1;
+            y += LABEL_H + 12;
+        }
+        L.y_name_label = y;
+        y += LABEL_H;
+        L.name = (wm_rect_t){ x0, y, (uint32_t)w0, CTRL_H };
+        y += CTRL_H + 4;
+        L.y_name_hint = y;
+        y += 18 + 10;
+        L.y_npw_label = y;
+        y += LABEL_H;
+        L.npw = (wm_rect_t){ x0, y, (uint32_t)w0, CTRL_H };
+        y += CTRL_H + 10;
+        L.y_npw2_label = y;
+        y += LABEL_H;
+        L.npw2 = (wm_rect_t){ x0, y, (uint32_t)w0, CTRL_H };
+        y += CTRL_H + 8;
+        L.y_status = y;
+        y += 18 + 14;
+        L.btn_create = (wm_rect_t){ x0 + w0 - 176, y, 176u, CTRL_H };
+        L.btn_cancel = first_account() ? (wm_rect_t){ 0, 0, 0u, 0u }
+                                       : (wm_rect_t){ L.btn_create.x - 8 - 112, y, 112u, CTRL_H };
+        y += CTRL_H + PAD;
+    }
+
+    /* Centred in the work area -- the screen above the taskbar. */
+    uint32_t fh = (uint32_t)y;
+    int32_t work_h = L.dock.y;
+    int32_t fx = ((int32_t)g_w - (int32_t)WINDOW_W) / 2;
+    int32_t fy = (work_h - (int32_t)fh) / 2;
+    if (fy < 8) fy = 8;
+    L.frame = (wm_rect_t){ fx, fy, WINDOW_W, fh };
+
+    /* Everything above was relative to the frame. */
+    wm_rect_t *rects[] = { &L.list, &L.pw, &L.btn_new, &L.btn_signin, &L.name,
+                           &L.npw, &L.npw2, &L.btn_cancel, &L.btn_create };
+    for (size_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i) {
+        if (!rects[i]->w) continue;
+        rects[i]->x += fx;
+        rects[i]->y += fy;
+    }
+    int32_t *ys[] = { &L.y_heading, &L.y_subheading, &L.y_pw_label, &L.y_name_label,
+                      &L.y_name_hint, &L.y_npw_label, &L.y_npw2_label, &L.y_status };
+    for (size_t i = 0; i < sizeof(ys) / sizeof(ys[0]); ++i)
+        if (*ys[i] >= 0) *ys[i] += fy;
+
+    /* Only a second account's dialog can be dismissed. */
+    if (g.view == VIEW_CREATE && !first_account()) {
+        int32_t right = fx + (int32_t)WINDOW_W - (int32_t)WM_TITLE_BUTTON_MARGIN;
+        L.close = (wm_rect_t){ right - (int32_t)WM_TITLE_BUTTON_SIZE,
+                               fy + ((int32_t)title_h - (int32_t)WM_TITLE_BUTTON_SIZE) / 2,
+                               WM_TITLE_BUTTON_SIZE, WM_TITLE_BUTTON_SIZE };
+    } else {
+        L.close = (wm_rect_t){ 0, 0, 0u, 0u };
+    }
+}
+
+static void layout(void)
+{
+    memset(&L, 0, sizeof(L));
+    L.y_subheading = -1;
+    layout_taskbar();
+    layout_window();
+}
+
+static int32_t hit_test(int32_t x, int32_t y)
+{
+    if (g.power_open) {
+        if (in_rect(L.menu_restart, x, y)) return C_RESTART;
+        if (in_rect(L.menu_shutdown, x, y)) return C_SHUTDOWN;
+    }
+    if (in_rect(L.power, x, y)) return C_POWER;
+    if (in_rect(L.close, x, y)) return C_CLOSE;
+    if (g.view == VIEW_SIGNIN) {
+        if (in_rect(L.list, x, y)) {
+            int32_t row = (y - L.list.y - LIST_PAD) / ROW_H;
+            if (row >= 0 && (uint32_t)row < L.rows &&
+                g.scroll + (uint32_t)row < g_count)
+                return C_ROW + (int32_t)(g.scroll + (uint32_t)row);
+            return C_LIST;
+        }
+        if (in_rect(L.pw, x, y)) return C_PASSWORD;
+        if (in_rect(L.btn_new, x, y)) return C_NEW;
+        if (in_rect(L.btn_signin, x, y)) return C_SIGNIN;
+    } else {
+        if (in_rect(L.name, x, y)) return C_NAME;
+        if (in_rect(L.npw, x, y)) return C_NEWPW;
+        if (in_rect(L.npw2, x, y)) return C_NEWPW2;
+        if (in_rect(L.btn_cancel, x, y)) return C_CANCEL;
+        if (in_rect(L.btn_create, x, y)) return C_CREATE;
+    }
+    return C_NONE;
+}
+
+/* ------------------------------------------------------------- drawing */
+
+/* Everything wm_canvas_shadow() paints around `r`: its ramp reaches
+ * WM_SHADOW_POPUP px out on each side and is pushed down by 2/5 of that,
+ * so it ends less than twice as far out at the bottom. */
+static wm_rect_t shadow_box(wm_rect_t r)
+{
+    uint32_t s = WM_SHADOW_POPUP;
+    return (wm_rect_t){ r.x - (int32_t)s, r.y - (int32_t)s, r.w + s * 2u, r.h + s * 3u };
+}
+
+/* Paint g_shade for the window as it is laid out now: the wallpaper
+ * under the shadow's reach, and the shadow over it, as the window manager
+ * draws a focused window's. Without memory for it there is no shadow. */
+static void build_shade(void)
+{
+    g_shade_box = (wm_rect_t){ 0, 0, 0u, 0u };
+    if (!g_wt.shadow_size) return;
+    wm_rect_t box = wm_rect_intersection(shadow_box(L.frame), (wm_rect_t){ 0, 0, g_w, g_h });
+    if (!box.w || !box.h) return;
+    uint32_t *px = realloc(g_shade, (size_t)box.w * box.h * 4u);
+    if (!px) return;
+    g_shade = px;
+    g_shade_box = box;
+
+    wm_canvas_t c;
+    wm_canvas_init(&c, px, box.w, box.h, box.w);
+    if (g_wall) {
+        for (uint32_t j = 0; j < box.h; ++j)
+            memcpy(px + (size_t)j * box.w,
+                   g_wall + (size_t)(uint32_t)(box.y + (int32_t)j) * g_w + (uint32_t)box.x,
+                   (size_t)box.w * 4u);
+    } else {
+        wm_canvas_fill(&c, (wm_rect_t){ 0, 0, box.w, box.h }, th()->bg);
+    }
+    wm_rect_t frame = { L.frame.x - box.x, L.frame.y - box.y, L.frame.w, L.frame.h };
+    wm_canvas_shadow(&c, frame, radius_for(L.frame, g_wt.corner_radius), WM_SHADOW_POPUP,
+                     color_alpha(0xFF000000u, DECOR_SHADOW_PCT), 255u);
+}
+
+/* The wallpaper, shadow included, inside the canvas's clip. */
+static void draw_backdrop(wm_canvas_t *c)
+{
+    wm_rect_t r = c->clip;
+    if (!r.w || !r.h) return;
+    if (g_wall) {
+        for (uint32_t j = 0; j < r.h; ++j) {
+            size_t off = (size_t)(uint32_t)(r.y + (int32_t)j) * g_w + (uint32_t)r.x;
+            memcpy(g_scene + off, g_wall + off, (size_t)r.w * 4u);
+        }
+    } else {
+        wm_canvas_fill(c, r, th()->bg);
+    }
+    wm_rect_t s = wm_rect_intersection(r, g_shade_box);
+    if (!g_shade || !s.w || !s.h) return;
+    for (uint32_t j = 0; j < s.h; ++j) {
+        int32_t y = s.y + (int32_t)j;
+        memcpy(g_scene + (size_t)(uint32_t)y * g_w + (uint32_t)s.x,
+               g_shade + (size_t)(uint32_t)(y - g_shade_box.y) * g_shade_box.w +
+                   (uint32_t)(s.x - g_shade_box.x),
+               (size_t)s.w * 4u);
+    }
+}
+
+/* The window frame exactly as WM_Decoration.c draws a focused window (its
+ * shadow is in the backdrop). */
+static void draw_frame(wm_canvas_t *c, const char *title)
+{
+    wm_rect_t frame = L.frame;
+    uint32_t radius = radius_for(frame, g_wt.corner_radius);
+    uint32_t title_h = g_wt.title_height;
+
+    wm_canvas_fill_rounded(c, frame, radius, th()->border);
+    wm_rect_t inner = { frame.x + 1, frame.y + 1, frame.w - 2u, frame.h - 2u };
+    wm_canvas_fill_rounded(c, inner, radius > 0u ? radius - 1u : 0u, th()->surface);
+    uint32_t top_r = radius > 0u ? radius - 1u : 0u;
+    wm_canvas_fill_shape(c, (wm_rect_t){ frame.x + 1, frame.y + 1, frame.w - 2u, title_h },
+                         top_r, top_r, 0u, 0u, th()->surface);
+    wm_canvas_fill(c, (wm_rect_t){ frame.x + 1, frame.y + (int32_t)title_h, frame.w - 2u, 1u },
+                   th()->border);
+
+    int32_t iy = frame.y + 1 + (int32_t)((title_h - 1u - DECOR_ICON_SIZE) / 2u);
+    wm_icon_draw(c, (wm_rect_t){ frame.x + 9, iy, DECOR_ICON_SIZE, DECOR_ICON_SIZE },
+                 WM_ICON_DOC, th()->text_dim);
+    float size = THEME_FONT_BODY;
+    int32_t ty = frame.y + 1 + ((int32_t)title_h - 1 - (int32_t)size) / 2;
+    text_at(c, frame.x + 9 + (int32_t)DECOR_ICON_SIZE + 8, ty, title, th()->text, size,
+            frame.w - 80u);
+
+    if (L.close.w) {
+        bool hover = g.hot == C_CLOSE;
+        if (hover)
+            wm_canvas_fill_rounded(c, L.close, wm_pill_radius(L.close.w, L.close.h),
+                                   th()->danger);
+        wm_icon_draw(c, (wm_rect_t){ L.close.x + (int32_t)(L.close.w - BTN_GLYPH) / 2,
+                                     L.close.y + (int32_t)(L.close.h - BTN_GLYPH) / 2,
+                                     BTN_GLYPH, BTN_GLYPH },
+                     WM_ICON_CLOSE, hover ? th()->on_danger : th()->text_dim);
+    }
+}
+
+static void draw_button(wm_canvas_t *c, wm_rect_t r, const char *label,
+                        bool primary, int32_t id)
+{
+    if (!r.w) return;
+    uint32_t fg = th()->text;
+    if (primary) {
+        wm_canvas_fill_rounded(c, r, radius_for(r, THEME_RADIUS), th()->accent);
+        fg = th()->on_accent;
+    } else {
+        boxed(c, r, THEME_RADIUS, th()->surface, th()->border, 1u);
+    }
+    if (g.hot == id) {
+        uint32_t layer = primary ? color_alpha(th()->on_accent, g.pressed == id ? 20u : 14u)
+                                 : color_alpha(th()->text, g.pressed == id ? 14u : THEME_HOVER_PCT);
+        wm_canvas_fill_rounded(c, r, radius_for(r, THEME_RADIUS), layer);
+    }
+    uint32_t tw = text_w(label, THEME_FONT_BODY);
+    int32_t tx = r.x + ((int32_t)r.w - (int32_t)tw) / 2;
+    if (tx < r.x + 12) tx = r.x + 12;
+    text_mid(c, tx, r.y, (int32_t)r.h, label, fg, THEME_FONT_BODY, r.w - 24u);
+}
+
+/* A text box; `secret` draws the characters as dots. */
+static void draw_textbox(wm_canvas_t *c, wm_rect_t r, const field_t *f,
+                         bool secret, int32_t id)
+{
+    bool focus = g.focus == id;
+    boxed(c, r, THEME_RADIUS, th()->surface, focus ? th()->accent : th()->border,
+          focus ? 2u : 1u);
+    float px = THEME_FONT_BODY;
+    int32_t ty = r.y + ((int32_t)r.h - (int32_t)px - 3) / 2;
+    int32_t tx = r.x + 10;
+    int32_t limit = r.x + (int32_t)r.w - 12;
+    int32_t caret = tx;
+    if (secret) {
+        int32_t cy = r.y + (int32_t)r.h / 2 - 3;
+        for (uint32_t i = 0; i < f->len && caret + 7 < limit; ++i, caret += 11)
+            wm_canvas_fill_rounded(c, (wm_rect_t){ caret + 1, cy, 7u, 7u }, 3u, th()->text);
+        if (f->len) caret += 2;
+    } else {
+        text_at(c, tx, ty, f->buf, th()->text, px, r.w - 20u);
+        caret = tx + (int32_t)text_w(f->buf, px);
+        if (caret > limit) caret = limit;
+    }
+    if (focus)
+        wm_canvas_fill(c, (wm_rect_t){ caret, ty - 2, 2u, (uint32_t)px + 6u }, th()->accent);
+}
+
+static void draw_avatar(wm_canvas_t *c, wm_rect_t box, const char *name)
+{
+    wm_canvas_fill_rounded(c, box, wm_pill_radius(box.w, box.h), th()->accent);
+    char initial[2] = { name[0], '\0' };
+    if (initial[0] >= 'a' && initial[0] <= 'z') initial[0] = (char)(initial[0] - 'a' + 'A');
+    uint32_t iw = text_w(initial, THEME_FONT_BODY);
+    text_at(c, box.x + ((int32_t)box.w - (int32_t)iw) / 2,
+            box.y + ((int32_t)box.h - (int32_t)THEME_FONT_BODY - 2) / 2,
+            initial, th()->on_accent, THEME_FONT_BODY, box.w);
+}
+
+static void draw_list(wm_canvas_t *c)
+{
+    wm_rect_t r = L.list;
+    boxed(c, r, THEME_RADIUS, th()->surface,
+          g.focus == C_LIST ? th()->accent : th()->border, 1u);
+    for (uint32_t i = 0; i < L.rows && g.scroll + i < g_count; ++i) {
+        uint32_t idx = g.scroll + i;
+        int32_t ry = r.y + LIST_PAD + (int32_t)i * ROW_H;
+        wm_rect_t row = { r.x + 4, ry + 2, r.w - 8u, ROW_H - 4u };
+        if ((int32_t)idx == g.sel)
+            wm_canvas_fill_rounded(c, row, THEME_RADIUS, th()->accent_soft);
+        else if (g.hot == C_ROW + (int32_t)idx)
+            wm_canvas_fill_rounded(c, row, THEME_RADIUS,
+                                   color_alpha(th()->text, THEME_HOVER_PCT));
+        draw_avatar(c, (wm_rect_t){ r.x + 14, ry + (ROW_H - 32) / 2, 32u, 32u },
+                    g_accounts[idx].name);
+        text_mid(c, r.x + 58, ry, ROW_H, g_accounts[idx].name, th()->text,
+                 THEME_FONT_BODY, r.w - 72u);
+    }
+    if (g_count > L.rows) {
+        int32_t track = (int32_t)r.h - 2 * LIST_PAD;
+        int32_t bar = track * (int32_t)L.rows / (int32_t)g_count;
+        if (bar < 24) bar = 24;
+        int32_t by = (track - bar) * (int32_t)g.scroll / (int32_t)(g_count - L.rows);
+        wm_canvas_fill_rounded(c, (wm_rect_t){ r.x + (int32_t)r.w - 8, r.y + LIST_PAD + by,
+                                               4u, (uint32_t)bar }, 2u, th()->border);
+    }
+}
+
+static void draw_status(wm_canvas_t *c)
+{
+    if (!g.status[0]) return;
+    text_at(c, L.frame.x + PAD, L.y_status, g.status,
+            g.status_error ? th()->danger : th()->text_dim, THEME_FONT_SMALL,
+            L.frame.w - (uint32_t)PAD * 2u);
+}
+
+static void draw_signin(wm_canvas_t *c)
+{
+    int32_t x0 = L.frame.x + PAD;
+    uint32_t w0 = L.frame.w - (uint32_t)PAD * 2u;
+    draw_frame(c, "サインイン");
+    text_at(c, x0, L.y_heading, "ユーザーを選んでください", th()->text,
+            THEME_FONT_BODY, w0);
+    draw_list(c);
+    text_at(c, x0, L.y_pw_label, "パスワード", th()->text_dim, THEME_FONT_SMALL, w0);
+    draw_textbox(c, L.pw, &g.pw, true, C_PASSWORD);
+    draw_status(c);
+    draw_button(c, L.btn_new, "新しいユーザー…", false, C_NEW);
+    draw_button(c, L.btn_signin, "サインイン", true, C_SIGNIN);
+}
+
+static void draw_create(wm_canvas_t *c)
+{
+    int32_t x0 = L.frame.x + PAD;
+    uint32_t w0 = L.frame.w - (uint32_t)PAD * 2u;
+    draw_frame(c, "ユーザーの作成");
+    if (first_account()) {
+        text_at(c, x0, L.y_heading, "ImplusOS へようこそ", th()->text,
+                THEME_FONT_LARGE, w0);
+        text_at(c, x0, L.y_subheading,
+                "このコンピューターを使うユーザーを作成してください。",
+                th()->text_dim, THEME_FONT_SMALL, w0);
+    } else {
+        text_at(c, x0, L.y_heading, "新しいユーザーを作成します。", th()->text,
+                THEME_FONT_BODY, w0);
+    }
+    text_at(c, x0, L.y_name_label, "ユーザー名", th()->text_dim, THEME_FONT_SMALL, w0);
+    draw_textbox(c, L.name, &g.name, false, C_NAME);
+    char hint[96];
+    if (g.name.len)
+        snprintf(hint, sizeof(hint), "ファイルは %s/%s に保存されます", "/home", g.name.buf);
     else
-        fill_rect(0, 0, g_w, g_h, RGB(g_theme.bg), 255);
+        snprintf(hint, sizeof(hint), "英小文字・数字・_・- で 32 文字まで");
+    text_at(c, x0, L.y_name_hint, hint, th()->text_dim, THEME_FONT_SMALL, w0);
+    text_at(c, x0, L.y_npw_label, "パスワード", th()->text_dim, THEME_FONT_SMALL, w0);
+    draw_textbox(c, L.npw, &g.npw, true, C_NEWPW);
+    text_at(c, x0, L.y_npw2_label, "パスワード（確認）", th()->text_dim, THEME_FONT_SMALL, w0);
+    draw_textbox(c, L.npw2, &g.npw2, true, C_NEWPW2);
+    draw_status(c);
+    draw_button(c, L.btn_cancel, "キャンセル", false, C_CANCEL);
+    draw_button(c, L.btn_create, "作成してサインイン", true, C_CREATE);
 }
 
-/* ------------------------------------------------------------- avatar */
-
-/*
- * Deterministic per-user avatar colour: the accent and two fixed hues, each
- * tinted onto the surface, so users stay distinguishable in either mode.
- * Returns the fill; `on` receives what to write on it.
- */
-static uint32_t accent_for(uint32_t idx, uint32_t *on) {
-    const uint32_t hue[] = { g_theme.accent, 0xFF00897Bu, 0xFFC2185Bu };
-    uint32_t slot = idx % (sizeof(hue) / sizeof(hue[0]));
-    if (on) *on = RGB(g_theme.text);
-    return RGB(color_mix(g_theme.surface, hue[slot], g_theme.dark ? 45u : 30u));
+/* A taskbar destination's container: on when active, a state layer while
+ * hovered, nothing otherwise (WM_Taskbar.c's draw_destination). */
+static void draw_destination(wm_canvas_t *c, wm_rect_t box, bool active, bool hovered)
+{
+    if (!active && !hovered) return;
+    uint32_t container = active ? th()->accent_soft
+                                : color_mix(th()->surface, th()->text, THEME_HOVER_PCT);
+    wm_canvas_fill_rounded(c, box, radius_for(box, g_wt.corner_radius), container);
 }
 
-static void draw_avatar(int cx, int cy, int r, uint32_t accent, uint32_t on,
-                        const char *name, float glyph_px) {
-    fill_circle(cx, cy, r, accent, 255);
-    /* initial */
-    if (g_font_ok && name && name[0]) {
-        char init[5] = {0};
-        const char *p = name, *e = name + strlen(name);
-        utf8_codepoint_t cp;
-        if (utf8_next(&p, e, &cp) == 0) {
-            /* re-encode the first codepoint */
-            size_t n = (size_t)(p - name);
-            if (n > 4) n = 4;
-            memcpy(init, name, n);
-            float sc = scale_for(glyph_px);
-            int tw = text_width(init, sc);
-            int asc, desc, gap;
-            stbtt_GetFontVMetrics(&g_font, &asc, &desc, &gap);
-            int th = (int)((asc - desc) * sc);
-            draw_text(cx - tw / 2, cy - th / 2 + (int)(asc * sc), init, sc, on);
+static void draw_taskbar(wm_canvas_t *c)
+{
+    wm_rect_t dock = L.dock;
+    wm_canvas_fill(c, dock, th()->surface);
+    wm_canvas_fill(c, (wm_rect_t){ 0, dock.y, dock.w, 1u }, th()->border);
+
+    /* The Start button's logo, without the button: there is no menu yet. */
+    uint32_t isz = 24u;
+    wm_rect_t ir = { L.logo.x + (int32_t)(L.logo.w - isz) / 2,
+                     L.logo.y + (int32_t)(L.logo.h - isz) / 2, isz, isz };
+    if (g_logo)
+        wm_canvas_blit_scaled(c, ir, g_logo, g_logo_w, g_logo_h, 255u, THEME_RADIUS_SMALL);
+    else
+        wm_icon_draw(c, ir, WM_ICON_APPS, th()->text_dim);
+
+    draw_destination(c, L.power, g.power_open, g.hot == C_POWER);
+    wm_icon_draw(c, (wm_rect_t){ L.power.x + (int32_t)(L.power.w - TB_ICON_SZ) / 2,
+                                 L.power.y + (int32_t)(L.power.h - TB_ICON_SZ) / 2,
+                                 TB_ICON_SZ, TB_ICON_SZ },
+                 WM_ICON_POWER, g.power_open ? th()->text : th()->text_dim);
+
+    /* "YYYY/MM/DD HH:MM:SS": the time over the date, right-aligned. */
+    char date[32];
+    snprintf(date, sizeof(date), "%s", g.clock);
+    const char *time_part = g.clock;
+    char *space = strchr(date, ' ');
+    if (space) {
+        *space = '\0';
+        time_part = g.clock + (space - date) + 1;
+    } else {
+        date[0] = '\0';
+    }
+    float size = TB_CLOCK_FONT;
+    int32_t line_h = (int32_t)size + 4;
+    int32_t lines = date[0] ? 2 : 1;
+    int32_t block = line_h * (lines - 1) + (int32_t)size;
+    int32_t ty = dock.y + 1 + ((int32_t)dock.h - 1 - block) / 2;
+    int32_t right = L.clock.x + (int32_t)L.clock.w - TB_CLOCK_PAD;
+    const char *rows[2] = { time_part, date };
+    for (int32_t i = 0; i < lines; ++i) {
+        int32_t tx = right - (int32_t)text_w(rows[i], size);
+        if (tx < L.clock.x + 2) tx = L.clock.x + 2;
+        text_at(c, tx, ty + i * line_h, rows[i], th()->text, size, L.clock.w);
+    }
+}
+
+static void draw_power_menu(wm_canvas_t *c)
+{
+    if (!g.power_open) return;
+    wm_canvas_popup_surface(c, L.menu, THEME_RADIUS_LARGE, WM_SHADOW_POPUP,
+                            color_alpha(0xFF000000u, 22u), 255u,
+                            th()->border, th()->surface);
+    struct { wm_rect_t r; int32_t id; wm_icon_kind_t icon; const char *label; uint32_t tint; }
+    items[2] = {
+        { L.menu_restart,  C_RESTART,  WM_ICON_RESTART, "再起動",       th()->text_dim },
+        { L.menu_shutdown, C_SHUTDOWN, WM_ICON_POWER,   "シャットダウン", th()->danger },
+    };
+    for (size_t i = 0; i < 2u; ++i) {
+        if (g.hot == items[i].id)
+            wm_canvas_fill_rounded(c, items[i].r, THEME_RADIUS,
+                                   color_mix(th()->surface, th()->text, THEME_HOVER_PCT));
+        wm_icon_draw(c, (wm_rect_t){ items[i].r.x + 10,
+                                     items[i].r.y + (int32_t)(items[i].r.h - 20u) / 2,
+                                     20u, 20u },
+                     items[i].icon, items[i].tint);
+        text_mid(c, items[i].r.x + 42, items[i].r.y, (int32_t)items[i].r.h,
+                 items[i].label, th()->text, THEME_FONT_BODY, items[i].r.w - 50u);
+    }
+}
+
+/* Repaint the scene inside `r`: every layer, clipped to it. */
+static void render_rect(wm_rect_t r)
+{
+    wm_canvas_t c;
+    wm_canvas_init(&c, g_scene, g_w, g_h, g_w);
+    wm_canvas_set_clip(&c, r);
+    draw_backdrop(&c);
+    if (g.view == VIEW_SIGNIN) draw_signin(&c);
+    else draw_create(&c);
+    draw_taskbar(&c);
+    draw_power_menu(&c);
+}
+
+/* ------------------------------------------------------------- presenting */
+
+#define CURSOR_BOX 32
+
+static wm_rect_t cursor_rect(int32_t x, int32_t y)
+{
+    wm_rect_t r = { x - 2, y - 2, CURSOR_BOX, CURSOR_BOX };
+    return wm_rect_intersection(r, (wm_rect_t){ 0, 0, g_w, g_h });
+}
+
+static void draw_cursor_fb(void)
+{
+    wm_canvas_t c;
+    wm_canvas_init(&c, g_fb, g_w, g_h, g_w);
+    wm_icon_draw_cursor(&c, g.mx, g.my, WM_CURSOR_DEFAULT, 0xFFFFFFFFu, 0xFF000000u);
+}
+
+static void present_all(void)
+{
+    memcpy(g_fb, g_scene, (size_t)g_w * g_h * 4u);
+    draw_cursor_fb();
+    draw_present();
+}
+
+/* Copy `rects` of the scene to the display's buffer, draw the pointer over
+ * it and send just those rects to the display. The pointer's squares, old
+ * and new, are always among them. */
+static void present_rects(const wm_rect_t *damage, uint32_t count,
+                          int32_t old_x, int32_t old_y)
+{
+    wm_rect_t rects[WM_MAX_DAMAGE_RECTS + 2u];
+    uint32_t n = 0u;
+    for (uint32_t i = 0; i < count && n < WM_MAX_DAMAGE_RECTS; ++i) rects[n++] = damage[i];
+    rects[n++] = cursor_rect(old_x, old_y);
+    rects[n++] = cursor_rect(g.mx, g.my);
+    for (uint32_t i = 0; i < n; ++i) {
+        wm_rect_t r = rects[i];
+        for (uint32_t j = 0; j < r.h; ++j) {
+            size_t off = (size_t)(uint32_t)(r.y + (int32_t)j) * g_w + (uint32_t)r.x;
+            memcpy(g_fb + off, g_scene + off, (size_t)r.w * 4u);
         }
     }
-}
-
-/* ------------------------------------------------------------- user db */
-
-static bool db_read_all(char **out, size_t *out_len) {
-    *out = NULL; *out_len = 0;
-    file_stat_t st;
-    if (file_stat(USER_DB_FILE, &st) < 0 || !st.exists || st.is_dir || st.size == 0 ||
-        st.size > USER_DB_MAX_BYTES)
-        return false;
-    int32_t fd = file_open(USER_DB_FILE, 0);
-    if (fd < 0) return false;
-    char *buf = malloc(st.size + 1u);
-    if (!buf) { file_close(fd); return false; }
-    uint32_t got = 0;
-    while (got < st.size) {
-        int64_t n = file_read(fd, buf + got, st.size - got);
-        if (n <= 0) break;
-        got += (uint32_t)n;
+    draw_cursor_fb();
+    display_rect_t out[WM_MAX_DAMAGE_RECTS + 2u];
+    uint32_t k = 0u;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!rects[i].w || !rects[i].h) continue;
+        out[k++] = (display_rect_t){ rects[i].x, rects[i].y, rects[i].w, rects[i].h };
     }
-    file_close(fd);
-    if (got != st.size) { free(buf); return false; }
-    buf[st.size] = '\0';
-    *out = buf; *out_len = st.size;
-    return true;
+    if (k) draw_present_rects(out, k);
 }
 
-static bool parse_record(const char *line, char *name, size_t name_sz,
-                         char *salt, size_t salt_sz, char *hash, size_t hash_sz) {
-    const char *c1 = strchr(line, ':');
-    if (!c1) return false;
-    const char *c2 = strchr(c1 + 1, ':');
-    if (!c2) return false;
-    size_t nl = (size_t)(c1 - line);
-    size_t sl = (size_t)(c2 - c1 - 1);
-    size_t hl = strlen(c2 + 1);
-    while (hl > 0 && (c2[hl] == '\n' || c2[hl] == '\r')) hl--;
-    if (nl >= name_sz || sl >= salt_sz || hl >= hash_sz) return false;
-    memcpy(name, line, nl); name[nl] = '\0';
-    memcpy(salt, c1 + 1, sl); salt[sl] = '\0';
-    memcpy(hash, c2 + 1, hl); hash[hl] = '\0';
-    return true;
+/* ------------------------------------------------------------- damage */
+
+/* What each part of the screen shows, reduced to the state it is drawn
+ * from. refresh() compares them with the last frame's, so no input handler
+ * has to say what it changed. */
+typedef struct {
+    view_t    view;
+    wm_rect_t frame;
+    int32_t   focus, sel, hot, pressed;
+    uint32_t  scroll, count;
+    field_t   pw, name, npw, npw2;
+    char      status[192];
+    bool      status_error;
+} window_look_t;
+
+typedef struct {
+    wm_rect_t power, clock;
+    char      text[32];
+    bool      open, hot;
+} taskbar_look_t;
+
+typedef struct {
+    wm_rect_t menu;
+    int32_t   hot;
+    bool      open;
+} menu_look_t;
+
+static window_look_t  g_shown_window;
+static taskbar_look_t g_shown_taskbar;
+static menu_look_t    g_shown_menu;
+static bool           g_shown;          /* false: nothing is on the screen */
+
+static bool window_control(int32_t id)
+{
+    return (id >= C_CLOSE && id <= C_CREATE) || id >= C_ROW;
 }
 
-static void db_load_users(void) {
-    g_user_count = 0;
-    char *buf; size_t len;
-    if (!db_read_all(&buf, &len)) return;
-    char *line = buf;
-    while (*line && g_user_count < MAX_USERS) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
-        char name[64], salt[96], hash[96];
-        if (line[0] && parse_record(line, name, sizeof(name), salt, sizeof(salt),
-                                    hash, sizeof(hash))) {
-            strncpy(g_users[g_user_count].name, name, sizeof(g_users[0].name) - 1);
-            g_users[g_user_count].name[sizeof(g_users[0].name) - 1] = '\0';
-            g_users[g_user_count].uid = 1000u + g_user_count;
-            g_user_count++;
+/* memset first: the structs are compared whole, padding included. */
+static void look_window(window_look_t *w)
+{
+    memset(w, 0, sizeof(*w));
+    w->view = g.view;
+    w->frame = L.frame;
+    w->focus = g.focus;
+    w->sel = g.sel;
+    w->hot = window_control(g.hot) ? g.hot : C_NONE;
+    w->pressed = window_control(g.pressed) ? g.pressed : C_NONE;
+    w->scroll = g.scroll;
+    w->count = g_count;
+    w->pw = g.pw;
+    w->name = g.name;
+    w->npw = g.npw;
+    w->npw2 = g.npw2;
+    memcpy(w->status, g.status, sizeof(w->status));
+    w->status_error = g.status_error;
+}
+
+static void look_taskbar(taskbar_look_t *t)
+{
+    memset(t, 0, sizeof(*t));
+    t->power = L.power;
+    t->clock = L.clock;
+    memcpy(t->text, g.clock, sizeof(t->text));
+    t->open = g.power_open;
+    t->hot = g.hot == C_POWER;
+}
+
+static void look_menu(menu_look_t *m)
+{
+    memset(m, 0, sizeof(*m));
+    m->menu = L.menu;
+    m->hot = (g.hot == C_RESTART || g.hot == C_SHUTDOWN) ? g.hot : C_NONE;
+    m->open = g.power_open;
+}
+
+/* Bring the display up to date with the state: repaint whatever looks
+ * different from the last frame, and present it together with the pointer,
+ * which was at (old_x, old_y). */
+static void refresh(int32_t old_x, int32_t old_y)
+{
+    layout();
+    g.hot = hit_test(g.mx, g.my);
+
+    window_look_t  w;
+    taskbar_look_t t;
+    menu_look_t    m;
+    look_window(&w);
+    look_taskbar(&t);
+    look_menu(&m);
+
+    wm_rect_t screen = { 0, 0, g_w, g_h };
+    wm_region_t damage;
+    wm_region_reset(&damage);
+    if (!g_shown) {
+        build_shade();
+        wm_region_add_full(&damage);
+    } else {
+        if (memcmp(&w, &g_shown_window, sizeof(w)) != 0) {
+            if (memcmp(&w.frame, &g_shown_window.frame, sizeof(w.frame)) != 0) {
+                /* Another size or place: the shadow moves with it. */
+                wm_region_add(&damage, shadow_box(g_shown_window.frame), screen);
+                build_shade();
+                wm_region_add(&damage, shadow_box(w.frame), screen);
+            } else {
+                wm_region_add(&damage, w.frame, screen);
+            }
         }
-        if (!nl) break;
-        line = nl + 1;
-    }
-    free(buf);
-}
-
-static bool db_lookup(const char *username, char *salt, size_t salt_sz,
-                      char *hash, size_t hash_sz) {
-    char *buf; size_t len;
-    if (!db_read_all(&buf, &len)) return false;
-    char *line = buf;
-    bool found = false;
-    while (*line) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
-        char name[64], s[96], h[96];
-        if (line[0] && parse_record(line, name, sizeof(name), s, sizeof(s), h, sizeof(h)) &&
-            strcmp(name, username) == 0) {
-            strncpy(salt, s, salt_sz - 1); salt[salt_sz - 1] = '\0';
-            strncpy(hash, h, hash_sz - 1); hash[hash_sz - 1] = '\0';
-            found = true;
-            break;
+        if (memcmp(&t, &g_shown_taskbar, sizeof(t)) != 0)
+            wm_region_add(&damage, L.dock, screen);
+        if (memcmp(&m, &g_shown_menu, sizeof(m)) != 0) {
+            if (g_shown_menu.open) wm_region_add(&damage, shadow_box(g_shown_menu.menu), screen);
+            if (m.open) wm_region_add(&damage, shadow_box(m.menu), screen);
         }
-        if (!nl) break;
-        line = nl + 1;
     }
-    free(buf);
-    return found;
-}
+    g_shown_window = w;
+    g_shown_taskbar = t;
+    g_shown_menu = m;
+    g_shown = true;
 
-static bool db_add(const char *username, const char *salt_hex, const char *hash_hex) {
-    (void)file_mkdir(USER_DB_DIR);
-    int32_t fd = file_open(USER_DB_FILE, 1);
-    if (fd < 0) fd = file_creat(USER_DB_FILE);
-    if (fd < 0) return false;
-    file_seek(fd, 0, 2);
-    char line[192];
-    int n = snprintf(line, sizeof(line), "%s:%s:%s\n", username, salt_hex, hash_hex);
-    bool ok = (n > 0 && (size_t)n < sizeof(line) && file_write(fd, line, (uint64_t)n) == n);
-    file_close(fd);
-    return ok;
-}
-
-static bool hash_eq_ct(const char *a, const char *b) {
-    size_t la = strlen(a), lb = strlen(b);
-    if (la != lb) return false;
-    uint8_t d = 0;
-    for (size_t i = 0; i < la; ++i) d |= (uint8_t)(a[i] ^ b[i]);
-    return d == 0;
-}
-
-static bool verify_password(const char *username, const char *password, uint32_t *uid_out) {
-    char salt[96], stored[96], calc[96];
-    if (!db_lookup(username, salt, sizeof(salt), stored, sizeof(stored))) return false;
-    bool ok = crypto_hash_password_hex(password, salt, calc) == 0 && hash_eq_ct(stored, calc);
-    if (!ok && crypto_hash_password_hex_legacy(password, salt, calc) == 0 && hash_eq_ct(stored, calc))
-        ok = true;
-    if (ok && uid_out) {
-        for (uint32_t i = 0; i < g_user_count; ++i)
-            if (strcmp(g_users[i].name, username) == 0) { *uid_out = g_users[i].uid; break; }
+    if (damage.full) {
+        render_rect(screen);
+        present_all();
+    } else if (damage.count) {
+        for (uint32_t i = 0; i < damage.count; ++i) render_rect(damage.rects[i]);
+        present_rects(damage.rects, damage.count, old_x, old_y);
+    } else if (old_x != g.mx || old_y != g.my) {
+        present_rects(NULL, 0u, old_x, old_y);
     }
-    return ok;
-}
-
-static bool create_user(const char *username, const char *password, uint32_t *uid_out) {
-    uint8_t salt_bytes[16];
-    char salt_hex[33], hash_hex[65];
-    crypto_generate_salt_bytes(salt_bytes, sizeof(salt_bytes));
-    crypto_hex_encode(salt_bytes, sizeof(salt_bytes), salt_hex);
-    if (crypto_hash_password_hex(password, salt_hex, hash_hex) < 0) return false;
-    if (!db_add(username, salt_hex, hash_hex)) return false;
-    db_load_users();
-    if (uid_out) {
-        *uid_out = 1000u;
-        for (uint32_t i = 0; i < g_user_count; ++i)
-            if (strcmp(g_users[i].name, username) == 0) { *uid_out = g_users[i].uid; break; }
-    }
-    return true;
 }
 
 /* ------------------------------------------------------------- session */
 
-static void start_session(const char *username, uint32_t uid);
+static void start_session(const account_t *account)
+{
+    accounts_begin_session(account, g_accounts, g_count);
 
-static bool read_small_file(const char *path, char *out, size_t out_sz) {
+    int32_t wm = process_spawn(WM_PATH);
+    if (wm >= 0) process_set_priority(wm, 3);
+    process_yield();
+
+    /* Wait for the window manager to register, up to a minute. This is a
+     * timeout, not a delay -- it ends the moment the WM is up. */
+    int32_t wm_pid = -1;
+    for (int i = 0; i < 3000; ++i) {
+        wm_pid = window_get_wm_pid();
+        if (wm_pid >= 0) break;
+        sleep_ms(20);
+    }
+    if (wm_pid >= 0) process_spawn(SYSNOTIF);
+
+    for (;;) sleep_ms(1000);
+}
+
+static const account_t *find_account(const char *name)
+{
+    for (uint32_t i = 0; i < g_count; ++i)
+        if (strcmp(g_accounts[i].name, name) == 0) return &g_accounts[i];
+    return NULL;
+}
+
+/* Say what is happening, show it, and go. Never returns. */
+static void begin(const account_t *account)
+{
+    g.power_open = false;
+    set_status("サインインしています…", false);
+    refresh(g.mx, g.my);
+    start_session(account);
+}
+
+static bool read_small_file(const char *path, char *out, size_t out_sz)
+{
     file_stat_t st;
     if (file_stat(path, &st) < 0 || !st.exists || st.is_dir || st.size == 0 ||
         st.size >= out_sz)
@@ -535,524 +997,462 @@ static bool read_small_file(const char *path, char *out, size_t out_sz) {
     return true;
 }
 
-/*
- * Optional unattended login. Content is "name" (an existing user, password
- * skipped) or "name:password" (the account is created on first boot). The
- * writable copy under /var wins; a read-only seed can ship with the image.
- * Absent by default -> normal interactive login.
- */
-static bool try_autologin(void) {
+/* Unattended login (see the top of this file). Returns only when there is
+ * none to do. */
+static void try_autologin(void)
+{
     char raw[192];
-    if (!read_small_file("/var/System/autologin", raw, sizeof raw) &&
-        !read_small_file("/Userland/com.ImplusOS.loginui/Resource/autologin.conf", raw, sizeof raw))
-        return false;
+    if (!read_small_file(AUTOLOGIN_FILE, raw, sizeof(raw)) &&
+        !read_small_file(AUTOLOGIN_SEED, raw, sizeof(raw)))
+        return;
 
-    size_t n = strlen(raw);
-    while (n > 0 && (raw[n - 1] == '\n' || raw[n - 1] == '\r' || raw[n - 1] == ' '))
-        raw[--n] = '\0';
-    if (raw[0] == '\0' || raw[0] == '#') return false;
+    /* The first line that is not a comment. */
+    char *line = raw;
+    for (;;) {
+        while (*line == '\n' || *line == '\r' || *line == ' ') ++line;
+        if (*line != '#') break;
+        char *nl = strchr(line, '\n');
+        if (!nl) return;
+        line = nl + 1;
+    }
+    char *end = strchr(line, '\n');
+    if (end) *end = '\0';
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = '\0';
+    if (!line[0]) return;
 
     char name[64], pass[128];
-    char *colon = strchr(raw, ':');
+    char *colon = strchr(line, ':');
     if (colon) {
-        size_t nl = (size_t)(colon - raw);
-        if (nl == 0 || nl >= sizeof(name)) return false;
-        memcpy(name, raw, nl); name[nl] = '\0';
-        strncpy(pass, colon + 1, sizeof(pass) - 1); pass[sizeof(pass) - 1] = '\0';
+        size_t nl = (size_t)(colon - line);
+        if (nl == 0 || nl >= sizeof(name)) return;
+        memcpy(name, line, nl);
+        name[nl] = '\0';
+        snprintf(pass, sizeof(pass), "%s", colon + 1);
     } else {
-        strncpy(name, raw, sizeof(name) - 1); name[sizeof(name) - 1] = '\0';
+        snprintf(name, sizeof(name), "%s", line);
         pass[0] = '\0';
     }
 
-    uint32_t uid = 1000;
-    bool user_exists = false;
-    for (uint32_t i = 0; i < g_user_count; ++i)
-        if (strcmp(g_users[i].name, name) == 0) { user_exists = true; uid = g_users[i].uid; break; }
-
-    bool ok = false;
-    if (user_exists) {
-        ok = (pass[0] == '\0') || verify_password(name, pass, &uid);
-    } else if (pass[0] != '\0') {
-        ok = create_user(name, pass, &uid);
+    const account_t *a = find_account(name);
+    if (a) {
+        if (pass[0] && !accounts_verify(name, pass)) return;
+    } else {
+        if (!pass[0] || accounts_check_name(name, g_accounts, g_count) != NULL ||
+            !accounts_create(name, pass))
+            return;
+        g_count = accounts_load(g_accounts, ACCOUNTS_MAX);
+        a = find_account(name);
+        if (!a) return;
     }
-    if (!ok) return false;
-
-    start_session(name, uid); /* never returns */
-    return true;
+    begin(a);
 }
 
-static void write_file_str(const char *path, const char *s) {
-    int32_t fd = file_creat(path);
-    if (fd < 0) fd = file_open(path, 1);
-    if (fd < 0) return;
-    file_write(fd, s, (uint64_t)strlen(s));
-    file_close(fd);
+/* ------------------------------------------------------------- actions */
+
+static void show_create(void)
+{
+    g.view = VIEW_CREATE;
+    g.focus = C_NAME;
+    field_clear(&g.name);
+    field_clear(&g.npw);
+    field_clear(&g.npw2);
+    set_status("", false);
 }
 
-static void start_session(const char *username, uint32_t uid) {
-    (void)file_mkdir(SESSION_DIR);
-    write_file_str(SESSION_USER, username);
-    char n[16];
-    snprintf(n, sizeof(n), "%u", uid);
-    write_file_str(SESSION_UID, n);
+static void show_signin(void)
+{
+    g.view = VIEW_SIGNIN;
+    g.focus = C_PASSWORD;
+    field_clear(&g.pw);
+    set_status("", false);
+}
 
-
-    int32_t wm = process_spawn(WM_PATH);
-    if (wm >= 0) process_set_priority(wm, 3);
-    process_yield();
-
-    /* Wait for the window manager to register, up to a minute. This is a
-     * timeout, not a delay -- it ends the moment the WM is up. The old 6 s
-     * was a guess that a cold boot off the ISO exceeds often enough to
-     * matter, and every time it did the session came up with no notification
-     * daemon and no way to tell why. */
-    int32_t wm_pid = -1;
-    for (int i = 0; i < 3000; ++i) {
-        wm_pid = window_get_wm_pid();
-        if (wm_pid >= 0) break;
-        sleep_ms(20);
+static void select_account(int32_t idx)
+{
+    if (g_count == 0u) return;
+    if (idx < 0) idx = 0;
+    if (idx >= (int32_t)g_count) idx = (int32_t)g_count - 1;
+    if (idx != g.sel) {
+        g.sel = idx;
+        field_clear(&g.pw);
+        g.fails = 0u;
+        g.lock_until = 0u;
+        set_status("", false);
     }
-    if (wm_pid >= 0) process_spawn(SYSNOTIF);
+    uint32_t rows = g_count < LIST_ROWS_MAX ? g_count : LIST_ROWS_MAX;
+    if ((uint32_t)idx < g.scroll) g.scroll = (uint32_t)idx;
+    if ((uint32_t)idx >= g.scroll + rows) g.scroll = (uint32_t)idx - rows + 1u;
+}
 
-    for (;;) sleep_ms(1000);
+static void do_signin(void)
+{
+    if (g.sel < 0 || (uint32_t)g.sel >= g_count) return;
+    uint64_t now = get_uptime_ms();
+    if (now < g.lock_until) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "%u 秒待ってからやり直してください。",
+                 (unsigned)((g.lock_until - now + 999u) / 1000u));
+        set_status(msg, true);
+        return;
+    }
+    const account_t *a = &g_accounts[g.sel];
+    if (accounts_verify(a->name, g.pw.buf)) {
+        field_clear(&g.pw);
+        begin(a);
+    }
+    g.fails++;
+    uint32_t secs = 1u << (g.fails < 5u ? g.fails : 5u);
+    g.lock_until = get_uptime_ms() + (uint64_t)secs * 1000u;
+    char msg[128];
+    snprintf(msg, sizeof(msg), "パスワードが違います。%u 秒後にやり直せます。", secs);
+    set_status(msg, true);
+    field_clear(&g.pw);
+    g.focus = C_PASSWORD;
+}
+
+static void do_create(void)
+{
+    const char *why = accounts_check_name(g.name.buf, g_accounts, g_count);
+    if (why) {
+        set_status(why, true);
+        g.focus = C_NAME;
+        return;
+    }
+    if (g.npw.len == 0u) {
+        set_status("パスワードを入力してください。", true);
+        g.focus = C_NEWPW;
+        return;
+    }
+    if (strcmp(g.npw.buf, g.npw2.buf) != 0) {
+        set_status("パスワードが一致しません。", true);
+        field_clear(&g.npw2);
+        g.focus = C_NEWPW2;
+        return;
+    }
+    set_status("ユーザーを作成しています…", false);
+    refresh(g.mx, g.my);
+    if (!accounts_create(g.name.buf, g.npw.buf)) {
+        set_status("ユーザーを保存できませんでした。", true);
+        return;
+    }
+    field_clear(&g.npw);
+    field_clear(&g.npw2);
+    g_count = accounts_load(g_accounts, ACCOUNTS_MAX);
+    const account_t *a = find_account(g.name.buf);
+    if (!a) {
+        set_status("ユーザーを保存できませんでした。", true);
+        return;
+    }
+    begin(a);
+}
+
+static void activate(int32_t id)
+{
+    switch (id) {
+    case C_POWER:    g.power_open = !g.power_open; break;
+    case C_RESTART:  system_reboot(); break;
+    case C_SHUTDOWN: system_shutdown(); break;
+    case C_NEW:      show_create(); break;
+    case C_SIGNIN:   do_signin(); break;
+    case C_CREATE:   do_create(); break;
+    case C_CANCEL:
+    case C_CLOSE:    if (!first_account()) show_signin(); break;
+    default: break;
+    }
 }
 
 /* ------------------------------------------------------------- input */
 
+static field_t *focused_field(void)
+{
+    switch (g.focus) {
+    case C_PASSWORD: return &g.pw;
+    case C_NAME:     return &g.name;
+    case C_NEWPW:    return &g.npw;
+    case C_NEWPW2:   return &g.npw2;
+    default:         return NULL;
+    }
+}
+
+static void field_type(field_t *f, char ch)
+{
+    if (f == &g.name) {
+        /* Account names are lower-case ASCII; type the rest as it will be. */
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                  ch == '_' || ch == '-';
+        if (!ok || f->len >= ACCOUNT_NAME_MAX) return;
+    }
+    if (f->len + 1u >= sizeof(f->buf)) return;
+    f->buf[f->len++] = ch;
+    f->buf[f->len] = '\0';
+}
+
+static void field_backspace(field_t *f)
+{
+    if (f->len) f->buf[--f->len] = '\0';
+}
+
 #define KEY_WORDS (65536u / 64u)
 static uint64_t g_key_down[KEY_WORDS];
-static bool key_edge(uint16_t kc, bool pressed) {
+
+/* true for a press that is not a repeat of a held key. */
+static bool key_edge(uint16_t kc, bool pressed)
+{
     uint64_t m = 1ULL << (kc & 63u);
     bool was = (g_key_down[kc >> 6] & m) != 0;
-    if (pressed) g_key_down[kc >> 6] |= m; else g_key_down[kc >> 6] &= ~m;
+    if (pressed) g_key_down[kc >> 6] |= m;
+    else g_key_down[kc >> 6] &= ~m;
     return pressed && !was;
 }
 
-typedef struct { int x, y; bool down, clicked; } mouse_t;
-static void mouse_poll(mouse_t *m) {
-    m->clicked = false;
-    input_mouse_event_t ev;
-    /* Raw mouse events are relative: the x/y fields are int16 deltas
-     * (matches WindowManager's non-absolute path). Accumulate + clamp. */
-    while (input_read_mouse(&ev) > 0) {
-        if ((ev.flags & INPUT_MOUSE_FLAG_ABSOLUTE) != 0u) {
-            m->x = (int)(((long)ev.x * (long)(g_w - 1)) / (long)INPUT_MOUSE_ABS_MAX);
-            m->y = (int)(((long)ev.y * (long)(g_h - 1)) / (long)INPUT_MOUSE_ABS_MAX);
-        } else {
-            m->x += (int)(int16_t)ev.x;
-            m->y += (int)(int16_t)ev.y;
-        }
-        if (m->x < 0) m->x = 0; else if (m->x > g_w - 1) m->x = g_w - 1;
-        if (m->y < 0) m->y = 0; else if (m->y > g_h - 1) m->y = g_h - 1;
-        bool now = (ev.buttons & INPUT_MOUSE_BTN_LEFT) != 0;
-        if (now && !m->down) m->clicked = true;
-        m->down = now;
-    }
+static void focus_cycle(bool back)
+{
+    static const int32_t signin[] = { C_LIST, C_PASSWORD };
+    static const int32_t create[] = { C_NAME, C_NEWPW, C_NEWPW2 };
+    const int32_t *ring = g.view == VIEW_SIGNIN ? signin : create;
+    int32_t n = g.view == VIEW_SIGNIN ? 2 : 3;
+    int32_t at = 0;
+    for (int32_t i = 0; i < n; ++i)
+        if (ring[i] == g.focus) at = i;
+    at = (at + (back ? n - 1 : 1)) % n;
+    g.focus = ring[at];
 }
 
-/* the shared cursor asset (white RGBA, alpha = coverage) */
-static uint32_t *g_cursor_px;
-static int       g_cursor_w, g_cursor_h, g_cursor_tried;
+static void on_key(const input_keyboard_event_t *ev)
+{
+    bool enter = ev->ascii == '\r' || ev->ascii == '\n' || ev->keycode == KEY_ENTER;
+    bool esc = ev->ascii == 27 || ev->keycode == KEY_ESC;
+    bool tab = ev->ascii == '\t' || ev->keycode == KEY_TAB;
+    bool back = ev->ascii == 8 || ev->ascii == 127 || ev->keycode == KEY_BACKSPACE;
+    bool shift = (ev->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
 
-static uint32_t *load_png_rgba(const char *path, int *w, int *h) {
-    file_stat_t st;
-    if (file_stat(path, &st) < 0 || !st.exists || st.is_dir || st.size == 0 ||
-        st.size > 4u * 1024u * 1024u)
-        return NULL;
-    int32_t fd = file_open(path, 0);
-    if (fd < 0) return NULL;
-    uint8_t *enc = malloc(st.size);
-    if (!enc) { file_close(fd); return NULL; }
-    uint32_t got = 0;
-    while (got < st.size) {
-        int64_t n = file_read(fd, enc + got, st.size - got);
-        if (n <= 0) break;
-        got += (uint32_t)n;
-    }
-    file_close(fd);
-    if (got != st.size) { free(enc); return NULL; }
-    int c;
-    uint8_t *rgba = stbi_load_from_memory(enc, (int)st.size, w, h, &c, 4);
-    free(enc);
-    if (!rgba) return NULL;
-    uint32_t *out = malloc((size_t)(*w) * (size_t)(*h) * 4);
-    if (out)
-        for (int i = 0; i < (*w) * (*h); ++i)
-            out[i] = ((uint32_t)rgba[i*4+3] << 24) | ((uint32_t)rgba[i*4] << 16) |
-                     ((uint32_t)rgba[i*4+1] << 8) | rgba[i*4+2];
-    stbi_image_free(rgba);
-    return out;
-}
-
-/* scaled, tinted blit of a white RGBA sprite (top-left at x,y) */
-static void blit_sprite(const uint32_t *src, int sw, int sh, int x, int y,
-                        int dw, int dh, uint32_t rgb, uint8_t alpha) {
-    if (!src || dw <= 0 || dh <= 0) return;
-    int dnx = dw > 1 ? dw - 1 : 1, dny = dh > 1 ? dh - 1 : 1;
-    for (int j = 0; j < dh; ++j) {
-        int sy = j * (sh - 1) / dny;
-        for (int i = 0; i < dw; ++i) {
-            int sx = i * (sw - 1) / dnx;
-            uint32_t sa = src[sy * sw + sx] >> 24;
-            if (!sa) continue;
-            px(x + i, y + j, rgb, (uint8_t)(sa * alpha / 255u));
-        }
-    }
-}
-
-static void draw_cursor(int x, int y) {
-    if (!g_cursor_tried) {
-        g_cursor_tried = 1;
-        g_cursor_px = load_png_rgba(MD_ICON_DIR "cursor.png", &g_cursor_w, &g_cursor_h);
-    }
-    if (g_cursor_px) {
-        int h = 22, w = g_cursor_h ? g_cursor_w * h / g_cursor_h : h;
-        static const int off[8][2] =
-            { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} };
-        for (int i = 0; i < 8; ++i)
-            blit_sprite(g_cursor_px, g_cursor_w, g_cursor_h,
-                        x + off[i][0], y + off[i][1], w, h,
-                        RGB(0xFF000000u), 220);
-        blit_sprite(g_cursor_px, g_cursor_w, g_cursor_h, x, y, w, h, 0xFFFFFF, 255);
+    if (g.power_open) {
+        if (esc) g.power_open = false;
         return;
     }
-    for (int j = 0; j < 18; ++j) {
-        int span = 18 - j;
-        if (j > 12) span = j - 6;
-        if (span < 0) span = 0;
-        for (int i = 0; i < span && i < 12; ++i) px(x + i, y + j, 0xFFFFFF, 255);
-        px(x + span, y + j, 0x1A1A1A, 200);
+    if (tab) {
+        focus_cycle(shift);
+        return;
     }
-    for (int i = 0; i < 12; ++i) px(x + i, y, 0x1A1A1A, 200);
-}
 
-/* ------------------------------------------------------------- text field */
-
-typedef struct {
-    char   buf[128];
-    size_t len;
-    bool   hidden;
-} field_t;
-
-static void field_reset(field_t *f, bool hidden) { f->buf[0] = '\0'; f->len = 0; f->hidden = hidden; }
-
-static void field_key(field_t *f, const input_keyboard_event_t *ev) {
-    if (ev->ascii == 8 || ev->ascii == 127) {
-        if (f->len > 0) f->buf[--f->len] = '\0';
-    } else if (ev->ascii >= 32 && ev->ascii < 127 && f->len + 1 < sizeof(f->buf)) {
-        f->buf[f->len++] = (char)ev->ascii;
-        f->buf[f->len] = '\0';
-    }
-}
-
-/* A text field: a box with an underline that turns the accent colour
- * while the field has the keyboard. */
-static void draw_field(int x, int y, int w, int h, const field_t *f, bool focus) {
-    fill_round_rect(x, y, w, h, THEME_RADIUS_SMALL,
-                    RGB(g_theme.surface_alt), 255);
-    fill_rect(x, y + h - (focus ? 2 : 1), w, focus ? 2 : 1,
-              RGB(focus ? g_theme.accent : g_theme.text_dim), 255);
-    int tx = x + 16, ty = y + h / 2;
-    float px_size = THEME_FONT_LARGE;
-    if (f->hidden) {
-        int dots = (int)f->len, dx = tx;
-        for (int i = 0; i < dots && dx < x + w - 16; ++i, dx += 14)
-            fill_circle(dx + 4, ty, 4, RGB(g_theme.text), 255);
-        if (focus)
-            fill_rect(dx + 1, y + 10, 2, h - 22, RGB(g_theme.accent), 255);
+    if (g.view == VIEW_SIGNIN) {
+        if (ev->keycode == KEY_UP) {
+            select_account(g.sel - 1);
+            return;
+        }
+        if (ev->keycode == KEY_DOWN) {
+            select_account(g.sel + 1);
+            return;
+        }
+        if (g.focus == C_LIST) {
+            if (enter) {
+                g.focus = C_PASSWORD;
+                return;
+            }
+            /* Typing goes to the password box. */
+            if (!(ev->ascii >= 32 && ev->ascii < 127) && !back) return;
+            g.focus = C_PASSWORD;
+        }
+        if (enter) {
+            do_signin();
+            return;
+        }
+        if (esc) {
+            field_clear(&g.pw);
+            return;
+        }
     } else {
-        char tmp[130];
-        strncpy(tmp, f->buf, sizeof(tmp) - 1); tmp[sizeof(tmp) - 1] = '\0';
-        draw_text_top(tx, y + (h - (int)px_size - 4) / 2, tmp, px_size,
-                      RGB(g_theme.text));
-        if (focus) {
-            int cw = text_width(tmp, scale_for(px_size));
-            fill_rect(tx + cw + 1, y + 10, 2, h - 22, RGB(g_theme.accent), 255);
+        if (esc) {
+            if (!first_account()) show_signin();
+            return;
+        }
+        if (enter) {
+            if (g.focus == C_NAME) g.focus = C_NEWPW;
+            else if (g.focus == C_NEWPW) g.focus = C_NEWPW2;
+            else do_create();
+            return;
         }
     }
+
+    field_t *f = focused_field();
+    if (!f) return;
+    if (back) field_backspace(f);
+    else if (ev->ascii >= 32 && ev->ascii < 127) field_type(f, (char)ev->ascii);
+    if (g.view == VIEW_CREATE && g.status_error) set_status("", false);
 }
 
-/* ------------------------------------------------------------- screens */
+static void on_press(void)
+{
+    layout();
+    int32_t id = hit_test(g.mx, g.my);
+    g.pressed = id;
+    if (g.power_open && id != C_POWER && id != C_RESTART && id != C_SHUTDOWN) {
+        g.power_open = false;
+        g.pressed = C_NONE;
+        return;
+    }
+    if (id >= C_ROW) {
+        select_account(id - C_ROW);
+        g.focus = C_PASSWORD;
+    } else if (id == C_LIST) {
+        g.focus = C_LIST;
+    } else if (id == C_PASSWORD || id == C_NAME || id == C_NEWPW || id == C_NEWPW2) {
+        g.focus = id;
+    }
+}
 
-typedef enum { SCR_PICK, SCR_PASSWORD, SCR_CREATE } screen_t;
+static void on_release(void)
+{
+    layout();
+    int32_t id = hit_test(g.mx, g.my);
+    int32_t was = g.pressed;
+    g.pressed = C_NONE;
+    if (id == was && id != C_NONE && id < C_ROW) activate(id);
+}
+
+static void on_wheel(int32_t delta)
+{
+    layout();
+    if (g.view != VIEW_SIGNIN || g_count <= L.rows || !in_rect(L.list, g.mx, g.my)) return;
+    int32_t top = (int32_t)g.scroll + (delta > 0 ? -1 : 1);
+    int32_t max = (int32_t)(g_count - L.rows);
+    if (top < 0) top = 0;
+    if (top > max) top = max;
+    g.scroll = (uint32_t)top;
+}
+
+/* Raw mouse events: relative deltas, or absolute 0..INPUT_MOUSE_ABS_MAX
+ * from a tablet. Each one is handled in turn, so a click that comes and
+ * goes within one poll is not lost. Returns whether the pointer moved. */
+static bool poll_mouse(void)
+{
+    bool moved = false;
+    input_mouse_event_t ev;
+    while (input_read_mouse(&ev) > 0) {
+        int32_t x = g.mx, y = g.my;
+        if ((ev.flags & INPUT_MOUSE_FLAG_ABSOLUTE) != 0u) {
+            x = (int32_t)(((int64_t)ev.x * (int64_t)(g_w - 1u)) / (int64_t)INPUT_MOUSE_ABS_MAX);
+            y = (int32_t)(((int64_t)ev.y * (int64_t)(g_h - 1u)) / (int64_t)INPUT_MOUSE_ABS_MAX);
+        } else {
+            x += (int32_t)(int16_t)ev.x;
+            y += (int32_t)(int16_t)ev.y;
+        }
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x > (int32_t)g_w - 1) x = (int32_t)g_w - 1;
+        if (y > (int32_t)g_h - 1) y = (int32_t)g_h - 1;
+        if (x != g.mx || y != g.my) moved = true;
+        g.mx = x;
+        g.my = y;
+
+        bool down = (ev.buttons & INPUT_MOUSE_BTN_LEFT) != 0u;
+        if (down && !g.button_down) on_press();
+        if (!down && g.button_down) on_release();
+        g.button_down = down;
+        if (ev.wheel) on_wheel(ev.wheel);
+    }
+    return moved;
+}
+
+/* ------------------------------------------------------------- startup */
+
+static bool update_clock(void)
+{
+    /* A few reads a second keep the seconds honest without an RTC read
+     * every frame. */
+    static uint64_t last_ms;
+    uint64_t now = get_uptime_ms();
+    if (g.clock[0] && now - last_ms < 250u) return false;
+    last_ms = now;
+    rtc_time_t t;
+    if (sys_get_rtc_time(&t) < 0) return false;
+    char next[32];
+    snprintf(next, sizeof(next), "%04u/%02u/%02u %02u:%02u:%02u",
+             (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+             (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second);
+    if (strcmp(next, g.clock) == 0) return false;
+    memcpy(g.clock, next, sizeof(g.clock));
+    return true;
+}
+
+/* The wallpaper, cover-fitted to the screen as the desktop shows it. */
+static void load_wallpaper(void)
+{
+    uint32_t iw = 0u, ih = 0u;
+    uint32_t *img = wm_assets_load_png(WALLPAPER_PATH, &iw, &ih);
+    if (!img) return;
+    g_wall = malloc((size_t)g_w * g_h * 4u);
+    if (g_wall) {
+        wm_canvas_t c;
+        wm_canvas_init(&c, g_wall, g_w, g_h, g_w);
+        uint32_t dw, dh;
+        if ((uint64_t)g_w * ih >= (uint64_t)g_h * iw) {
+            dw = g_w;
+            dh = (uint32_t)(((uint64_t)ih * g_w + iw - 1u) / iw);
+        } else {
+            dh = g_h;
+            dw = (uint32_t)(((uint64_t)iw * g_h + ih - 1u) / ih);
+        }
+        wm_canvas_fill(&c, (wm_rect_t){ 0, 0, g_w, g_h }, th()->bg);
+        wm_canvas_blit_scaled(&c, (wm_rect_t){ ((int32_t)g_w - (int32_t)dw) / 2,
+                                               ((int32_t)g_h - (int32_t)dh) / 2, dw, dh },
+                              img, iw, ih, 255u, 0u);
+    }
+    free(img);
+}
 
 int _start(void);
 
-int _start(void) {
-    /* The theme the window manager will come up in, from the same files. */
-    theme_load_desktop(&g_theme);
+int _start(void)
+{
+    /* The shell's theme, from the files the window manager reads. */
+    wm_theme_set_defaults(&g_wt);
+    (void)wm_theme_load(&g_wt, THEME_SHIPPED);
+    (void)wm_theme_load(&g_wt, THEME_USER);
 
     g_fb = (uint32_t *)sys_get_display_framebuffer();
-    g_w = (int)get_display_width();
-    g_h = (int)get_display_height();
-    if (!g_fb || g_w <= 0 || g_h <= 0) {
+    g_w = get_display_width();
+    g_h = get_display_height();
+    g_scene = (g_fb && g_w && g_h) ? malloc((size_t)g_w * g_h * 4u) : NULL;
+    if (!g_scene) {
         for (;;) sleep_ms(1000);
     }
 
-    font_load();
-    compose_wallpaper();
-    db_load_users();
+    if (!wm_font_init(&g_font, FONT_PATH)) (void)wm_font_init(&g_font, FONT_PATH_ALT);
+    load_wallpaper();
+    g_logo = wm_assets_load_png(LOGO_PATH, &g_logo_w, &g_logo_h);
 
-    if (try_autologin()) { /* never returns */ }
+    memset(&g, 0, sizeof(g));
+    g.mx = (int32_t)g_w / 2;
+    g.my = (int32_t)g_h / 2;
+    (void)update_clock();
 
-    screen_t scr = (g_user_count == 0) ? SCR_CREATE : SCR_PICK;
-    int      sel = -1;                 /* selected user index for SCR_PASSWORD */
-    field_t  fpw;   field_reset(&fpw, true);
-    field_t  fname; field_reset(&fname, false);
-    field_t  fpw2;  field_reset(&fpw2, true);
-    int      create_focus = 0;         /* 0 name, 1 pw, 2 confirm */
-    char     status[128]; status[0] = '\0';
-    uint32_t fail_count = 0;
-    uint64_t lock_until = 0;
+    g_count = accounts_load(g_accounts, ACCOUNTS_MAX);
+    g.sel = 0;
+    try_autologin();
 
-    mouse_t mouse = { g_w / 2, g_h / 2, false, false };
+    /* No account yet: making one is the only way on. */
+    g.sel = g_count ? 0 : -1;
+    if (g_count) show_signin();
+    else show_create();
 
     for (;;) {
-        /* ---- input ---- */
-        mouse_poll(&mouse);
+        int32_t old_x = g.mx, old_y = g.my;
 
         input_keyboard_event_t ev;
         while (input_read_keyboard(&ev) > 0) {
-            if (!ev.pressed) { key_edge(ev.keycode, false); continue; }
+            if (!ev.pressed) {
+                (void)key_edge(ev.keycode, false);
+                continue;
+            }
             if (!key_edge(ev.keycode, true)) continue;
-
-            if (scr == SCR_PASSWORD) {
-                if (ev.ascii == 27) { scr = SCR_PICK; status[0] = '\0'; field_reset(&fpw, true); }
-                else if (ev.ascii == '\r' || ev.ascii == '\n') {
-                    if (get_uptime_ms() < lock_until) continue;
-                    uint32_t uid = 1000;
-                    if (verify_password(g_users[sel].name, fpw.buf, &uid)) {
-                        paint_backdrop();
-                        if (g_font_ok) {
-                            char msg[96];
-                            snprintf(msg, sizeof(msg), "ようこそ、%s さん", g_users[sel].name);
-                            float sc = scale_for(26.0f);
-                            draw_text((g_w - text_width(msg, sc)) / 2, g_h / 2, msg, sc, 0xFFFFFF);
-                        }
-                        draw_present();
-                        start_session(g_users[sel].name, uid); /* never returns */
-                    }
-                    fail_count++;
-                    uint32_t secs = 1u << (fail_count < 5 ? fail_count : 5);
-                    lock_until = get_uptime_ms() + (uint64_t)secs * 1000u;
-                    snprintf(status, sizeof(status), "パスワードが違います。%u 秒後に再試行できます。", secs);
-                    field_reset(&fpw, true);
-                } else field_key(&fpw, &ev);
-            } else if (scr == SCR_CREATE) {
-                if (ev.ascii == 27 && g_user_count > 0) { scr = SCR_PICK; status[0] = '\0'; }
-                else if (ev.ascii == '\t') { create_focus = (create_focus + 1) % 3; }
-                else if (ev.ascii == '\r' || ev.ascii == '\n') {
-                    if (create_focus < 2) { create_focus++; }
-                    else {
-                        if (fname.len == 0 || strchr(fname.buf, ':') || strchr(fname.buf, '\n')) {
-                            strncpy(status, "ユーザー名が無効です。", sizeof(status) - 1);
-                        } else if (fpw.len == 0) {
-                            strncpy(status, "パスワードを入力してください。", sizeof(status) - 1);
-                        } else if (strcmp(fpw.buf, fpw2.buf) != 0) {
-                            strncpy(status, "パスワードが一致しません。", sizeof(status) - 1);
-                        } else {
-                            uint32_t uid = 1000;
-                            if (create_user(fname.buf, fpw.buf, &uid)) {
-                                paint_backdrop();
-                                draw_present();
-                                start_session(fname.buf, uid); /* never returns */
-                            }
-                            strncpy(status, "ユーザー登録に失敗しました。", sizeof(status) - 1);
-                        }
-                    }
-                } else {
-                    field_t *tgt = create_focus == 0 ? &fname : (create_focus == 1 ? &fpw : &fpw2);
-                    field_key(tgt, &ev);
-                }
-            } else { /* SCR_PICK */
-                if (ev.ascii == '\r' || ev.ascii == '\n') {
-                    if (g_user_count > 0) { sel = 0; scr = SCR_PASSWORD; field_reset(&fpw, true); }
-                }
-            }
+            on_key(&ev);
         }
-
-        /* ---- layout / hit-testing ---- */
-        paint_backdrop();
-
-        /* bottom-left user list (no panel behind the section) */
-        const int row_h = 62, av_r = 22, list_x = 44;
-        int list_bottom = g_h - 52;
-        int hover_row = -1, add_hover = 0;
-
-        if (scr == SCR_PICK || scr == SCR_PASSWORD) {
-            for (uint32_t i = 0; i < g_user_count; ++i) {
-                int ry = list_bottom - (int)(i + 1) * row_h;
-                int rw = 300;
-                bool hov = mouse.x >= list_x - 10 && mouse.x <= list_x - 10 + rw &&
-                           mouse.y >= ry && mouse.y <= ry + row_h - 8;
-                bool active = (scr == SCR_PASSWORD && (int)i == sel);
-                /* The rows sit on the wallpaper, which has no tone to
-                 * contrast against: a translucent surface plate and a dark
-                 * shadow under the name. */
-                if (hov || active) {
-                    fill_round_rect(list_x - 10, ry, rw, row_h - 8,
-                                    (row_h - 8) / 2,
-                                    RGB(g_theme.surface),
-                                    active ? 60 : 34);
-                }
-                uint32_t on_avatar = 0;
-                draw_avatar(list_x + av_r, ry + (row_h - 8) / 2, av_r,
-                            accent_for(i, &on_avatar), on_avatar,
-                            g_users[i].name, 22.0f);
-                if (g_font_ok) {
-                    draw_text_top(list_x + av_r * 2 + 17, ry + (row_h - 8) / 2 - 9,
-                                  g_users[i].name, THEME_FONT_LARGE,
-                                  RGB(0xFF000000u));
-                    draw_text_top(list_x + av_r * 2 + 16, ry + (row_h - 8) / 2 - 10,
-                                  g_users[i].name, THEME_FONT_LARGE, 0xFFFFFF);
-                }
-                if (hov) hover_row = (int)i;
-            }
-            /* "add user" affordance under the list */
-            int ay = list_bottom - (int)(g_user_count + 1) * row_h;
-            bool ah = mouse.x >= list_x - 10 && mouse.x <= list_x - 10 + 300 &&
-                      mouse.y >= ay && mouse.y <= ay + row_h - 8;
-            if (ah) fill_round_rect(list_x - 10, ay, 300, row_h - 8, (row_h - 8) / 2,
-                                    RGB(g_theme.surface), 34);
-            fill_circle(list_x + av_r, ay + (row_h - 8) / 2, av_r,
-                        RGB(g_theme.surface_alt), 255);
-            if (g_font_ok) {
-                float sc = scale_for(26.0f);
-                draw_text(list_x + av_r - text_width("+", sc) / 2,
-                          ay + (row_h - 8) / 2 + 9, "+", sc,
-                          RGB(g_theme.text_dim));
-                draw_text_top(list_x + av_r * 2 + 17, ay + (row_h - 8) / 2 - 8,
-                              "新規ユーザー", THEME_FONT_LARGE,
-                              RGB(0xFF000000u));
-                draw_text_top(list_x + av_r * 2 + 16, ay + (row_h - 8) / 2 - 9,
-                              "新規ユーザー", THEME_FONT_LARGE, 0xFFFFFF);
-            }
-            add_hover = ah ? 1 : 0;
-        }
-
-        /* centred card for password / create */
-        if (scr == SCR_PASSWORD || scr == SCR_CREATE) {
-            int cw = 420, ch = (scr == SCR_CREATE) ? 440 : 312;
-            int cx = (g_w - cw) / 2, cy = (g_h - ch) / 2;
-            /* The dialog: a rounded surface with an outline (this code
-             * has no way to cast a shadow). */
-            fill_round_rect(cx, cy, cw, ch, THEME_RADIUS_LARGE,
-                            RGB(g_theme.surface), 255);
-            stroke_round_rect(cx, cy, cw, ch, THEME_RADIUS_LARGE,
-                              RGB(g_theme.border), 255);
-
-            if (scr == SCR_PASSWORD) {
-                uint32_t on_avatar = 0;
-                draw_avatar(cx + cw / 2, cy + 66, 34,
-                            accent_for((uint32_t)sel, &on_avatar), on_avatar,
-                            g_users[sel].name, 30.0f);
-                if (g_font_ok) {
-                    float ns = scale_for(THEME_FONT_TITLE);
-                    draw_text(cx + (cw - text_width(g_users[sel].name, ns)) / 2, cy + 142,
-                              g_users[sel].name, ns, RGB(g_theme.text));
-                    draw_text_top(cx + 40, cy + 158, "パスワード", THEME_FONT_SMALL,
-                                  RGB(g_theme.text_dim));
-                }
-                draw_field(cx + 40, cy + 178, cw - 80, 56, &fpw, true);
-                if (g_font_ok)
-                    draw_text_top(cx + 40, cy + 244, "Enter でログイン / Esc で戻る",
-                                  THEME_FONT_SMALL, RGB(g_theme.text_dim));
-                if (status[0] && g_font_ok)
-                    draw_text_top(cx + 40, cy + 266, status, THEME_FONT_SMALL,
-                                  RGB(g_theme.danger));
-            } else {
-                if (g_font_ok) {
-                    float ts = scale_for(THEME_FONT_TITLE);
-                    draw_text(cx + (cw - text_width("ようこそ ImplusOS へ", ts)) / 2, cy + 52,
-                              "ようこそ ImplusOS へ", ts, RGB(g_theme.text));
-                    draw_text_top(cx + 40, cy + 66, "最初のユーザーを作成します",
-                                  THEME_FONT_SMALL, RGB(g_theme.text_dim));
-
-                    draw_text_top(cx + 40, cy + 100, "ユーザー名", THEME_FONT_SMALL,
-                                  RGB(g_theme.text_dim));
-                }
-                draw_field(cx + 40, cy + 118, cw - 80, 56, &fname, create_focus == 0);
-                if (g_font_ok) draw_text_top(cx + 40, cy + 184, "パスワード",
-                                             THEME_FONT_SMALL,
-                                             RGB(g_theme.text_dim));
-                draw_field(cx + 40, cy + 202, cw - 80, 56, &fpw, create_focus == 1);
-                if (g_font_ok) draw_text_top(cx + 40, cy + 268, "パスワード（確認）",
-                                             THEME_FONT_SMALL,
-                                             RGB(g_theme.text_dim));
-                draw_field(cx + 40, cy + 286, cw - 80, 56, &fpw2, create_focus == 2);
-
-                /* The one action this screen is asking for: a pill
-                 * button in the accent colour. */
-                int by = cy + 356;
-                bool bhov = mouse.x >= cx + 40 && mouse.x <= cx + cw - 40 &&
-                            mouse.y >= by && mouse.y <= by + 40;
-                uint32_t btn = bhov ? color_mix(g_theme.accent, g_theme.on_accent, THEME_HOVER_PCT)
-                                    : g_theme.accent;
-                fill_round_rect(cx + 40, by, cw - 80, 40, 20, RGB(btn), 255);
-                if (g_font_ok)
-                    draw_text(cx + (cw - text_width("作成してログイン",
-                                                    scale_for(THEME_FONT_BODY))) / 2,
-                              by + 26, "作成してログイン", scale_for(THEME_FONT_BODY),
-                              RGB(g_theme.on_accent));
-                if (status[0] && g_font_ok)
-                    draw_text_top(cx + 40, cy + 406, status, THEME_FONT_SMALL,
-                                  RGB(g_theme.danger));
-
-                if (mouse.clicked && bhov) {
-                    /* synthesize an Enter on the confirm field */
-                    input_keyboard_event_t k = {0};
-                    k.pressed = 1; k.ascii = '\r';
-                    create_focus = 2;
-                    if (fname.len == 0) strncpy(status, "ユーザー名が無効です。", sizeof(status) - 1);
-                    else if (fpw.len == 0) strncpy(status, "パスワードを入力してください。", sizeof(status) - 1);
-                    else if (strcmp(fpw.buf, fpw2.buf) != 0) strncpy(status, "パスワードが一致しません。", sizeof(status) - 1);
-                    else {
-                        uint32_t uid = 1000;
-                        if (create_user(fname.buf, fpw.buf, &uid)) {
-                            paint_backdrop(); draw_present();
-                            start_session(fname.buf, uid);
-                        }
-                        strncpy(status, "ユーザー登録に失敗しました。", sizeof(status) - 1);
-                    }
-                    (void)k;
-                }
-
-                /* field focus by click */
-                if (mouse.clicked) {
-                    if (mouse.y >= cy + 122 && mouse.y < cy + 160) create_focus = 0;
-                    else if (mouse.y >= cy + 194 && mouse.y < cy + 232) create_focus = 1;
-                    else if (mouse.y >= cy + 266 && mouse.y < cy + 304) create_focus = 2;
-                }
-            }
-
-            /* click outside the card (password screen) -> back to picker */
-            if (scr == SCR_PASSWORD && mouse.clicked &&
-                (mouse.x < cx || mouse.x > cx + cw || mouse.y < cy || mouse.y > cy + ch) &&
-                !(mouse.x < list_x - 10 + 300 && mouse.x > list_x - 40)) {
-                scr = SCR_PICK; status[0] = '\0'; field_reset(&fpw, true);
-            }
-        }
-
-        /* clicks on the user list */
-        if (mouse.clicked && (scr == SCR_PICK || scr == SCR_PASSWORD)) {
-            if (hover_row >= 0) {
-                sel = hover_row; scr = SCR_PASSWORD; status[0] = '\0';
-                fail_count = 0; lock_until = 0; field_reset(&fpw, true);
-            } else if (add_hover) {
-                scr = SCR_CREATE; create_focus = 0; status[0] = '\0';
-                field_reset(&fname, false); field_reset(&fpw, true); field_reset(&fpw2, true);
-            }
-        }
-
-        /* header */
-        if (g_font_ok && scr == SCR_PICK) {
-            const char *h1 = "サインイン";
-            draw_text(64, 96, h1, scale_for(30.0f), 0xFFFFFF);
-            draw_text_top(64, 112, "ユーザーを選択してください", 13.0f, 0xF0F0F0);
-        }
-
-        draw_cursor(mouse.x, mouse.y);
-        draw_present();
+        (void)poll_mouse();
+        (void)update_clock();
+        refresh(old_x, old_y);
         sleep_ms(16);
     }
 }

@@ -320,6 +320,73 @@ static const char *sig_name(int sig)
  * (`ud2`, 0f 0b, from __builtin_trap() or a Rust abort) looks the same from
  * outside, so print the bytes too, and the mapping the pc is in. Rare by
  * nature; the first few per process are enough. */
+/* Which guest module holds `pc`, from the dynamic loader's own list:
+ * the program's DT_DEBUG entry points at ld.so's r_debug, whose link_map
+ * chain names every loaded object with its load bias. /proc/self/maps
+ * cannot say -- the kernel copies a private file mapping into anonymous
+ * memory, so no line there carries a path. Guest memory is this process's
+ * memory, read directly; every pointer is range-checked first, since this
+ * runs on a guest that is about to crash. NULL if not found. */
+static bool guest_ptr_ok(uint64_t p, uint64_t len)
+{
+    return p >= 0x10000u && p + len > p && p + len < 0x800000000000ULL;
+}
+
+static const char *guest_module_of(uint64_t pc, uint64_t *bias_out)
+{
+    typedef struct { uint32_t type, flags; uint64_t offset, vaddr, paddr, filesz, memsz, align; } phdr_t;
+    typedef struct { int64_t tag; uint64_t val; } dyn_t;
+    typedef struct lm { uint64_t addr; const char *name; uint64_t ld; struct lm *next, *prev; } lm_t;
+    typedef struct { int32_t version; const lm_t *map; } rdebug_t;
+    *bias_out = 0u;
+    if (!guest_ptr_ok(g_xl_prog_phdr, g_xl_prog_phnum * sizeof(phdr_t))) {
+        return NULL;
+    }
+    const phdr_t *ph = (const phdr_t *)(uintptr_t)g_xl_prog_phdr;
+    const dyn_t *dyn = NULL;
+    for (uint64_t i = 0; i < g_xl_prog_phnum && i < 128u; ++i) {
+        if (ph[i].type == 2u /* PT_DYNAMIC */) {
+            dyn = (const dyn_t *)(uintptr_t)(g_xl_prog_base + ph[i].vaddr);
+        }
+    }
+    const rdebug_t *rd = NULL;
+    for (int i = 0; dyn != NULL && i < 512 && guest_ptr_ok((uint64_t)(uintptr_t)&dyn[i], sizeof(dyn_t)); ++i) {
+        if (dyn[i].tag == 0) break;
+        if (dyn[i].tag == 21 /* DT_DEBUG */) rd = (const rdebug_t *)(uintptr_t)dyn[i].val;
+    }
+    if (rd == NULL || !guest_ptr_ok((uint64_t)(uintptr_t)rd, sizeof(*rd))) {
+        return NULL;
+    }
+    const lm_t *lm = rd->map;
+    for (int n = 0; n < 1024 && lm != NULL && guest_ptr_ok((uint64_t)(uintptr_t)lm, sizeof(*lm)); ++n, lm = lm->next) {
+        /* The object's extent from its own program headers: its ELF header
+         * is at the start of its first segment, which for a shared object
+         * is at the load bias. The program itself is "" in the list. */
+        const uint8_t *eh = (const uint8_t *)(uintptr_t)lm->addr;
+        const phdr_t *p = NULL;
+        uint64_t pn = 0;
+        if (lm->addr == g_xl_prog_base && lm->name != NULL && guest_ptr_ok((uint64_t)(uintptr_t)lm->name, 1) && lm->name[0] == '\0') {
+            p = ph; pn = g_xl_prog_phnum;
+        } else if (guest_ptr_ok(lm->addr, 64) && eh[0] == 0x7f && eh[1] == 'E' && eh[2] == 'L' && eh[3] == 'F') {
+            uint64_t phoff; uint16_t phnum;
+            memcpy(&phoff, eh + 32, 8); memcpy(&phnum, eh + 56, 2);
+            if (guest_ptr_ok(lm->addr + phoff, (uint64_t)phnum * sizeof(phdr_t))) {
+                p = (const phdr_t *)(uintptr_t)(lm->addr + phoff); pn = phnum;
+            }
+        }
+        for (uint64_t i = 0; p != NULL && i < pn && i < 128u; ++i) {
+            if (p[i].type == 1u /* PT_LOAD */ && pc >= lm->addr + p[i].vaddr &&
+                pc < lm->addr + p[i].vaddr + p[i].memsz) {
+                *bias_out = lm->addr;
+                const char *name = lm->name;
+                if (name == NULL || !guest_ptr_ok((uint64_t)(uintptr_t)name, 1)) return "?";
+                return name[0] != '\0' ? name : g_xl_exe_path;
+            }
+        }
+    }
+    return NULL;
+}
+
 static void log_handled_sigill(gthread_t *t, int code)
 {
     static int logged;
@@ -338,6 +405,11 @@ static void log_handled_sigill(gthread_t *t, int code)
     hex[3 * 16 - 1] = '\0';
     xl_log("%s SIGILL (code %d) at pc %lx, handled by the guest: %s",
            g_xl_exe_path, code, pc, hex);
+    uint64_t bias = 0;
+    const char *module = guest_module_of(pc, &bias);
+    if (module != NULL) {
+        xl_log("  in %s + %lx", module, pc - bias);
+    }
 
     static char maps[16384];
     long fd = host_openat(HOST_AT_FDCWD, "/proc/self/maps",

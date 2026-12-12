@@ -91,7 +91,7 @@ bool jit_room(jit_cache_t *jc, size_t code_bytes, size_t meta_bytes)
 
 void *jit_meta_alloc(jit_cache_t *jc, size_t n)
 {
-    n = (n + 15u) & ~(size_t)15u;
+    n = (n + 7u) & ~(size_t)7u;
     if ((size_t)(jc->meta_end - jc->meta_cur) < n) {
         return NULL;
     }
@@ -121,10 +121,8 @@ void jit_insert(jit_cache_t *jc, jit_block_t *b)
     b->hnext = jc->hash[h];
     jc->hash[h] = b;
     jc->blocks[jc->nblocks++] = b;
-    for (unsigned k = 0; k < b->nsegs; ++k) {
-        if (b->seg[k].start < jc->lo_pc) jc->lo_pc = b->seg[k].start;
-        if (b->seg[k].end > jc->hi_pc) jc->hi_pc = b->seg[k].end;
-    }
+    if (b->pc < jc->lo_pc) jc->lo_pc = b->pc;
+    if (b->pc + b->guest_len > jc->hi_pc) jc->hi_pc = b->pc + b->guest_len;
 }
 
 void jit_kill(jit_cache_t *jc, jit_block_t *b)
@@ -146,7 +144,7 @@ void jit_kill(jit_cache_t *jc, jit_block_t *b)
         e->pc = 0;
         e->host = 0;
     }
-    jit_host_patch_jump(b->code, b->redirect);
+    jit_host_patch_jump(b->code, b->code + b->redirect);
 }
 
 jit_block_t *jit_find_host(const jit_cache_t *jc, uint64_t host_pc)
@@ -178,11 +176,8 @@ static void inval_range(uint64_t s, uint64_t e, void *arg)
         if (b->dead || !b->ro) {
             continue;
         }
-        for (unsigned k = 0; k < b->nsegs; ++k) {
-            if (b->seg[k].start < e && b->seg[k].end > s) {
-                jit_kill(jc, b);
-                break;
-            }
+        if (b->pc < e && b->pc + b->guest_len > s) {
+            jit_kill(jc, b);
         }
     }
 }

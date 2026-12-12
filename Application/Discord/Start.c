@@ -4,6 +4,7 @@
 #include "File.h"
 #include "Graphics.h"
 #include "Process.h"
+#include "Session.h"
 #include "XSession.h"
 
 /*
@@ -38,12 +39,13 @@
  * WHERE IT INSTALLS
  *
  * $XDG_CONFIG_HOME/discord holds both the downloaded application and the
- * user's login state, so it goes where Chromium's profile goes: below
- * /home/implus on a root that keeps it across reboots (so the ~200 MB
+ * user's login state, so it goes where Chromium's profile goes: into the
+ * signed-in user's home, which keeps it across reboots (so the ~200 MB
  * download happens once) and can hold symlinks -- Electron's profile lock is
- * Chromium's, three symlinks, and it aborts without them -- and otherwise in
- * the tmpfs /tmp, where it is fetched again on every boot. A FAT32 root (the
- * boot disk, installed or live) holds no symlinks.
+ * Chromium's, three symlinks, and it aborts without them; the FAT32 boot
+ * disk keeps them as "XSym" files. Without a session, or on a home that
+ * cannot hold links, it goes to the tmpfs /tmp instead, where it is fetched
+ * again on every boot (session_profile_env(), API/Source/Session.h).
  *
  * process_spawn_with_arg() takes one argument string that the kernel splits
  * on whitespace into argv[1..] (no quoting -- see LINUX_ARGV_MAX in
@@ -61,13 +63,9 @@
 #define SCREEN_MARGIN_W 40u
 #define SCREEN_MARGIN_H 120u
 
-/* The uid/gid Discord runs as (the "implus" account in /etc/passwd), same as
- * Chromium: Electron refuses to start its sandbox as root. The X server this
- * spawns keeps running as root -- only the client is dropped. */
-#define DISCORD_UID 1000u
-#define DISCORD_GID 1000u
-
-#define DISCORD_PERSISTENT_HOME "/home/implus"
+/* Discord runs as the signed-in user's uid, same as Chromium: Electron
+ * refuses to start its sandbox as root. The X server this spawns keeps
+ * running as root -- only the client is dropped. */
 
 /* Optional: when this file exists its contents (switches, whitespace
  * separated, newlines allowed) are passed to `discord`, which hands them on
@@ -105,43 +103,6 @@ static const char *build_args(void)
     return g_args;
 }
 
-/* mkdir(2) does not distinguish an existing directory in this small native
- * API.  Treat an existing directory as success, but never treat an existing
- * regular file as one. */
-static int32_t ensure_directory(const char *path)
-{
-    if (file_mkdir(path) == 0) {
-        return 1;
-    }
-    file_stat_t st = {0};
-    return file_stat(path, &st) == 0 && st.exists != 0u && st.is_dir != 0u;
-}
-
-/* Whether symlinks can be made in `dir` (see WHERE IT INSTALLS). */
-static int32_t dir_takes_symlinks(const char *dir)
-{
-    file_info_t info = {0};
-    (void)file_get_info(dir, &info, FILE_INFO_WANT_LINKS);
-    return (info.flags & FILE_INFO_LINKS) != 0u;
-}
-
-/* The launcher runs before dropping to uid 1000, so this also works on a
- * newly installed volume which does not yet contain /home. A root that
- * cannot hold the profile -- read-only, or without symlinks -- fails here,
- * before anything is created on it. */
-static int32_t persistent_home_available(void)
-{
-    return dir_takes_symlinks("/") &&
-           ensure_directory("/home") &&
-           dir_takes_symlinks("/home") &&
-           ensure_directory(DISCORD_PERSISTENT_HOME) &&
-           ensure_directory(DISCORD_PERSISTENT_HOME "/.config") &&
-           ensure_directory(DISCORD_PERSISTENT_HOME "/.cache") &&
-           ensure_directory(DISCORD_PERSISTENT_HOME "/.local") &&
-           ensure_directory(DISCORD_PERSISTENT_HOME "/.local/share") &&
-           ensure_directory(DISCORD_PERSISTENT_HOME "/.local/state");
-}
-
 static uint32_t clamp(uint32_t value, uint32_t limit)
 {
     return value > limit ? limit : value;
@@ -149,27 +110,8 @@ static uint32_t clamp(uint32_t value, uint32_t limit)
 
 void _start(void)
 {
-    static const char *const persistent_env[] = {
-        "HOME=/home/implus",
-        "USER=implus",
-        "LOGNAME=implus",
-        "XDG_CACHE_HOME=/home/implus/.cache",
-        "XDG_CONFIG_HOME=/home/implus/.config",
-        "XDG_DATA_HOME=/home/implus/.local/share",
-        "XDG_STATE_HOME=/home/implus/.local/state",
-        NULL,
-    };
-    static const char *const session_env[] = {
-        "HOME=/tmp",
-        "USER=implus",
-        "LOGNAME=implus",
-        "XDG_CACHE_HOME=/tmp/.cache",
-        "XDG_CONFIG_HOME=/tmp/.config",
-        "XDG_DATA_HOME=/tmp/.local/share",
-        "XDG_STATE_HOME=/tmp/.local/state",
-        NULL,
-    };
-    const int32_t persistent = persistent_home_available();
+    /* NULL: the signed-in user's home holds it (see WHERE IT INSTALLS). */
+    const char *const *env = session_profile_env();
 
     uint32_t width = DISCORD_WINDOW_W;
     uint32_t height = DISCORD_WINDOW_H;
@@ -185,10 +127,9 @@ void _start(void)
 
     /* After the X server is up (it keeps running as root), before Discord is
      * spawned: everything Discord starts inherits this. */
-    (void)process_set_credentials(DISCORD_UID, DISCORD_GID);
+    (void)process_set_credentials(session_uid(), session_uid());
 
-    int32_t status = xsession_run_env(&session, DISCORD_PATH, build_args(),
-                                      persistent ? persistent_env : session_env);
+    int32_t status = xsession_run_env(&session, DISCORD_PATH, build_args(), env);
 
     xsession_close(&session);
     process_exit(status < 0 ? 1 : status);

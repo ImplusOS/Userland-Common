@@ -24,6 +24,7 @@ char g_xl_self_path[512];
 char **g_xl_envp;
 uint64_t g_xl_host_hwcap;
 uint64_t g_xl_prog_base;
+uint64_t g_xl_prog_phdr, g_xl_prog_phnum;
 
 #define EI_CLASS 4
 #define EI_DATA 5
@@ -585,6 +586,8 @@ XL_NORETURN void xl_main(uint64_t *sp)
         xl_fatal("%s: %s (%d)", path, why, rc);
     }
     g_xl_prog_base = prog.base;
+    g_xl_prog_phdr = prog.phdr;
+    g_xl_prog_phnum = prog.phnum;
     const elf_image_t *ip = NULL;
     if (prog.interp[0] != '\0') {
         rc = load_elf(prog.interp, &interp, &why);

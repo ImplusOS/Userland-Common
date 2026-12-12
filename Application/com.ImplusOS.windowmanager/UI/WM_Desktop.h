@@ -11,7 +11,9 @@
  * left click that misses every window launches the icon under the cursor.
  *
  * An entry that matches a Start-menu entry is drawn with that entry's icon,
- * which is how a Linux program gets its own artwork onto the desktop.
+ * which is how a Linux program gets its own artwork onto the desktop. A line
+ * of the shipped arrangement with neither a label nor such an entry is for a
+ * program this image lacks, and is left out.
  */
 #define WM_DESKTOP_MAX_ICONS 32u
 

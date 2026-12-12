@@ -65,6 +65,11 @@
 /* ---- engine selection ------------------------------------------------------ */
 
 static int g_engine = -1;   /* 0 JIT, 1 block engine, 2 interpreter */
+
+bool x86_uses_jit(void)
+{
+    return g_engine == 0;
+}
 static bool g_jx_no32;      /* XL_NOJIT32=1: 32-bit code through the interpreter */
 static uint64_t g_jx_fbk32; /* XL_JIT32_FBK=k,k-k,...: these kinds via the interpreter in 32-bit code */
 /* JIT debugging (XL_JIT_DEBUG=<letters>, for telling which part of the JIT
@@ -366,6 +371,19 @@ typedef struct {
     uint64_t pc;                /* guest instruction */
     pf_t pf;
 } jsite_t;
+
+/* The same as a translation keeps it, after its jit_block_t: relative to the
+ * block, which lies in one guest page (but for the end of its last
+ * instruction). The immediates some of them need, 8 bytes each, come first. */
+typedef struct {
+    uint16_t off;               /* host offset / 4 */
+    uint16_t pc;                /* offset from the block's pc */
+    uint8_t kind, sz;
+    uint8_t la, lb, lr, lc;
+    uint16_t imm;               /* lb == LOC_IMM: index of the immediate */
+} jsite_kept_t;
+_Static_assert(sizeof(jsite_kept_t) == 12u, "fault sites stay small");
+_Static_assert(JX_BLOCK_CODE / 4u <= 65536u && JX_MAX_SITES <= 65535u, "jsite_kept_t's fields");
 
 /* SSE instruction for the interpreter, operands predecoded */
 typedef struct {
@@ -688,15 +706,20 @@ static inline uint8_t greg(unsigned low3, uint8_t rex)
 }
 
 /* The 0F 38 / 0F 3A opcodes x86_sse3_body() implements (SSSE3, AES-NI,
- * PCLMULQDQ, the SSE4.1 inserts and extracts): K_SSE. The rest of those
- * maps runs through the interpreter as a whole instruction. */
+ * PCLMULQDQ, SSE4.1 and PCMPGTQ): K_SSE. The rest of those maps runs
+ * through the interpreter as a whole instruction -- and so does PTEST,
+ * which writes EFLAGS (only SP_COMIS is known here to do that). */
 static bool sse3_known(uint8_t map, uint8_t o3)
 {
     if (map == 0x38) {
-        return o3 <= 0x0Bu || (o3 >= 0x1Cu && o3 <= 0x1Eu) || (o3 >= 0xDBu && o3 <= 0xDFu);
+        return o3 <= 0x0Bu || (o3 >= 0x1Cu && o3 <= 0x1Eu) || (o3 >= 0xDBu && o3 <= 0xDFu) ||
+               o3 == 0x10u || o3 == 0x14u || o3 == 0x15u ||
+               (o3 >= 0x20u && o3 <= 0x25u) || (o3 >= 0x28u && o3 <= 0x2Bu) ||
+               (o3 >= 0x30u && o3 <= 0x35u) || (o3 >= 0x37u && o3 <= 0x41u);
     }
-    return o3 == 0x0Fu || (o3 >= 0x14u && o3 <= 0x17u) || o3 == 0x20u || o3 == 0x22u ||
-           o3 == 0x44u || o3 == 0xDFu;
+    return (o3 >= 0x08u && o3 <= 0x0Fu) || (o3 >= 0x14u && o3 <= 0x17u) || o3 == 0x20u ||
+           o3 == 0x21u || o3 == 0x22u || (o3 >= 0x40u && o3 <= 0x42u) || o3 == 0x44u ||
+           o3 == 0xDFu;
 }
 
 /* Decode the instruction at p into d. Returns its length, or 0 when the
@@ -728,8 +751,11 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
         if (b == 0x67 || b == 0x36 || b == 0x26) return 0;
         break;
     }
-    if (!m32 && (*s.p & 0xF0u) == 0x40u) {
-        s.rex = *s.p++;
+    while (!m32 && (*s.p & 0xF0u) == 0x40u) {
+        s.rex = *s.p++;                 /* of several, the last one counts */
+    }
+    if (s.rex != 0u && x86_legacy_prefix(*s.p)) {
+        return 0;                       /* a REX that does not count */
     }
     const uint8_t op = *s.p++;
     const int sz = (s.rex & 8u) ? 8 : (s.p66 ? 2 : 4);
@@ -5049,25 +5075,38 @@ retry:
         goto retry;
     }
 
-    jit_block_t *b = jit_meta_alloc(jc, sizeof(jit_block_t) + (size_t)x->nsites * sizeof(jsite_t));
+    unsigned nimm = 0;
+    for (int k = 0; k < x->nsites; ++k) {
+        nimm += x->sites[k].pf.lb == LOC_IMM;
+    }
+    jit_block_t *b = jit_meta_alloc(jc, sizeof(jit_block_t) + nimm * sizeof(uint64_t) +
+                                        (size_t)x->nsites * sizeof(jsite_kept_t));
     if (b == NULL) {
         jit_flush(jc);
         goto retry;
     }
     memset(b, 0, sizeof(*b));
-    jsite_t *sites = (jsite_t *)(void *)(b + 1);
-    memcpy(sites, x->sites, (size_t)x->nsites * sizeof(jsite_t));
+    uint64_t *imms = (uint64_t *)(void *)(b + 1);
+    jsite_kept_t *kept = (jsite_kept_t *)(void *)(imms + nimm);
+    nimm = 0;
+    for (int k = 0; k < x->nsites; ++k) {
+        const jsite_t *s = &x->sites[k];
+        const pf_t *pf = &s->pf;
+        kept[k] = (jsite_kept_t){ .off = (uint16_t)(s->off / 4u), .pc = (uint16_t)(s->pc - pc),
+                                  .kind = pf->kind, .sz = pf->sz, .la = pf->la, .lb = pf->lb,
+                                  .lr = pf->lr, .lc = pf->lc, .imm = (uint16_t)nimm };
+        if (pf->lb == LOC_IMM) {
+            imms[nimm++] = pf->imm;
+        }
+    }
+    b->nimm = (uint16_t)nimm;
     b->pc = pc;
     b->code = (uint8_t *)x->entry;
     b->code_size = (uint32_t)((uint8_t *)x->a.p - (uint8_t *)x->entry);
     b->ro = ro;
-    b->nsegs = 1;
-    b->seg[0].start = pc;
-    b->seg[0].end = cur;
-    b->nsites = (uint32_t)x->nsites;
-    b->site_size = sizeof(jsite_t);
-    b->sites = sites;
-    b->redirect = redirect;
+    b->guest_len = (uint32_t)(cur - pc);
+    b->nsites = (uint16_t)x->nsites;
+    b->redirect = (uint32_t)(redirect - b->code);
     jc->code_cur = (uint8_t *)(((uintptr_t)x->a.p + 15u) & ~(uintptr_t)15u);
     jit_host_sync(x->entry, x->a.p);
     jit_insert(jc, b);
@@ -5362,10 +5401,12 @@ bool guest_jit_fault(gthread_t *t, void *uc)
         }
     }
     const jit_block_t *b = jit_find_host(jc, hpc);
-    const jsite_t *s = NULL;
+    const jsite_kept_t *s = NULL;
+    const uint64_t *imms = NULL;
     if (b != NULL) {
-        const uint32_t off = (uint32_t)(hpc - (uint64_t)(uintptr_t)b->code);
-        const jsite_t *sites = b->sites;
+        const uint32_t off = (uint32_t)(hpc - (uint64_t)(uintptr_t)b->code) / 4u;
+        imms = (const uint64_t *)(const void *)(b + 1);
+        const jsite_kept_t *sites = (const jsite_kept_t *)(const void *)(imms + b->nimm);
         uint32_t lo = 0, hi = b->nsites;
         while (lo < hi) {
             const uint32_t mid = (lo + hi) / 2u;
@@ -5385,8 +5426,10 @@ bool guest_jit_fault(gthread_t *t, void *uc)
     for (unsigned k = 0; k < 16u; ++k) {
         c->r[k] = *host_uc_reg(uc, HR[k]);
     }
-    c->rip = s->pc;
-    rebuild_flags(c, &s->pf, uc);
+    const pf_t pf = { .kind = s->kind, .sz = s->sz, .la = s->la, .lb = s->lb, .lr = s->lr,
+                      .lc = s->lc, .imm = s->lb == LOC_IMM ? imms[s->imm] : 0u };
+    c->rip = b->pc + s->pc;
+    rebuild_flags(c, &pf, uc);
     return true;
 }
 

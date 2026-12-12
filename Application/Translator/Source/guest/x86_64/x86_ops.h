@@ -175,6 +175,14 @@ int x86_run32(gthread_t *t);
 int x86_run_interp(gthread_t *t);
 int x86_run_blocks(gthread_t *t);
 int x86_run_jit(gthread_t *t);
+bool x86_uses_jit(void);           /* gthread_t.engine holds a jit_cache_t */
 /* Length of the instruction at p (0: not decodable); *ends: it may
  * transfer control. */
 int x86_insn_len(const uint8_t *p, bool *ends);
+
+/* The prefixes other than REX. A REX before one of them does not count. */
+static inline bool x86_legacy_prefix(uint8_t b)
+{
+    return b == 0x66 || b == 0x67 || b == 0xF2 || b == 0xF3 || b == 0xF0 || b == 0x2E ||
+           b == 0x36 || b == 0x3E || b == 0x26 || b == 0x64 || b == 0x65;
+}

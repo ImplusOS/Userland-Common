@@ -1,6 +1,7 @@
 /*
  * SSE, SSE2, SSE3, MMX (the 0F xx opcodes that are not integer instructions),
- * and of the 0F 38 / 0F 3A maps SSSE3, AES-NI and PCLMULQDQ.
+ * and of the 0F 38 / 0F 3A maps SSSE3, SSE4.1, AES-NI, PCLMULQDQ and SSE4.2's
+ * PCMPGTQ and CRC32 (the string compares are not implemented).
  *
  * Floating point runs on the host's FP unit, in the guest's rounding mode
  * (x86_mxcsr_apply loads MXCSR.RC/FZ into the host's control register), and
@@ -18,6 +19,7 @@
  */
 
 #include "x86.h"
+#include "x86_ops.h"
 #include "host.h"
 
 enum { P_NONE, P_66, P_F3, P_F2 };
@@ -472,6 +474,199 @@ static void ssse3_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
     }
 }
 
+/* ROUNDPS/PD/SS/SD: imm bit 2 takes the mode from MXCSR (the host's
+ * FPCR follows it, x86_mxcsr_apply), else bits 1:0 name it. */
+static double round_imm(double v, unsigned imm)
+{
+    if ((imm & 4u) != 0u) {
+        return __builtin_rint(v);
+    }
+    switch (imm & 3u) {
+    case 0: return __builtin_roundeven(v);
+    case 1: return __builtin_floor(v);
+    case 2: return __builtin_ceil(v);
+    default: return __builtin_trunc(v);
+    }
+}
+
+/* SSE4.1 (and SSE4.2's PCMPGTQ) in the 0F 38 map, 66 prefix. CPUID does not
+ * report SSE4.1 -- software that checks keeps to its SSSE3 paths -- but it
+ * does report PCLMULQDQ (when the host has PMULL), and no real CPU has that
+ * without SSE4.1 and SSE4.2, so code that checks only for CLMUL uses them:
+ * FFmpeg's CLMUL CRC (libffmpeg.so in Electron) runs a PBLENDVB, and
+ * Discord's renderer died of it (SIGILL, status 132) right after login,
+ * when the gateway said HELLO. Returns 1 when `op` is not one of them. */
+static int sse41_38(insn_t *i, uint8_t op)
+{
+    x86cpu_t *c = i->c;
+    xmm_t *G = &c->xmm[i->reg];
+    xmm_t s, r;
+    switch (op) {
+    case 0x10: case 0x14: case 0x15: {  /* PBLENDVB BLENDVPS BLENDVPD: mask in XMM0 */
+        load_xe(i, &s, 16);
+        const xmm_t m = c->xmm[0];
+        r = *G;
+        if (op == 0x10) {
+            for (int k = 0; k < 16; ++k) if ((m.b[k] & 0x80u) != 0u) r.b[k] = s.b[k];
+        } else if (op == 0x14) {
+            for (int k = 0; k < 4; ++k) if ((m.d[k] >> 31) != 0u) r.d[k] = s.d[k];
+        } else {
+            for (int k = 0; k < 2; ++k) if ((m.q[k] >> 63) != 0u) r.q[k] = s.q[k];
+        }
+        *G = r;
+        return 0;
+    }
+    case 0x17: {    /* PTEST: ZF = !(G & E), CF = !(~G & E), the rest clear */
+        load_xe(i, &s, 16);
+        uint64_t f = 0;
+        if (((G->q[0] & s.q[0]) | (G->q[1] & s.q[1])) == 0u) f |= F_ZF;
+        if (((~G->q[0] & s.q[0]) | (~G->q[1] & s.q[1])) == 0u) f |= F_CF;
+        x86_set_flags(c, f);
+        return 0;
+    }
+    case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:   /* PMOVSX */
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { /* PMOVZX */
+        static const int src_bytes[6] = { 8, 4, 2, 8, 4, 8 };
+        const int k = op & 7;
+        const bool sx = op < 0x30;
+        load_xe(i, &s, src_bytes[k]);
+        memset(&r, 0, sizeof(r));
+        switch (k) {
+        case 0: for (int j = 0; j < 8; ++j) r.w[j] = sx ? (uint16_t)(int16_t)s.sb[j] : s.b[j]; break;
+        case 1: for (int j = 0; j < 4; ++j) r.d[j] = sx ? (uint32_t)(int32_t)s.sb[j] : s.b[j]; break;
+        case 2: for (int j = 0; j < 2; ++j) r.q[j] = sx ? (uint64_t)(int64_t)s.sb[j] : s.b[j]; break;
+        case 3: for (int j = 0; j < 4; ++j) r.d[j] = sx ? (uint32_t)(int32_t)s.sw[j] : s.w[j]; break;
+        case 4: for (int j = 0; j < 2; ++j) r.q[j] = sx ? (uint64_t)(int64_t)s.sw[j] : s.w[j]; break;
+        default: for (int j = 0; j < 2; ++j) r.q[j] = sx ? (uint64_t)(int64_t)s.sd[j] : s.d[j]; break;
+        }
+        *G = r;
+        return 0;
+    }
+    case 0x2A:      /* MOVNTDQA: a load (the hint is meaningless here) */
+        if (i->mod == 3) return X86_UD(i);
+        load_xe(i, G, 16);
+        return 0;
+    default:
+        break;
+    }
+    if (!((op >= 0x28 && op <= 0x2B) || op == 0x37 || (op >= 0x38 && op <= 0x41))) {
+        return 1;
+    }
+    load_xe(i, &s, 16);
+    const xmm_t a = *G;
+    memset(&r, 0, sizeof(r));
+    switch (op) {
+    case 0x28:      /* PMULDQ */
+        r.sq[0] = (int64_t)a.sd[0] * s.sd[0];
+        r.sq[1] = (int64_t)a.sd[2] * s.sd[2];
+        break;
+    case 0x29: for (int k = 0; k < 2; ++k) r.q[k] = a.q[k] == s.q[k] ? ~0ull : 0u; break;   /* PCMPEQQ */
+    case 0x37: for (int k = 0; k < 2; ++k) r.q[k] = a.sq[k] > s.sq[k] ? ~0ull : 0u; break;  /* PCMPGTQ */
+    case 0x2B:      /* PACKUSDW */
+        for (int k = 0; k < 4; ++k) {
+            r.w[k] = sat_u16(a.sd[k]);
+            r.w[4 + k] = sat_u16(s.sd[k]);
+        }
+        break;
+    case 0x38: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] < s.sb[k] ? a.sb[k] : s.sb[k]; break; /* PMINSB */
+    case 0x39: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] < s.sd[k] ? a.sd[k] : s.sd[k]; break;  /* PMINSD */
+    case 0x3A: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] < s.w[k] ? a.w[k] : s.w[k]; break;      /* PMINUW */
+    case 0x3B: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] < s.d[k] ? a.d[k] : s.d[k]; break;      /* PMINUD */
+    case 0x3C: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] > s.sb[k] ? a.sb[k] : s.sb[k]; break; /* PMAXSB */
+    case 0x3D: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] > s.sd[k] ? a.sd[k] : s.sd[k]; break;  /* PMAXSD */
+    case 0x3E: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] > s.w[k] ? a.w[k] : s.w[k]; break;      /* PMAXUW */
+    case 0x3F: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] > s.d[k] ? a.d[k] : s.d[k]; break;      /* PMAXUD */
+    case 0x40: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] * s.d[k]; break;                        /* PMULLD */
+    default: {      /* 0x41 PHMINPOSUW: the smallest word of E and its index */
+        unsigned at = 0;
+        for (unsigned k = 1; k < 8; ++k) if (s.w[k] < s.w[at]) at = k;
+        r.w[0] = s.w[at];
+        r.w[1] = (uint16_t)at;
+        break;
+    }
+    }
+    *G = r;
+    return 0;
+}
+
+/* SSE4.1 in the 0F 3A map, 66 prefix (see sse41_38). 1 when not one. */
+static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
+{
+    x86cpu_t *c = i->c;
+    xmm_t *G = &c->xmm[i->reg];
+    xmm_t s, r;
+    switch (op) {
+    case 0x08: case 0x09: case 0x0A: case 0x0B: {  /* ROUNDPS ROUNDPD ROUNDSS ROUNDSD */
+        const bool scalar = op >= 0x0A, dbl = (op & 1u) != 0u;
+        load_xe(i, &s, scalar ? (dbl ? 8 : 4) : 16);
+        r = scalar ? *G : s;
+        const int n = scalar ? 1 : (dbl ? 2 : 4);
+        for (int k = 0; k < n; ++k) {
+            if (dbl) r.fd[k] = nanfix_d(round_imm(s.fd[k], imm), s.fd[k], s.fd[k]);
+            else r.f[k] = nanfix_f((float)round_imm((double)s.f[k], imm), s.f[k], s.f[k]);
+        }
+        *G = r;
+        return 0;
+    }
+    case 0x0C: case 0x0D: case 0x0E: {             /* BLENDPS BLENDPD PBLENDW */
+        load_xe(i, &s, 16);
+        r = *G;
+        if (op == 0x0C) {
+            for (int k = 0; k < 4; ++k) if ((imm >> k) & 1u) r.d[k] = s.d[k];
+        } else if (op == 0x0D) {
+            for (int k = 0; k < 2; ++k) if ((imm >> k) & 1u) r.q[k] = s.q[k];
+        } else {
+            for (int k = 0; k < 8; ++k) if ((imm >> k) & 1u) r.w[k] = s.w[k];
+        }
+        *G = r;
+        return 0;
+    }
+    case 0x21: {    /* INSERTPS */
+        const uint32_t v = i->mod == 3 ? c->xmm[i->rm].d[(imm >> 6) & 3u]
+                                       : (uint32_t)mrd(x86_ea(i), 4);
+        r = *G;
+        r.d[(imm >> 4) & 3u] = v;
+        for (int k = 0; k < 4; ++k) if ((imm >> k) & 1u) r.d[k] = 0u;
+        *G = r;
+        return 0;
+    }
+    case 0x40: {    /* DPPS: the sum is ((p0 + p1) + (p2 + p3)), as Intel orders it */
+        load_xe(i, &s, 16);
+        float p[4];
+        for (int k = 0; k < 4; ++k) p[k] = ((imm >> (4 + k)) & 1u) ? fop_f(0x59, G->f[k], s.f[k]) : 0.0f;
+        const float sum = fop_f(0x58, fop_f(0x58, p[0], p[1]), fop_f(0x58, p[2], p[3]));
+        for (int k = 0; k < 4; ++k) r.f[k] = ((imm >> k) & 1u) ? sum : 0.0f;
+        *G = r;
+        return 0;
+    }
+    case 0x41: {    /* DPPD */
+        load_xe(i, &s, 16);
+        double p[2];
+        for (int k = 0; k < 2; ++k) p[k] = ((imm >> (4 + k)) & 1u) ? fop_d(0x59, G->fd[k], s.fd[k]) : 0.0;
+        const double sum = fop_d(0x58, p[0], p[1]);
+        for (int k = 0; k < 2; ++k) r.fd[k] = ((imm >> k) & 1u) ? sum : 0.0;
+        *G = r;
+        return 0;
+    }
+    case 0x42: {    /* MPSADBW */
+        load_xe(i, &s, 16);
+        const unsigned a0 = ((imm >> 2) & 1u) * 4u, b0 = (imm & 3u) * 4u;
+        for (unsigned j = 0; j < 8; ++j) {
+            unsigned sum = 0;
+            for (unsigned k = 0; k < 4; ++k) {
+                const int d = (int)G->b[a0 + j + k] - (int)s.b[b0 + k];
+                sum += (unsigned)(d < 0 ? -d : d);
+            }
+            r.w[j] = (uint16_t)sum;
+        }
+        *G = r;
+        return 0;
+    }
+    default:
+        return 1;
+    }
+}
+
 /* The 3-byte opcodes, with ModRM and the immediate already decoded into `i`
  * (map: 0x38 or 0x3A) -- also what the JIT calls for those it does not run
  * natively. */
@@ -482,8 +677,26 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
     xmm_t *G = &c->xmm[i->reg];
     xmm_t s, r;
 
+    if (pfx == P_F2 && map == 0x38 && (op == 0xF0 || op == 0xF1)) {
+        /* CRC32 (SSE4.2, CRC-32C). Not reported either, but every CPU with
+         * PCLMULQDQ -- which is reported -- has it, and code that keys on
+         * the one uses the other (see sse41_38). The result is 32 bits,
+         * zero-extended, whatever the source size. */
+        const int sz = op == 0xF0 ? 1 : REX_W(i) ? 8 : i->p66 ? 2 : 4;
+        const uint64_t v = i->mod == 3 ? x86_rd(c, i->rm, sz, i->rex != 0u)
+                                       : mrd(x86_ea(i), (int)sz);
+        uint32_t crc = (uint32_t)c->r[i->reg];
+        for (int k = 0; k < sz; ++k) {
+            crc ^= (uint8_t)(v >> (8 * k));
+            for (int b = 0; b < 8; ++b) {
+                crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
+            }
+        }
+        c->r[i->reg] = crc;
+        return 0;
+    }
     if (pfx == P_F2 || pfx == P_F3) {
-        return X86_UD(i);       /* CRC32 (SSE4.2) and the like are not reported */
+        return X86_UD(i);
     }
     if (map == 0x38) {
         if (op <= 0x0Bu || (op >= 0x1Cu && op <= 0x1Eu)) {
@@ -519,8 +732,10 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
             *G = r;
             return 0;
         }
-        default:
-            return X86_UD(i);
+        default: {
+            const int rc = sse41_38(i, op);
+            return rc == 1 ? X86_UD(i) : rc;
+        }
         }
     }
 
@@ -584,8 +799,10 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
         G->d[3] = ((x3 >> 8) | (x3 << 24)) ^ imm;
         return 0;
     }
-    default:
-        return X86_UD(i);
+    default: {
+        const int rc = sse41_3a(i, op, imm);
+        return rc == 1 ? X86_UD(i) : rc;
+    }
     }
 }
 

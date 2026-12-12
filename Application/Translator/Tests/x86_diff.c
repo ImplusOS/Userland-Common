@@ -464,6 +464,103 @@ static void t_ext(void)
     }
 }
 
+/* ---- SSE4.1, PCMPGTQ and CRC32: CPUID does not report them, but code that
+ * keys on PCLMULQDQ (which it does report) uses them -- see sse41_38 in
+ * x86_sse.c. Register and memory forms (the memory forms of PMOVSX/ZX,
+ * ROUNDSS/SD, INSERTPS and CRC32 read exactly their size), xmm0 as the
+ * implicit blend mask, every immediate that matters. ---- */
+
+/* x = A (xmm2), y = B (xmm3), mask M in xmm0 */
+#define XBV(insn) do { register v2q x __asm__("xmm2") = A; register v2q y __asm__("xmm3") = B; \
+    register v2q m __asm__("xmm0") = M; __asm__ volatile(insn " %%xmm0, %1, %0" : "+x"(x) : "x"(y), "x"(m)); \
+    pxi(insn, 0, A, B, x); } while (0)
+#define XBVM(insn) do { register v2q x __asm__("xmm9") = A; register v2q m __asm__("xmm0") = M; \
+    __asm__ volatile(insn " %%xmm0, %1, %0" : "+x"(x) : "m"(B), "x"(m)); pxi(insn "-m", 0, A, B, x); } while (0)
+/* PTEST: every arithmetic flag set (or clear) before, ZF and CF after. The
+ * SDM clears AF, OF, PF and SF, which this translator does, but Rosetta
+ * leaves them as they were, so only ZF and CF are compared. */
+#define XPT(insn, pre) do { u64 f; v2q x = A, y = B; __asm__ volatile("pushq %3\n\tpopfq\n\t" insn " %2, %1\n\tpushfq\n\tpopq %0" \
+    : "=&r"(f) : "x"(x), "x"(y), "r"((u64)(pre)) : "cc", "memory"); v2q r = { (long long)(f & 0x41), 0 }; \
+    pxi(insn, (pre), A, B, r); } while (0)
+#define XPTM(insn) do { u64 f; v2q x = A; __asm__ volatile("pushq $0x8d5\n\tpopfq\n\t" insn " %2, %1\n\tpushfq\n\tpopq %0" \
+    : "=&r"(f) : "x"(x), "m"(B) : "cc", "memory"); v2q r = { (long long)(f & 0x41), 0 }; \
+    pxi(insn "-m", 0, A, B, r); } while (0)
+/* a memory source of exactly sizeof(T) bytes, the low ones of B */
+#define XMS(insn, T) do { v2q x = A; T v = (T)B[0]; __asm__ volatile(insn " %1, %0" : "+x"(x) : "m"(v)); \
+    pxi(insn "-m", 0, A, B, x); } while (0)
+#define M_ROUNDPS(i) XI("roundps", i)
+#define M_ROUNDPD(i) XI("roundpd", i)
+#define M_ROUNDSS(i) XI("roundss", i)
+#define M_ROUNDSD(i) XI("roundsd", i)
+#define M_ROUNDSSM(i) do { v2q x = A; unsigned v = (unsigned)B[0]; __asm__ volatile("roundss $" #i ", %1, %0" : "+x"(x) : "m"(v)); \
+    pxi("roundss-m", (i), A, B, x); } while (0);
+#define M_BLENDPS(i) XI("blendps", i)
+#define M_BLENDPD(i) XI("blendpd", i)
+#define M_INSERTPS(i) XI("insertps", i)
+#define M_INSERTPSM(i) do { v2q x = A; unsigned v = (unsigned)(B[1] >> 32); __asm__ volatile("insertps $" #i ", %1, %0" : "+x"(x) : "m"(v)); \
+    pxi("insertps-m", (i), A, B, x); } while (0);
+#define M_MPSADBW(i) XI("mpsadbw", i)
+#define XCRC(insn, ma, mb, T) do { u64 c_ = (u64)A[0]; T v_ = (T)B[0]; __asm__ volatile(insn " %" mb "1, %" ma "0" : "+r"(c_) : "r"(v_)); \
+    v2q r = { (long long)c_, 0 }; pxi(insn, 0, A, B, r); } while (0)
+#define XCRCM(insn, ma, T) do { u64 c_ = (u64)A[0]; T v_ = (T)B[0]; __asm__ volatile(insn " %1, %" ma "0" : "+r"(c_) : "m"(v_)); \
+    v2q r = { (long long)c_, 0 }; pxi(insn "-m", 0, A, B, r); } while (0)
+
+static void t_sse41(void)
+{
+    static const u64 lanes[][2] = {
+        { 0x0123456789abcdefUL, 0xfedcba9876543210UL }, { 0x8000ffff7fff0001UL, 0x00ff80017ffe8000UL },
+        { 0x80808080807f7f7fUL, 0x0001ff00fe02fd03UL }, { 0x7fffffff80000000UL, 0xffffffff00000001UL },
+        { 0xffffffffffffffffUL, 0x0000000000000000UL }, { 0x8f0e8d0c8b0a8908UL, 0x0706050403020100UL },
+        /* floats: 1.5 -2.5 0.5 -0.49999997 / 2.5 -1.5 (doubles) / 1e10 -3.75 7.5 -0.0 / NaN-ish, denormal */
+        { 0xc02000003fc00000UL, 0xbeffffff3f000000UL }, { 0x4004000000000000UL, 0xbff8000000000000UL },
+        { 0xc0700000501502f9UL, 0x8000000040f00000UL }, { 0x7fa000007fc00001UL, 0x00000001ff800000UL },
+        { 0x3ff0000000000001UL, 0xc00c000000000000UL }, { 0x4330000000000001UL, 0x7ff4000000000000UL },
+    };
+    const unsigned NL = sizeof(lanes) / sizeof(lanes[0]);
+    for (unsigned i = 0; i < NL; ++i) for (unsigned k = 0; k < NL; k += 4) {
+        const unsigned j = (i + k + 1) % NL;
+        const v2q A = { (long long)lanes[i][0], (long long)lanes[i][1] };
+        const v2q B = { (long long)lanes[j][0], (long long)lanes[j][1] };
+        const v2q M = { (long long)lanes[(i + 5) % NL][1], (long long)lanes[(j + 2) % NL][0] };
+        XBV("pblendvb"); XBV("blendvps"); XBV("blendvpd"); XBVM("pblendvb"); XBVM("blendvps"); XBVM("blendvpd");
+        XPT("ptest", 0x8d5); XPT("ptest", 0); XPTM("ptest");
+        XR("pmovsxbw"); XR("pmovsxbd"); XR("pmovsxbq"); XR("pmovsxwd"); XR("pmovsxwq"); XR("pmovsxdq");
+        XR("pmovzxbw"); XR("pmovzxbd"); XR("pmovzxbq"); XR("pmovzxwd"); XR("pmovzxwq"); XR("pmovzxdq");
+        XMS("pmovsxbw", u64); XMS("pmovsxbd", u32); XMS("pmovsxbq", u16); XMS("pmovsxwd", u64);
+        XMS("pmovsxwq", u32); XMS("pmovsxdq", u64); XMS("pmovzxbw", u64); XMS("pmovzxbd", u32);
+        XMS("pmovzxbq", u16); XMS("pmovzxwd", u64); XMS("pmovzxwq", u32); XMS("pmovzxdq", u64);
+        XR("pmuldq"); XR("pcmpeqq"); XR("pcmpgtq"); XR("packusdw"); XR("pminsb"); XR("pminsd");
+        XR("pminuw"); XR("pminud"); XR("pmaxsb"); XR("pmaxsd"); XR("pmaxuw"); XR("pmaxud");
+        XR("pmulld"); XR("phminposuw");
+        XM("pmuldq"); XM("pcmpgtq"); XM("packusdw"); XM("pminsb"); XM("pmaxud"); XM("pmulld");
+        XM("phminposuw"); XM("movntdqa");
+        XH("pmulld"); XH("pminsd"); XH("pmovzxbw"); XHI("blendps", 5); XHI("roundps", 1);
+        I16(M_ROUNDPS, 0) I16(M_ROUNDPD, 0) I16(M_ROUNDSS, 0) I16(M_ROUNDSD, 0)
+        M_ROUNDSSM(0) M_ROUNDSSM(1) M_ROUNDSSM(10) XIM("roundpd", 3) XIM("roundsd", 2)
+        I16(M_BLENDPS, 0) I4(M_BLENDPD, 0) M_MPSADBW(0) M_MPSADBW(1) M_MPSADBW(2) M_MPSADBW(3)
+        M_MPSADBW(4) M_MPSADBW(5) M_MPSADBW(6) M_MPSADBW(7) XIM("mpsadbw", 5)
+        XI("pblendw", 0x00) XI("pblendw", 0x01) XI("pblendw", 0x5a) XI("pblendw", 0xa5) XI("pblendw", 0xff)
+        XI("pblendw", 0x80) XIM("pblendw", 0x3c) XIM("blendps", 9) XIM("blendpd", 2)
+        XI("dpps", 0xff) XI("dpps", 0xf1) XI("dpps", 0x3c) XI("dpps", 0x71) XI("dpps", 0x0f) XI("dpps", 0xf0)
+        XI("dpps", 0x55) XI("dpps", 0xaa) XIM("dpps", 0x7f) XI("dppd", 0x33) XI("dppd", 0x31)
+        XI("dppd", 0x13) XI("dppd", 0x22) XI("dppd", 0x11) XI("dppd", 0x30) XIM("dppd", 0x32)
+        XCRC("crc32b", "k", "b", unsigned char); XCRC("crc32w", "k", "w", unsigned short);
+        XCRC("crc32l", "k", "k", unsigned); XCRC("crc32q", "", "", u64);
+        XCRCM("crc32b", "k", unsigned char); XCRCM("crc32w", "k", unsigned short);
+        XCRCM("crc32l", "k", unsigned); XCRCM("crc32q", "", u64);
+        if (k == 0) {
+            I256(M_INSERTPS) M_INSERTPSM(0x00) M_INSERTPSM(0x10) M_INSERTPSM(0x35) M_INSERTPSM(0xff)
+            {   /* CRC32 of AH (no REX), and r13 */
+                u64 c_ = (u64)A[0];
+                __asm__ volatile("movq %1, %%rax\n\tcrc32b %%ah, %k0" : "+c"(c_) : "r"((u64)B[0]) : "rax");
+                register u64 d_ __asm__("r13") = (u64)A[1];
+                __asm__ volatile("crc32q %1, %0" : "+r"(d_) : "r"((u64)B[1]));
+                v2q r = { (long long)c_, (long long)d_ }; pxi("crc32-ah/r13", 0, A, B, r);
+            }
+        }
+    }
+}
+
 /* ---- conditions read straight after the instruction that set them -------
  * (a translator may evaluate them from the instruction's operands instead
  * of computing EFLAGS): all sixteen with SETcc, then with Jcc, which
@@ -867,6 +964,7 @@ int main(void)
 #endif
     t_shd();
     t_ext();
+    t_sse41();
     ps("done"); nl();
     return 0;
 }

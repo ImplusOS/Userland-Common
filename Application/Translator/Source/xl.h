@@ -304,8 +304,10 @@ extern uint64_t g_xl_host_hwcap;
 #define XL_HWCAP_A64_PMULL (1ULL << 4)
 #define XL_HWCAP_A64_LRCPC  (1ULL << 15)    /* LDAPR */
 #define XL_HWCAP_A64_ILRCPC (1ULL << 26)    /* LDAPUR/STLUR (FEAT_LRCPC2) */
-/* Where the guest program was loaded (its load bias; 0 for a fixed one). */
+/* Where the guest program was loaded (its load bias; 0 for a fixed one),
+ * and where its program headers are in guest memory (AT_PHDR/AT_PHNUM). */
 extern uint64_t g_xl_prog_base;
+extern uint64_t g_xl_prog_phdr, g_xl_prog_phnum;
 
 /* Read-only code (syscall.c): ranges mapped executable and not writable,
  * and a counter bumped on every change to the address space. */

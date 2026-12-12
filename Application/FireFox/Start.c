@@ -3,6 +3,7 @@
 
 #include "File.h"
 #include "Process.h"
+#include "Session.h"
 #include "XSession.h"
 
 /*
@@ -44,10 +45,13 @@
  * Docs/Others/TODO_Chromium_LinuxABI.md.
  *
  * Everything else Firefox wants from the system -- DISPLAY, FONTCONFIG_*,
- * HOME/XDG_* (all /tmp, tmpfs), LANG, and the "do not autolaunch D-Bus"
- * address -- is likewise already covered: the first two by the shared
- * environment xsession_run() builds (API/Source/LinuxEnv.c), the rest by
- * the kernel's generic defaults.
+ * HOME/XDG_*, LANG, and the "do not autolaunch D-Bus" address -- is
+ * likewise already covered: the display and fonts by the shared environment
+ * xsession_run() builds (API/Source/LinuxEnv.c), HOME and the XDG folders
+ * by the signed-in user's session (its profile, ~/.mozilla, then lives in
+ * the user's home; session_profile_env() keeps it in /tmp when the home
+ * cannot hold the profile lock's symlink), the rest by the kernel's
+ * generic defaults.
  *
  * process_spawn_with_arg() takes one argument string that the kernel splits
  * on whitespace into argv[1..] (no quoting -- see LINUX_ARGV_MAX in
@@ -61,11 +65,9 @@
 #define FIREFOX_WINDOW_W 1280u
 #define FIREFOX_WINDOW_H  720u
 
-/* The uid/gid FireFox runs as (the "implus" account in /etc/passwd), same as
- * Chromium: the sandbox refuses to start as root. The X server this spawns
- * keeps running as root -- only the client is dropped. */
-#define FIREFOX_UID 1000u
-#define FIREFOX_GID 1000u
+/* FireFox runs as the signed-in user's uid, same as Chromium: the sandbox
+ * refuses to start as root. The X server this spawns keeps running as
+ * root -- only the client is dropped. */
 
 /* Firefox has no equivalent of Chromium's --window-position/--window-size
  * (there is no window manager in the X instance XSession starts to ask, and
@@ -132,6 +134,8 @@ static const char *build_args(void)
 void _start(void)
 {
     xsession_t session;
+    /* NULL: the signed-in user's home holds the profile. */
+    const char *const *env = session_profile_env();
 
     if (xsession_open(&session,
                       "FireFox",
@@ -142,11 +146,12 @@ void _start(void)
 
     /* After the X server is up (it keeps running as root), before FireFox is
      * spawned: everything FireFox starts inherits this. */
-    (void)process_set_credentials(FIREFOX_UID, FIREFOX_GID);
+    (void)process_set_credentials(session_uid(), session_uid());
 
-    int32_t status = xsession_run(&session,
-                                  FIREFOX_PATH,
-                                  build_args());
+    int32_t status = xsession_run_env(&session,
+                                      FIREFOX_PATH,
+                                      build_args(),
+                                      env);
 
     xsession_close(&session);
     process_exit(status < 0 ? 1 : status);

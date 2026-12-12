@@ -5,6 +5,8 @@
  * x86_64 rt_sigframe layout, arch_prctl and the state of a cloned thread.
  */
 
+#include "jit.h"
+#include "x86_ops.h"
 #include "x86.h"
 #include "host.h"
 
@@ -254,9 +256,21 @@ static void dump_chain(uint64_t sp, uint64_t bp, int size)
     if (n > 0u) xl_log("[dump]   chain:%s", line);
 }
 
+static void dump_jit_use(const gthread_t *t, const jit_cache_t *jc, const char *what)
+{
+    if (jc == NULL) return;
+    xl_log("[dump] tid %d %s JIT cache: %u translations, %lu KiB code, %lu KiB data, %u flushes",
+           t->tid, what, jc->nblocks, (unsigned long)(jc->code_cur - jc->code) >> 10,
+           (unsigned long)(jc->meta_cur - jc->meta) >> 10, jc->flushes);
+}
+
 void guest_dump_thread(gthread_t *t)
 {
     x86cpu_t *c = X86(t);
+    if (x86_uses_jit()) {
+        dump_jit_use(t, t->engine, "64-bit");
+        dump_jit_use(t, t->engine32, "32-bit");
+    }
     if (c->mode32) {
         xl_log("[dump] tid %d in 32-bit code: eip %08lx esp %08lx ebp %08lx eax %lx", t->tid,
                (unsigned long)c->rip, (unsigned long)c->r[RSP], (unsigned long)c->r[RBP],

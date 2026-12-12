@@ -35,6 +35,27 @@ RESOURCE_DIR := Resource
 # mismatch stops the build.
 PROGRAMS_DIR := Programs
 
+# Steam is the other kind: what is staged is only Valve's installer, and
+# the launcher installs Steam into the signed-in user's Wine prefix on its
+# first start (Programs/Steam/Steam.program, read by Start.c). The
+# installer's URL carries no version -- Valve replaces the file in place --
+# so STEAM_SETUP_SHA256 is the build last tested, not a pin: a different
+# file is staged with a warning (the client it installs updates itself from
+# the same CDN, unpinned, on every start anyway). Its icon is cut out of the
+# .exe at build time (Tools/pe_icon.py) rather than committed.
+#
+# Steam's installer and bootstrapper are 32-bit Windows programs, which only
+# the arm64 kernel runs (WoW64 through the translator,
+# Docs/Architecture/Compat_Layers.md section 7.4), so Steam is staged for
+# ARCH=arm64 only; STEAM=0/1 overrides that.
+STEAM ?= $(if $(filter arm64,$(ARCH)),1,0)
+STEAM_SETUP_SHA256 ?= 7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb
+STEAM_SETUP_URL    := https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe
+STEAM_DIR          := $(PROGRAMS_DIR)/Steam
+STEAM_SETUP        := $(STEAM_DIR)/SteamSetup.exe
+STEAM_ICON         := $(STEAM_DIR)/steam.png
+PE_ICON            := ../../../Tools/pe_icon.py
+
 PUTTY_VERSION ?= 0.85
 PUTTY_SHA256  ?= d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87
 PUTTY_URL     := https://the.earth.li/~sgtatham/putty/$(PUTTY_VERSION)/w64/putty.exe
@@ -42,8 +63,8 @@ PUTTY_EXE     := $(PROGRAMS_DIR)/PuTTY/putty.exe
 
 all: $(ELF) programs copy_resources
 
-.PHONY: programs fetch
-programs:
+.PHONY: programs fetch steam
+programs: $(if $(filter 1,$(STEAM)),steam)
 	@set -e; [ -f "$(PUTTY_EXE)" ] && exit 0; \
 	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	echo "fetch: $(PUTTY_URL)"; \
@@ -59,10 +80,32 @@ programs:
 	mv "$$tmp/putty.exe" "$(PUTTY_EXE)"; \
 	echo "fetch: PuTTY $(PUTTY_VERSION) -> $(PUTTY_EXE)"
 
+steam:
+	@set -e; if [ ! -f "$(STEAM_SETUP)" ]; then \
+		tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		echo "fetch: $(STEAM_SETUP_URL)"; \
+		if ! curl -fsSL --retry 3 -o "$$tmp/SteamSetup.exe" "$(STEAM_SETUP_URL)"; then \
+			echo "WARN: could not download SteamSetup.exe; Steam is not staged" >&2; \
+			exit $(if $(FETCH_REQUIRED),1,0); \
+		fi; \
+		got=$$(shasum -a 256 "$$tmp/SteamSetup.exe" 2>/dev/null || sha256sum "$$tmp/SteamSetup.exe"); \
+		got=$${got%% *}; \
+		if [ "$$got" != "$(STEAM_SETUP_SHA256)" ]; then \
+			echo "WARN: SteamSetup.exe is not the build last tested" >&2; \
+			echo "WARN:   got    $$got" >&2; \
+			echo "WARN:   tested $(STEAM_SETUP_SHA256)" >&2; \
+		fi; \
+		mv "$$tmp/SteamSetup.exe" "$(STEAM_SETUP)"; \
+		echo "fetch: SteamSetup.exe -> $(STEAM_SETUP)"; \
+	fi; \
+	if [ ! -f "$(STEAM_ICON)" ] || [ "$(STEAM_SETUP)" -nt "$(STEAM_ICON)" ]; then \
+		python3 -I $(PE_ICON) --size 48 "$(STEAM_SETUP)" "$(STEAM_ICON)"; \
+	fi
+
 # Download again even if a copy is present (after a version bump); unlike
 # the implicit fetch in `all`, a failed download is an error here.
 fetch:
-	rm -f $(PUTTY_EXE)
+	rm -f $(PUTTY_EXE) $(if $(filter 1,$(STEAM)),$(STEAM_SETUP) $(STEAM_ICON))
 	@$(MAKE) --no-print-directory programs FETCH_REQUIRED=1
 
 copy_resources: programs
@@ -72,6 +115,9 @@ copy_resources: programs
 	fi
 	@rm -rf $(BUILD_DIR)/$(PROGRAMS_DIR)
 	@cp -a $(PROGRAMS_DIR) $(BUILD_DIR)/
+	@if [ "$(STEAM)" != 1 ] || [ ! -f "$(STEAM_SETUP)" ]; then \
+		rm -rf $(BUILD_DIR)/$(STEAM_DIR); \
+	fi
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)

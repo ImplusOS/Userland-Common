@@ -34,6 +34,8 @@ typedef struct {
 static desktop_icon_t g_icons[WM_DESKTOP_MAX_ICONS];
 static uint32_t        g_icon_count;
 static int             g_loaded;
+/* g_icons is the shipped arrangement, not the user's. */
+static bool            g_shipped_set;
 
 static wm_icon_kind_t kind_for(const char *label, const char *path,
                                const char *argument)
@@ -105,8 +107,22 @@ void wm_desktop_reload(void)
 {
     g_loaded = 1;
     g_icon_count = 0;
+    g_shipped_set = false;
     if (load_from(ICON_CFG)) return;
+    g_shipped_set = true;
     (void)load_from(ICON_CFG_DEFAULT);
+}
+
+/* The launcher entry behind icon `i`, or -1. `*shown` is false for an icon
+ * the desktop leaves out: one of the shipped set that has no label of its own
+ * and whose program this image does not have -- Steam is on arm64 only. The
+ * user's own arrangement is always drawn as it is. */
+static int32_t icon_app(const wm_state_t *state, uint32_t i, bool *shown)
+{
+    int32_t app = wm_assets_find_app(&state->assets, g_icons[i].path,
+                                     g_icons[i].argument);
+    *shown = !g_shipped_set || g_icons[i].label[0] != '\0' || app >= 0;
+    return app;
 }
 
 /* Columns fill downwards and wrap, the way a desktop has always laid icons
@@ -162,9 +178,13 @@ void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
     if (!state || !canvas) return;
     if (!g_loaded) wm_desktop_reload();
 
+    uint32_t cell = 0u;
     for (uint32_t i = 0; i < g_icon_count; ++i) {
+        bool shown;
+        int32_t app_index = icon_app(state, i, &shown);
+        if (!shown) continue;
         wm_rect_t box, label;
-        icon_cell(state, i, &box, &label);
+        icon_cell(state, cell++, &box, &label);
         if (box.x + (int32_t)box.w > (int32_t)state->compositor.framebuffer_width)
             break;   /* ran out of columns */
 
@@ -172,8 +192,6 @@ void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
          * the Start menu also lists, so a desktop icon gets the program's
          * real icon -- including the one its Linux distribution ships --
          * instead of the generic glyph that used to be the only option. */
-        int32_t app_index = wm_assets_find_app(&state->assets, g_icons[i].path,
-                                               g_icons[i].argument);
         const wm_launcher_app_t *app = app_index >= 0
             ? &state->assets.apps[(uint32_t)app_index] : NULL;
 
@@ -215,9 +233,13 @@ const char *wm_desktop_hit_test(const wm_state_t *state, int32_t x, int32_t y,
     if (argument_out) *argument_out = NULL;
     if (!state) return NULL;
     if (!g_loaded) wm_desktop_reload();
+    uint32_t cell = 0u;
     for (uint32_t i = 0; i < g_icon_count; ++i) {
+        bool shown;
+        (void)icon_app(state, i, &shown);
+        if (!shown) continue;
         wm_rect_t box, label;
-        icon_cell(state, i, &box, &label);
+        icon_cell(state, cell++, &box, &label);
         if (x >= box.x - 8 && x < box.x + (int32_t)box.w + 8 &&
             y >= box.y - 4 && y < label.y + (int32_t)label.h) {
             if (!g_icons[i].path[0]) return NULL;

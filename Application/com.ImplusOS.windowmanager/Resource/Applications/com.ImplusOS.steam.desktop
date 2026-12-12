@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Steam
+Comment=Valve's game store and launcher (the Windows client, run through Wine)
+Comment[ja]=Valveのゲームストア/ランチャー（Windows版をWineで実行）
+Exec=/Userland/Wine/Wine.ELF /Userland/Wine/Programs/Steam/Steam.program
+TryExec=/Userland/Wine/Programs/Steam/SteamSetup.exe
+Icon=/Userland/Wine/Programs/Steam/steam.png
+Categories=Game;
+X-ImplusOS-Linux=true
+X-ImplusOS-Geometry=1024x680

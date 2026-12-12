@@ -24,25 +24,23 @@
 
 #include "xl.h"
 
-#define JIT_MAX_SEGS   4
 #define JIT_HASH_BITS  15
 #define JIT_IBTC_BITS  12
 #define JIT_IBTC_SIZE  (1u << JIT_IBTC_BITS)
 
+/* Kept small: a big program has tens of thousands of these in every thread
+ * (Steam: 1.9 million in all). What the guest's JIT needs to find the guest
+ * instruction behind a fault (`nsites` of its records) follows the struct. */
 typedef struct jit_block {
     uint64_t pc;                /* guest entry */
     uint8_t *code;              /* host entry */
-    uint32_t code_size;         /* bytes, cold stubs included */
-    uint8_t ro;                 /* trusted read-only code (no self check) */
-    uint8_t nsegs;
-    uint8_t dead;
-    uint8_t _pad;
-    uint32_t nsites;            /* fault sites, sorted by host offset */
-    uint32_t site_size;
-    void *sites;
-    uint8_t *redirect;          /* stub: "go back to the dispatcher for pc" */
-    struct { uint64_t start; uint64_t end; } seg[JIT_MAX_SEGS];
     struct jit_block *hnext;
+    uint32_t code_size;         /* bytes, cold stubs included */
+    uint32_t redirect;          /* offset in code: "go back to the dispatcher for pc" */
+    uint32_t guest_len;         /* translated from [pc, pc + guest_len) */
+    uint16_t nsites, nimm;
+    uint8_t ro;                 /* trusted read-only code (no self check) */
+    uint8_t dead;
 } jit_block_t;
 
 typedef struct {

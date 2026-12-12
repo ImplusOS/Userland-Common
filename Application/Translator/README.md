@@ -90,6 +90,9 @@ The x86_64 guest has three engines that compute identical results:
     registers and flags from the host signal context, and the guest gets
     its SIGSEGV on the right instruction with the right state. Every
     instruction does all its memory accesses before writing a register.
+    A translation keeps its sites relative to itself (`jsite_kept_t`, 12
+    bytes each, plus 8 for the few with a 64-bit immediate), after a 48-byte
+    header: they used to take as much memory as the code.
     Once there is a second thread, accesses keep x86's order (TSO). With
     FEAT_LRCPC (the arm64 kernel reports it in `AT_HWCAP`) a general-register
     load is `LDAPR`/`LDAPUR` (acquire) and a store `STLR`/`STLUR`
@@ -152,10 +155,17 @@ dash loop 7.6 / 0.26 s, xkbcomp 0.46 / 0.048 s.
 CPUID describes a Westmere (family 6, model 0x2C) with SSE, SSE2, SSE3 and
 SSSE3, and AES-NI and PCLMULQDQ when the host has AES and PMULL (the arm64
 kernel passes those in `AT_HWCAP` from `ID_AA64ISAR0_EL1`). Not reported:
-SSE4.x, POPCNT, AVX and up. The interpreter also has the SSE4.1 inserts and
-extracts (PINSRB/D/Q, PEXTRB/W/D/Q, EXTRACTPS), unreported: every real CPU
-with AES-NI has SSE4.1, and the AES-NI CTR loops of OpenSSL, BoringSSL and
-ring insert the counter with PINSRD without asking.
+SSE4.x, POPCNT, AVX and up. The interpreter nevertheless has all of SSE4.1
+(the inserts and extracts, PBLENDVB/BLENDVPS/PD, PTEST, PMOVSX/ZX, ROUNDxx,
+DPPS/PD, MPSADBW, the min/max/multiply forms, ...) and SSE4.2's PCMPGTQ and
+CRC32, unreported, because no real CPU with AES-NI or PCLMULQDQ lacks them
+and code keyed on those uses them without asking: the AES-NI CTR loops of
+OpenSSL, BoringSSL and ring insert the counter with PINSRD, and FFmpeg's
+CLMUL CRC (Electron's `libffmpeg.so`) runs a PBLENDVB -- Discord's renderer
+died of it (SIGILL) right after login. The JIT runs most of them through
+the interpreter's helpers (`sse3_known()`); PTEST, which sets flags, takes
+the whole-instruction path. The SSE4.2 string compares (PCMPxSTRx) are not
+implemented.
 
 What the guest's libraries pick depends on this. With AES-NI, TLS stacks
 use the AES-NI/CLMUL code instead of constant-time software AES and GHASH,
@@ -262,7 +272,9 @@ At run time (environment of the translated program):
   again in a fork child (wineserver daemonizes). `XL_DUMP_MATCH=<text>`
   limits it to matching processes. Resolving the addresses: the Wine
   `+loaddll` channel gives the module bases. Each thread's line also lists
-  its most frequent system-call numbers, and `exit_group` dumps the exiting
+  its most frequent system-call numbers and what its JIT caches hold
+  (translations, KiB of code and of data, how often they were emptied), and
+  `exit_group` dumps the exiting
   thread (who called `ExitProcess`, from where).
 - `XL_DUMP_SAMPLE=1` — with `XL_DUMP`: between rounds the watcher samples
   every thread each millisecond and reports per thread how often it was in
@@ -339,7 +351,9 @@ stale CF = 1; plain and LOCKed read-modify-writes on memory, aligned and not; ev
 immediate of the SSE shuffles, every count of the SSE shifts, memory
 operands of the SSE forms the JIT runs natively; SSSE3 in its XMM and MMX
 forms, AES-NI, PCLMULQDQ, the SSE4.1 inserts and extracts, every PALIGNR
-immediate, xmm8-15) prints its results; the same source built for macOS
+immediate, xmm8-15; SSE4.1 with xmm0 as the blend mask, every ROUNDxx,
+BLENDPS/PD, INSERTPS and MPSADBW immediate, DPPS/PD, PCMPGTQ and CRC32 of
+every width) prints its results; the same source built for macOS
 x86_64 and run under Rosetta gives the reference output, and every engine
 must match it line for line. The sources are in `Tests/`:
 
@@ -359,8 +373,8 @@ x86_64-elf-ld -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
 diff <(grep -v ^cmpxchg ref.txt) <(grep -v ^cmpxchg out.txt)
 ```
 
-`-DXD_EXT_ONLY` builds only the 0F 38 / 0F 3A part and the SHLD/SHRD and
-shift-by-CL part (48,613 lines), quick
+`-DXD_EXT_ONLY` builds only the 0F 38 / 0F 3A part (with SSE4.1) and the
+SHLD/SHRD and shift-by-CL part (58,621 lines), quick
 enough to run under each engine (`XL_NOJIT=1`, `XL_NOBLOCKS=1`,
 `XL_JIT_DEBUG=v`) through a serial console; with `XL_JIT_DEBUG=m`, `mr` and
 `vm` it also covers the multi-threaded memory-order forms (and, through the
@@ -377,7 +391,10 @@ cannot, linked against glibc from the Linux runtime stage (`x86_64-elf-gcc
   rewritten under `mprotect`, new code mapped at an old address, SIGALRM
   ending a loop that never leaves its block, and a SIGSEGV whose handler
   checks the registers and flags and fixes the address so the faulting
-  store is retried;
+  store is retried, and REX prefixes that do not count (a REX is ignored
+  unless it is directly in front of the opcode: compilers emit
+  `48 41 FF E2`, `jmp *%r10`, and the Steam client's web helper died of
+  SIGILL on it);
 - `Tests/x86_mt_test.c` -- message passing between threads with no fences,
   in lock step, free-running and with 16-byte SSE stores (aligned and not),
   and LOCKed counters and a CMPXCHG spinlock from four threads. The

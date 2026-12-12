@@ -3,6 +3,7 @@
 
 #include "File.h"
 #include "Process.h"
+#include "Session.h"
 #include "SystemInfo.h"
 #include "XSession.h"
 
@@ -20,7 +21,8 @@
  *
  * DISPLAY=:0, FONTCONFIG_PATH, the D-Bus "refuse immediately" address and
  * the rest of the desktop-stack variables come from the shared environment
- * xsession_run() builds (API/Source/LinuxEnv.c); LANG/LC_ALL, HOME/XDG_*,
+ * xsession_run() builds (API/Source/LinuxEnv.c), and so do HOME and the
+ * XDG folders -- the signed-in user's (API/Source/Session.h); LANG/LC_ALL,
  * SHELL/TERM and LD_LIBRARY_PATH are the kernel's generic defaults for a
  * Linux-ABI process (ProcessManager_Create.c). Nothing Chromium-specific
  * needs to be added to either: the dbus/inotify ERROR lines it prints on
@@ -52,22 +54,23 @@
  *                           instance XSession starts, so Chromium has to be
  *                           told explicitly to fill the mirrored surface.
  *   --user-data-dir=<profile>
- *                           On an installed system this is a profile below
- *                           /home/implus, rather than /tmp.  A browser
- *                           profile is security state: it holds the cookies,
- *                           site permissions and device-bound login state
- *                           that a site uses to recognise a returning user.
- *                           Keeping it in tmpfs made every boot look like a
- *                           first visit, even when the network and the user
- *                           were unchanged.  It takes a filesystem that
- *                           can hold symlinks, though: Chromium's profile
- *                           lock (SingletonLock, SingletonSocket,
- *                           SingletonCookie) is three symlinks, and the
- *                           browser aborts ("Failed to create a
- *                           ProcessSingleton") when it cannot make them.
- *                           FAT32 -- the boot disk, installed or live --
- *                           holds none, so there it deliberately falls back
- *                           to a session-only /tmp profile.
+ *                           The signed-in user's ~/.config/chromium, rather
+ *                           than /tmp.  A browser profile is security state:
+ *                           it holds the cookies, site permissions and
+ *                           device-bound login state that a site uses to
+ *                           recognise a returning user.  Keeping it in tmpfs
+ *                           made every boot look like a first visit, even
+ *                           when the network and the user were unchanged.
+ *                           It takes a filesystem that can hold symlinks,
+ *                           though: Chromium's profile lock (SingletonLock,
+ *                           SingletonSocket, SingletonCookie) is three
+ *                           symlinks, and the browser aborts ("Failed to
+ *                           create a ProcessSingleton") when it cannot make
+ *                           them.  The FAT32 boot disk keeps them as "XSym"
+ *                           files (Drivers/FileSystem/FAT32); only without
+ *                           a session, or on a home that cannot hold them,
+ *                           does it fall back to a session-only /tmp
+ *                           profile (session_profile_env()).
  *   --ignore-gpu-blocklist  turn the GPU process's work on -- but only when
  *                           the kernel reports a real 3D render node (virgl).
  *                           Chromium's software rendering list disables every
@@ -83,8 +86,9 @@
  *                           So the switch is added only for a real GPU; see
  *                           build_args().
  *
- * Chromium runs as uid/gid 1000 (CHROME_UID below): it refuses to start its
- * sandbox as root. The X server it connects to keeps running as root.
+ * Chromium runs as the signed-in user's uid (1000 without a session): it
+ * refuses to start its sandbox as root. The X server it connects to keeps
+ * running as root.
  */
 #define CHROME_PATH "/Userland/Chromium/Resource/chrome"
 
@@ -94,17 +98,12 @@
 #define CHROME_WINDOW_W 1024u
 #define CHROME_WINDOW_H 680u
 
-/* The uid/gid Chromium runs as (the "implus" account in /etc/passwd).
- * Chromium will not start its sandbox as root. */
-#define CHROME_UID 1000u
-#define CHROME_GID 1000u
-
 #define CHROME_BASE_ARGS \
     "--ozone-platform=x11 " \
     "--window-position=0,0 --window-size=1024,680"
 
-#define CHROME_PERSISTENT_HOME    "/home/implus"
-#define CHROME_PERSISTENT_PROFILE CHROME_PERSISTENT_HOME "/.config/chromium"
+/* The profile, inside the user's home -- or for this boot only. */
+#define CHROME_USER_PROFILE       ".config/chromium"
 #define CHROME_SESSION_PROFILE    "/tmp/chrome-profile"
 
 /* Optional: when this file exists its contents (switches and/or URLs,
@@ -135,44 +134,6 @@ static uint32_t cstrlen(const char *s)
         ++n;
     }
     return n;
-}
-
-/* mkdir(2) does not distinguish an existing directory in this small native
- * API.  Treat an existing directory as success, but never treat an existing
- * regular file as one. */
-static int32_t ensure_directory(const char *path)
-{
-    if (file_mkdir(path) == 0) {
-        return 1;
-    }
-    file_stat_t st = {0};
-    return file_stat(path, &st) == 0 && st.exists != 0u && st.is_dir != 0u;
-}
-
-/* Whether symlinks can be made in `dir` (see --user-data-dir above). */
-static int32_t dir_takes_symlinks(const char *dir)
-{
-    file_info_t info = {0};
-    (void)file_get_info(dir, &info, FILE_INFO_WANT_LINKS);
-    return (info.flags & FILE_INFO_LINKS) != 0u;
-}
-
-/* Return the directory tree Chromium should retain across reboots.  The
- * launcher runs before dropping to uid 1000, so this also works on a newly
- * installed volume which does not yet contain /home.  Nothing is created
- * on a filesystem the profile could not live on. */
-static int32_t persistent_profile_available(void)
-{
-    return dir_takes_symlinks("/") &&
-           ensure_directory("/home") &&
-           dir_takes_symlinks("/home") &&
-           ensure_directory(CHROME_PERSISTENT_HOME) &&
-           ensure_directory(CHROME_PERSISTENT_HOME "/.config") &&
-           ensure_directory(CHROME_PERSISTENT_HOME "/.cache") &&
-           ensure_directory(CHROME_PERSISTENT_HOME "/.local") &&
-           ensure_directory(CHROME_PERSISTENT_HOME "/.local/share") &&
-           ensure_directory(CHROME_PERSISTENT_HOME "/.local/state") &&
-           ensure_directory(CHROME_PERSISTENT_PROFILE);
 }
 
 static const char *build_args(const char *profile)
@@ -220,29 +181,17 @@ static const char *build_args(const char *profile)
 void _start(void)
 {
     xsession_t session;
-    const int32_t persistent = persistent_profile_available();
-    const char *profile = persistent ? CHROME_PERSISTENT_PROFILE :
-                                       CHROME_SESSION_PROFILE;
-    static const char *const persistent_env[] = {
-        "HOME=/home/implus",
-        "USER=implus",
-        "LOGNAME=implus",
-        "XDG_CACHE_HOME=/home/implus/.cache",
-        "XDG_CONFIG_HOME=/home/implus/.config",
-        "XDG_DATA_HOME=/home/implus/.local/share",
-        "XDG_STATE_HOME=/home/implus/.local/state",
-        NULL,
-    };
-    static const char *const session_env[] = {
-        "HOME=/tmp",
-        "USER=implus",
-        "LOGNAME=implus",
-        "XDG_CACHE_HOME=/tmp/.cache",
-        "XDG_CONFIG_HOME=/tmp/.config",
-        "XDG_DATA_HOME=/tmp/.local/share",
-        "XDG_STATE_HOME=/tmp/.local/state",
-        NULL,
-    };
+    /* NULL: the signed-in user's home holds the profile. */
+    const char *const *env = session_profile_env();
+    char profile[SESSION_PATH_MAX];
+    if (env == NULL &&
+        !session_user_dir(CHROME_USER_PROFILE, profile, sizeof(profile))) {
+        env = session_tmp_env();
+    }
+    if (env != NULL) {
+        uint32_t n = cstrlen(CHROME_SESSION_PROFILE);
+        for (uint32_t i = 0; i <= n; ++i) profile[i] = CHROME_SESSION_PROFILE[i];
+    }
 
     if (xsession_open(&session, "Chromium", CHROME_WINDOW_W,
                       CHROME_WINDOW_H) < 0) {
@@ -251,10 +200,10 @@ void _start(void)
 
     /* After the X server is up (it keeps running as root), before Chromium
      * is spawned: everything Chromium starts inherits this. */
-    (void)process_set_credentials(CHROME_UID, CHROME_GID);
+    (void)process_set_credentials(session_uid(), session_uid());
 
     int32_t status = xsession_run_env(&session, CHROME_PATH, build_args(profile),
-                                       persistent ? persistent_env : session_env);
+                                       env);
 
     xsession_close(&session);
     process_exit(status < 0 ? 1 : status);

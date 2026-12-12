@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "LinuxEnv.h"
 #include "Process.h"
 
 #define FASTFETCH_PATH "/usr/bin/fastfetch"
@@ -25,7 +26,13 @@ static int32_t wait_for_exit(int32_t pid)
 
 void _start(void)
 {
-    int32_t pid = process_spawn_with_arg(FASTFETCH_PATH, FASTFETCH_ARGS);
+    /* The signed-in user's HOME and XDG folders (none before a login). */
+    static linux_env_t env;
+    linux_env_init(&env);
+    (void)linux_env_add_session(&env);
+    (void)linux_env_load_for_program(&env, FASTFETCH_PATH);
+    int32_t pid = process_spawn_with_env(FASTFETCH_PATH, FASTFETCH_ARGS,
+                                         linux_env_entries(&env));
     if (pid < 0) {
         process_exit(1);
     }

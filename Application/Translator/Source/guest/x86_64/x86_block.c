@@ -804,13 +804,14 @@ int x86_insn_len(const uint8_t *p0, bool *ends)
     *ends = false;
     for (int k = 0; k < 14; ++k) {
         const uint8_t b = *p;
-        if (b == 0x66) { p66 = true; ++p; continue; }
-        if (b == 0x67 || b == 0xF2 || b == 0xF3 || b == 0xF0 || b == 0x2E || b == 0x36 ||
-            b == 0x3E || b == 0x26 || b == 0x64 || b == 0x65) { ++p; continue; }
-        break;
-    }
-    if ((*p & 0xF0u) == 0x40u) {
-        rexw = (*p & 8u) != 0u;
+        if ((b & 0xF0u) == 0x40u) {     /* counts only right before the opcode */
+            rexw = (b & 8u) != 0u;
+            ++p;
+            continue;
+        }
+        if (!x86_legacy_prefix(b)) break;
+        if (b == 0x66) p66 = true;
+        rexw = false;
         ++p;
     }
     const uint8_t op = *p++;
@@ -1008,7 +1009,8 @@ static int fast_decode(const uint8_t *p0, uint64_t pc, xb_uop_t *u)
         if (b == 0xF0 || b == 0x67 || b == 0x36 || b == 0x26) return 0;
         break;
     }
-    if ((*d.p & 0xF0u) == 0x40u) d.rex = *d.p++;
+    while ((*d.p & 0xF0u) == 0x40u) d.rex = *d.p++;    /* the last one counts */
+    if (d.rex != 0u && x86_legacy_prefix(*d.p)) return 0;
     const uint8_t op = *d.p++;
     const int sz = (d.rex & 8u) ? 8 : (d.p66 ? 2 : 4);
     memset(u, 0, sizeof(*u));
