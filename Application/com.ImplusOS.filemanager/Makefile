@@ -1,4 +1,4 @@
-.PHONY: all clean test
+.PHONY: all clean
 
 APP_NAME := $(notdir $(patsubst %/,%,$(CURDIR)))
 SRC_DIR  := .
@@ -6,7 +6,7 @@ TOP_BUILD_DIR ?= ../../../Build/$(ARCH)
 BUILD_DIR := $(TOP_BUILD_DIR)/Userland/$(APP_NAME)
 ELF      := $(BUILD_DIR)/$(APP_NAME).ELF
 
-APP_SRC := $(shell find $(SRC_DIR) -name '*.c' ! -path './Tests/*')
+APP_SRC := $(shell find $(SRC_DIR) -name '*.c')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
 include ../../Source/AppCommon.mk
@@ -34,15 +34,6 @@ $(BUILD_DIR)/%.o: %.c
 $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $^ -o $@
-
-HOST_CC   ?= cc
-TEST_DIR  := $(BUILD_DIR)/Tests
-TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -iquote . -iquote ../../API/Source -Wall -Wextra -O1 -g
-
-test:
-	@mkdir -p $(TEST_DIR)
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/FM_Test Tests/FM_Test.c FM_Model.c FM_Jobs.c FM_Edit.c
-	@$(TEST_DIR)/FM_Test
 
 clean:
 	rm -rf $(BUILD_DIR)

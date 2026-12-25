@@ -30,8 +30,6 @@ STEAM_SETUP_SHA256 ?= 7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0
 STEAM_SETUP_URL    := https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe
 STEAM_DIR          := $(PROGRAMS_DIR)/Steam
 STEAM_SETUP        := $(STEAM_DIR)/SteamSetup.exe
-STEAM_ICON         := $(STEAM_DIR)/steam.png
-PE_ICON            := ../../../Tools/pe_icon.py
 
 PUTTY_VERSION ?= 0.85
 PUTTY_SHA256  ?= d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87
@@ -60,13 +58,10 @@ steam:
 		got=$$(shasum -a 256 "$$tmp/SteamSetup.exe" 2>/dev/null || sha256sum "$$tmp/SteamSetup.exe"); \
 		got=$${got%% *}; \
 		mv "$$tmp/SteamSetup.exe" "$(STEAM_SETUP)"; \
-	fi; \
-	if [ ! -f "$(STEAM_ICON)" ] || [ "$(STEAM_SETUP)" -nt "$(STEAM_ICON)" ]; then \
-		python3 -I $(PE_ICON) --size 48 "$(STEAM_SETUP)" "$(STEAM_ICON)"; \
 	fi
 
 fetch:
-	rm -f $(PUTTY_EXE) $(if $(filter 1,$(STEAM)),$(STEAM_SETUP) $(STEAM_ICON))
+	rm -f $(PUTTY_EXE) $(if $(filter 1,$(STEAM)),$(STEAM_SETUP))
 	@$(MAKE) --no-print-directory programs FETCH_REQUIRED=1
 
 copy_resources: programs

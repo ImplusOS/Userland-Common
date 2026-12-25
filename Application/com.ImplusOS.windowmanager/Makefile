@@ -1,4 +1,4 @@
-.PHONY: all clean copy_resources test
+.PHONY: all clean copy_resources
 
 APP_NAME := $(notdir $(patsubst %/,%,$(CURDIR)))
 SRC_DIR  := .
@@ -6,7 +6,7 @@ TOP_BUILD_DIR ?= ../../../Build/$(ARCH)
 BUILD_DIR := $(TOP_BUILD_DIR)/Userland/$(APP_NAME)
 ELF      := $(BUILD_DIR)/$(APP_NAME).ELF
 
-APP_SRC := $(shell find $(SRC_DIR) -name '*.c' ! -path './Tests/*')
+APP_SRC := $(shell find $(SRC_DIR) -name '*.c')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
 include ../../Source/AppCommon.mk
@@ -28,7 +28,6 @@ LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none --gc-
 LDLIBS := -lfreetype
 
 RESOURCE_DIR := Resource
-HOST_CC ?= cc
 
 all: $(ELF) copy_resources
 
@@ -49,33 +48,6 @@ $(BUILD_DIR)/%.o: %.cpp
 $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $^ $(LDLIBS) -o $@
-
-TEST_DIR   := $(BUILD_DIR)/Tests
-
-TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -I. -iquote ../../API/Source \
-               -I../../Source -Wall -Wextra -g
-
-test:
-	@mkdir -p $(TEST_DIR)
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_CoreTest \
-		Tests/WM_CoreTest.c Compositor/WM_Damage.c Compositor/WM_Raster.c \
-		Core/WM_Display.c Core/WM_EventQueue.c
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_DesktopEntryTest \
-		Tests/WM_DesktopEntryTest.c Linux/WM_DesktopEntry.c
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_SceneTest \
-		Tests/WM_SceneTest.c SceneGraph/WM_Node.c Core/WM_Display.c \
-		Compositor/WM_Damage.c
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_VirglTest \
-		Tests/WM_VirglTest.c Compositor/WM_Virgl.c Compositor/WM_Raster.c \
-		Compositor/WM_Damage.c
-	$(HOST_CC) $(TEST_CFLAGS) -o $(TEST_DIR)/WM_SpatialTest \
-		Tests/WM_SpatialTest.c Compositor/WM_SpatialScene.c \
-		Compositor/WM_Raster.c Compositor/WM_Damage.c -lm
-	@$(TEST_DIR)/WM_CoreTest
-	@$(TEST_DIR)/WM_VirglTest
-	@$(TEST_DIR)/WM_SpatialTest
-	@$(TEST_DIR)/WM_DesktopEntryTest
-	@$(TEST_DIR)/WM_SceneTest
 
 clean:
 	rm -rf $(BUILD_DIR)

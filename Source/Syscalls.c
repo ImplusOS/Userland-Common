@@ -1726,37 +1726,6 @@ int32_t socket_shutdown(int32_t sockfd, int32_t how)
                              (uint64_t)(int64_t)how);
 }
 
-#define SYSCALL_KVM_OPEN_NUM   240ULL
-#define SYSCALL_KVM_IOCTL_NUM  241ULL
-#define SYSCALL_KVM_CLOSE_NUM  242ULL
-#define SYSCALL_KVM_MMAP_NUM   243ULL
-
-int32_t kvm_open(void)
-{
-    return (int32_t)syscall0(SYSCALL_KVM_OPEN_NUM);
-}
-
-int64_t kvm_ioctl(int32_t fd, uint64_t request, uint64_t arg)
-{
-    return (int64_t)syscall3(SYSCALL_KVM_IOCTL_NUM,
-                             (uint64_t)(int64_t)fd,
-                             request,
-                             arg);
-}
-
-int32_t kvm_close(int32_t fd)
-{
-    return (int32_t)syscall1(SYSCALL_KVM_CLOSE_NUM, (uint64_t)(int64_t)fd);
-}
-
-void *kvm_mmap(int32_t fd, uint64_t offset, uint64_t size)
-{
-    return (void *)(uintptr_t)syscall3(SYSCALL_KVM_MMAP_NUM,
-                                       (uint64_t)(int64_t)fd,
-                                       offset,
-                                       size);
-}
-
 #define SYSCALL_GET_CPU_INFO       200ULL
 #define SYSCALL_GET_MEMORY_INFO   201ULL
 #define SYSCALL_GET_VMEM_INFO     202ULL
