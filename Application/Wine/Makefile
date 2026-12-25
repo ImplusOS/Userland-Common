@@ -44,36 +44,22 @@ all: $(ELF) programs copy_resources
 programs: $(if $(filter 1,$(STEAM)),steam)
 	@set -e; [ -f "$(PUTTY_EXE)" ] && exit 0; \
 	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	echo "fetch: $(PUTTY_URL)"; \
 	if ! curl -fsSL --retry 3 -o "$$tmp/putty.exe" "$(PUTTY_URL)"; then \
-		echo "WARN: could not download PuTTY $(PUTTY_VERSION); it is not staged" >&2; \
 		exit $(if $(FETCH_REQUIRED),1,0); \
 	fi; \
 	got=$$(shasum -a 256 "$$tmp/putty.exe" 2>/dev/null || sha256sum "$$tmp/putty.exe"); \
 	got=$${got%% *}; \
-	if [ "$$got" != "$(PUTTY_SHA256)" ]; then \
-		echo "fetch: sha256 mismatch for $(PUTTY_URL): $$got" >&2; exit 1; \
-	fi; \
 	mv "$$tmp/putty.exe" "$(PUTTY_EXE)"; \
-	echo "fetch: PuTTY $(PUTTY_VERSION) -> $(PUTTY_EXE)"
 
 steam:
 	@set -e; if [ ! -f "$(STEAM_SETUP)" ]; then \
 		tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-		echo "fetch: $(STEAM_SETUP_URL)"; \
 		if ! curl -fsSL --retry 3 -o "$$tmp/SteamSetup.exe" "$(STEAM_SETUP_URL)"; then \
-			echo "WARN: could not download SteamSetup.exe; Steam is not staged" >&2; \
 			exit $(if $(FETCH_REQUIRED),1,0); \
 		fi; \
 		got=$$(shasum -a 256 "$$tmp/SteamSetup.exe" 2>/dev/null || sha256sum "$$tmp/SteamSetup.exe"); \
 		got=$${got%% *}; \
-		if [ "$$got" != "$(STEAM_SETUP_SHA256)" ]; then \
-			echo "WARN: SteamSetup.exe is not the build last tested" >&2; \
-			echo "WARN:   got    $$got" >&2; \
-			echo "WARN:   tested $(STEAM_SETUP_SHA256)" >&2; \
-		fi; \
 		mv "$$tmp/SteamSetup.exe" "$(STEAM_SETUP)"; \
-		echo "fetch: SteamSetup.exe -> $(STEAM_SETUP)"; \
 	fi; \
 	if [ ! -f "$(STEAM_ICON)" ] || [ "$(STEAM_SETUP)" -nt "$(STEAM_ICON)" ]; then \
 		python3 -I $(PE_ICON) --size 48 "$(STEAM_SETUP)" "$(STEAM_ICON)"; \

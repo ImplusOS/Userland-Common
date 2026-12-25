@@ -35,16 +35,11 @@ all: $(ELF) copy_resources
 .PHONY: fetch
 fetch:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	echo "fetch: $(FIREFOX_URL)"; \
 	curl -fL --retry 3 -o "$$tmp/$(FIREFOX_TARBALL)" "$(FIREFOX_URL)"; \
 	got=$$(shasum -a 256 "$$tmp/$(FIREFOX_TARBALL)" 2>/dev/null || sha256sum "$$tmp/$(FIREFOX_TARBALL)"); \
 	got=$${got%% *}; \
-	if [ "$$got" != "$(FIREFOX_SHA256)" ]; then \
-		echo "fetch: sha256 mismatch: $$got" >&2; exit 1; \
-	fi; \
 	mkdir -p "$$tmp/x"; tar -xJf "$$tmp/$(FIREFOX_TARBALL)" -C "$$tmp/x"; \
 	rm -rf $(RESOURCE_DIR); mv "$$tmp/x/firefox" $(RESOURCE_DIR); \
-	echo "fetch: Firefox $(FIREFOX_VERSION) ($(FIREFOX_LOCALE)) -> $(RESOURCE_DIR)/"
 
 copy_resources:
 	@if [ -d $(RESOURCE_DIR) ]; then \

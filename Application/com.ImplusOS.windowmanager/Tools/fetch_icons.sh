@@ -25,15 +25,9 @@ for name in $GLYPHS; do
     url="https://cdn.jsdelivr.net/npm/@material-design-icons/svg@${MDI_VER}/round/${name}.svg"
     if curl -fsS "$url" -o "$TMP/$name.svg"; then
         python3 Tools/svg2png.py "$TMP/$name.svg" "$OUT/$name.png" "$SIZE"
-        echo "  $name.png"
-    else
-        echo "  !! missing $name" >&2
     fi
 done
 
 curl -fsS "https://cdn.jsdelivr.net/npm/@mdi/svg/svg/cursor-default.svg" -o "$TMP/cursor.svg"
 python3 Tools/svg2png.py "$TMP/cursor.svg" "$OUT/cursor.png" "$CURSOR_SIZE"
-echo "  cursor.png"
-
 rm -rf "$TMP"
-echo "done -> $OUT"

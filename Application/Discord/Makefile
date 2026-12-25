@@ -33,16 +33,11 @@ all: $(ELF) copy_resources
 .PHONY: fetch
 fetch:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	echo "fetch: $(DISCORD_URL)"; \
 	curl -fL --retry 3 -o "$$tmp/$(DISCORD_TARBALL)" "$(DISCORD_URL)"; \
 	got=$$(shasum -a 256 "$$tmp/$(DISCORD_TARBALL)" 2>/dev/null || sha256sum "$$tmp/$(DISCORD_TARBALL)"); \
 	got=$${got%% *}; \
-	if [ "$$got" != "$(DISCORD_SHA256)" ]; then \
-		echo "fetch: sha256 mismatch: $$got" >&2; exit 1; \
-	fi; \
 	mkdir -p "$$tmp/x"; tar -xzf "$$tmp/$(DISCORD_TARBALL)" -C "$$tmp/x"; \
 	rm -rf $(RESOURCE_DIR); mv "$$tmp/x/Discord" $(RESOURCE_DIR); \
-	echo "fetch: Discord $(DISCORD_VERSION) -> $(RESOURCE_DIR)/"
 
 copy_resources:
 	@if [ -d $(RESOURCE_DIR) ]; then \

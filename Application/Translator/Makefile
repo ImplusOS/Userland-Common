@@ -42,7 +42,6 @@ LIBGCC := $(shell $(CC) -print-libgcc-file-name)
 
 ifeq ($(wildcard $(GUEST_DIR)),)
 all:
-	@echo "Translator: no $(GUEST) guest yet; skipped for ARCH=$(ARCH)"
 else
 all: $(ELF)
 endif
