@@ -12,7 +12,7 @@
 #include "../UI/WM_WifiPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
 #include "../../../../Userland/API/Source/Process.h"
-#include "../../../../Kernel/Source/Include/Kernel/keycodes.h"
+#include "../../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
 #include <string.h>
 

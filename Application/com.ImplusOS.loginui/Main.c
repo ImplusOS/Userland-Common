@@ -19,7 +19,7 @@
 #include "Theme/WM_Theme.h"
 #include "UI/WM_Icons.h"
 
-#include "../../../Kernel/Source/Include/Kernel/keycodes.h"
+#include "../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
 #include "Accounts.h"
 
