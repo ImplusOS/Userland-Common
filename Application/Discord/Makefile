@@ -23,17 +23,6 @@ LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 
 RESOURCE_DIR := Resource
 
-# Resource/ is the unmodified upstream Linux Discord tarball (x86_64; on
-# arm64 it runs under the translator): not built here, only staged. Not
-# committed to git (see Userland/.gitignore). `make fetch` downloads the
-# pinned release below from Discord, checks its sha256 and unpacks it into
-# Resource/ -- the only step that needs the network; `all` never fetches.
-#
-# The tarball is Discord's small "distro" installer: a launcher (`discord`)
-# and a bootstrap updater (`updater_bootstrap`). On first start they download
-# the Discord application itself (Electron, ~95 MB) from updates.discord.com
-# into the user's ~/.config/discord and keep it up to date from then on,
-# exactly as on a Linux desktop -- see Start.c.
 DISCORD_VERSION ?= 1.0.171
 DISCORD_SHA256  ?= efc517cf1551d93bdcb6f5c03fec52c2f05eb82805bd0ab2beed671bce56fdc8
 DISCORD_TARBALL := Discord.tar.gz

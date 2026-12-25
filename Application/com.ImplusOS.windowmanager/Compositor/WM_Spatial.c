@@ -15,26 +15,24 @@
 #define WM_SPATIAL_SCENE     WM_SPATIAL_DIR "scene.conf"
 #define WM_SPATIAL_WALLPAPER \
     "/Userland/com.ImplusOS.windowmanager/Resource/Background.png"
-/* Presence of this file keeps the wallpaper flat. */
+
 #define WM_SPATIAL_DISABLE_FILE "/var/System/wm-spatial-off"
 #define WM_SPATIAL_MANIFEST_MAX 4096u
 #define WM_SPATIAL_PATH_MAX     160u
 
-/* How closely the layers follow the pointer: the time constant of the
- * exponential glide toward where it points. */
 #define WM_SPATIAL_TAU_MS 160.0f
-/* Closer than this to where they are headed, the layers stop. */
+
 #define WM_SPATIAL_SETTLE_PX 0.25f
-/* Longest step the glide takes in one go, after a stall. */
+
 #define WM_SPATIAL_MAX_STEP_MS 100.0f
 
 static struct {
-    bool have_scene;        /* manifest read and made from this wallpaper */
-    bool loaded;            /* every layer decoded */
+    bool have_scene;
+    bool loaded;
     bool failed;
     uint32_t next_image;
     wm_spatial_manifest_t manifest;
-    uint32_t *images[WM_SPATIAL_MAX_LAYERS];   /* premultiplied */
+    uint32_t *images[WM_SPATIAL_MAX_LAYERS];
     uint32_t image_w[WM_SPATIAL_MAX_LAYERS];
     uint32_t image_h[WM_SPATIAL_MAX_LAYERS];
 
@@ -119,7 +117,7 @@ void wm_spatial_init(wm_state_t *state)
                  NULL);
         return;
     }
-    /* A scene cut from another picture would show that picture. */
+
     uint32_t wallpaper = 0u;
     if (!file_exists(WM_SPATIAL_WALLPAPER, &wallpaper) ||
         (uint64_t)wallpaper != s.manifest.source_bytes) {
@@ -130,7 +128,6 @@ void wm_spatial_init(wm_state_t *state)
     s.have_scene = true;
 }
 
-/* Fits the decoded layers to a screen. */
 static bool prepare(uint32_t width, uint32_t height)
 {
     release_planes();
@@ -145,7 +142,7 @@ static bool prepare(uint32_t width, uint32_t height)
             ? wm_spatial_overscan(&s.geometry)
             : wm_spatial_plane_rect(&s.geometry, layer->x, layer->y,
                                     s.image_w[i], s.image_h[i]);
-        if (rect.w == 0u || rect.h == 0u) continue;   /* off the screen */
+        if (rect.w == 0u || rect.h == 0u) continue;
         uint64_t bytes = (uint64_t)rect.w * rect.h * sizeof(uint32_t);
         uint32_t *pixels = bytes <= UINT32_MAX
             ? (uint32_t *)malloc((size_t)bytes) : NULL;
@@ -161,7 +158,7 @@ static bool prepare(uint32_t width, uint32_t height)
         plane->rect = rect;
         plane->depth = layer->depth;
     }
-    /* The back layer has to be there: it is what every other one sits on. */
+
     if (s.plane_count == 0u || s.planes[0].depth != s.manifest.layers[0].depth) {
         release_planes();
         return false;
@@ -202,7 +199,7 @@ bool wm_spatial_load_step(wm_state_t *state)
         memcpy(path + dir, layer->file, name + 1u);
         uint32_t w = 0u, h = 0u;
         uint32_t *pixels = wm_assets_load_png(path, &w, &h);
-        /* The back layer is the whole picture; the others lie inside it. */
+
         bool fits = pixels &&
             (uint64_t)(uint32_t)layer->x + w <= m->width &&
             (uint64_t)(uint32_t)layer->y + h <= m->height &&
@@ -225,8 +222,7 @@ bool wm_spatial_load_step(wm_state_t *state)
     log_line("on: ", m->layer_count == 2u ? "2 layers" :
                      m->layer_count == 3u ? "3 layers" :
                      m->layer_count == 4u ? "4 layers" : "1 layer");
-    /* Stacked at rest the layers are the picture the flat wallpaper
-     * already showed at this zoom: nothing visibly changes here. */
+
     wm_compositor_generate_background(state);
     wm_compositor_damage_all(state);
     return true;
@@ -245,8 +241,6 @@ bool wm_spatial_flat_rect(const wm_state_t *state, wm_rect_t *out)
                        (uint32_t)((float)s.manifest.height * g.scale + 0.5f)};
     return true;
 }
-
-/* ---- motion ---- */
 
 static float farthest_travel(float travel)
 {
@@ -293,7 +287,7 @@ bool wm_spatial_tick(wm_state_t *state, uint64_t now_ms)
         s.tilt_x = target_x;
         s.tilt_y = target_y;
         s.moving = false;
-        if (changed) s.frame_due = true;   /* the final, whole-pixel frame */
+        if (changed) s.frame_due = true;
         return false;
     }
     s.tilt_x = wm_spatial_ease(s.tilt_x, target_x, dt, WM_SPATIAL_TAU_MS);
@@ -318,8 +312,6 @@ static void whole_offsets(int32_t *dx, int32_t *dy)
         dy[i] = (int32_t)roundf(fy);
     }
 }
-
-/* ---- CPU compositor ---- */
 
 void wm_spatial_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
@@ -353,8 +345,6 @@ void wm_spatial_cpu_give_up(void)
              "the layers stay at rest unless the GPU composites", NULL);
 }
 
-/* ---- GPU compositor ---- */
-
 uint32_t wm_spatial_generation(void)
 {
     return s.generation;
@@ -383,8 +373,6 @@ void wm_spatial_plane_offset(uint32_t index, float *dx, float *dy)
     if (dx) *dx = fx;
     if (dy) *dy = fy;
 }
-
-/* ---- both ---- */
 
 bool wm_spatial_needs_frame(void)
 {

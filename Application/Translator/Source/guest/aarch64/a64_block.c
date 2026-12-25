@@ -1,21 +1,3 @@
-/*
- * The AArch64 guest's block engine: decode once, run many times.
- *
- * The same design as the x86 guest's (guest/x86_64/x86_block.c, which has
- * the longer explanation): guest code is translated into traces of uops --
- * a handler plus predecoded operands -- that follow B/BL and one side of
- * each conditional branch, run direct-threaded (each handler tail-calls
- * the next), and live in a per-thread cache checked against guest memory
- * on entry unless the code is known read-only. Instructions without a
- * handler of their own run through the interpreter's a64_step().
- *
- * Register numbers are mapped at decode time so handlers never test for
- * register 31: a read of XZR is x[31] (always 0), SP is x[32], and a write
- * to XZR goes to x[33].
- *
- * XL_NOBLOCKS=1 selects the plain interpreter.
- */
-
 #include "a64_ops.h"
 #include "host.h"
 
@@ -35,12 +17,12 @@ struct au {
     uint64_t imm;
     uint64_t imm2;
     uint8_t rd, rn, rm, ra;
-    uint8_t sf;         /* 64-bit operation */
-    uint8_t op;         /* operation / addressing mode / branch kind */
-    uint8_t amt;        /* shift amount / extend option / bit number */
-    uint8_t cond;       /* condition / shift type / extend shift */
-    uint8_t s;          /* flag-setting / sign extension / exit sense */
-    uint8_t sz;         /* access size, bytes */
+    uint8_t sf;
+    uint8_t op;
+    uint8_t amt;
+    uint8_t cond;
+    uint8_t s;
+    uint8_t sz;
 };
 
 typedef struct {
@@ -87,8 +69,6 @@ static inline gthread_t *thread_of(a64cpu_t *c)
     return (gthread_t *)(void *)((uint8_t *)c - __builtin_offsetof(gthread_t, cpu));
 }
 
-/* ---- handlers ------------------------------------------------------------------ */
-
 static int h_end(a64cpu_t *c, const au_t *u)
 {
     c->pc = u->imm;
@@ -97,7 +77,7 @@ static int h_end(a64cpu_t *c, const au_t *u)
 
 static int h_nop(a64cpu_t *c, const au_t *u) { NEXT; }
 
-static int h_movi(a64cpu_t *c, const au_t *u)          /* MOVZ/MOVN/ADR/ADRP */
+static int h_movi(a64cpu_t *c, const au_t *u)
 {
     X(u->rd) = u->imm;
     NEXT;
@@ -121,7 +101,7 @@ static int h_subi(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_addsubi_s(a64cpu_t *c, const au_t *u)    /* ADDS/SUBS imm (CMP, CMN) */
+static int h_addsubi_s(a64cpu_t *c, const au_t *u)
 {
     const uint64_t r = u->op ? add_carry(c, X(u->rn), ~u->imm, 1, u->sf, true)
                              : add_carry(c, X(u->rn), u->imm, 0, u->sf, true);
@@ -141,7 +121,7 @@ static int h_andsi(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_addsub_sh(a64cpu_t *c, const au_t *u)    /* ADD/SUB(S) shifted register */
+static int h_addsub_sh(a64cpu_t *c, const au_t *u)
 {
     const uint64_t b = shift_reg(X(u->rm), u->cond, u->amt, u->sf);
     uint64_t r;
@@ -154,7 +134,7 @@ static int h_addsub_sh(a64cpu_t *c, const au_t *u)    /* ADD/SUB(S) shifted regi
     NEXT;
 }
 
-static int h_addsub_ext(a64cpu_t *c, const au_t *u)   /* ADD/SUB(S) extended register */
+static int h_addsub_ext(a64cpu_t *c, const au_t *u)
 {
     const uint64_t b = extend_reg(X(u->rm), u->amt, u->cond);
     uint64_t r;
@@ -167,7 +147,7 @@ static int h_addsub_ext(a64cpu_t *c, const au_t *u)   /* ADD/SUB(S) extended reg
     NEXT;
 }
 
-static int h_logic_sh(a64cpu_t *c, const au_t *u)     /* AND/BIC/ORR/ORN/EOR/EON/ANDS/BICS */
+static int h_logic_sh(a64cpu_t *c, const au_t *u)
 {
     uint64_t b = shift_reg(X(u->rm), u->cond, u->amt, u->sf);
     if (u->s & 2u) b = ~b;
@@ -185,13 +165,13 @@ static int h_logic_sh(a64cpu_t *c, const au_t *u)     /* AND/BIC/ORR/ORN/EOR/EON
     NEXT;
 }
 
-static int h_movr(a64cpu_t *c, const au_t *u)         /* MOV (ORR Rd, ZR, Rm) */
+static int h_movr(a64cpu_t *c, const au_t *u)
 {
     X(u->rd) = RES(X(u->rm));
     NEXT;
 }
 
-static int h_bfm(a64cpu_t *c, const au_t *u)          /* SBFM, BFM, UBFM */
+static int h_bfm(a64cpu_t *c, const au_t *u)
 {
     const unsigned immr = (unsigned)u->imm, imms = (unsigned)u->imm2;
     const unsigned bits = u->sf ? 64u : 32u;
@@ -210,7 +190,7 @@ static int h_bfm(a64cpu_t *c, const au_t *u)          /* SBFM, BFM, UBFM */
         else if (u->op == 2u) r = field << sh;
         else r = (X(u->rd) & ~(ones(width) << sh)) | (field << sh);
     }
-    X(u->ra) = RES(r);      /* ra: the write mapping of rd */
+    X(u->ra) = RES(r);
     NEXT;
 }
 
@@ -251,7 +231,7 @@ static int h_madd(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_mull(a64cpu_t *c, const au_t *u)         /* SMADDL/UMADDL (+SUBL), SMULH/UMULH */
+static int h_mull(a64cpu_t *c, const au_t *u)
 {
     const uint64_t a = X(u->rn), b = X(u->rm);
     uint64_t r;
@@ -267,7 +247,7 @@ static int h_mull(a64cpu_t *c, const au_t *u)         /* SMADDL/UMADDL (+SUBL), 
     NEXT;
 }
 
-static int h_dp2(a64cpu_t *c, const au_t *u)          /* UDIV SDIV LSLV LSRV ASRV RORV */
+static int h_dp2(a64cpu_t *c, const au_t *u)
 {
     uint64_t a = X(u->rn), b = X(u->rm), r;
     const unsigned bits = u->sf ? 64u : 32u;
@@ -288,7 +268,7 @@ static int h_dp2(a64cpu_t *c, const au_t *u)          /* UDIV SDIV LSLV LSRV ASR
     NEXT;
 }
 
-static int h_dp1(a64cpu_t *c, const au_t *u)          /* RBIT REV16 REV32/REV REV CLZ */
+static int h_dp1(a64cpu_t *c, const au_t *u)
 {
     uint64_t a = X(u->rn), r;
     if (!u->sf) a = (uint32_t)a;
@@ -313,7 +293,7 @@ static int h_dp1(a64cpu_t *c, const au_t *u)          /* RBIT REV16 REV32/REV RE
 
 static int h_mrs_tpidr(a64cpu_t *c, const au_t *u) { X(u->rd) = c->tpidr; NEXT; }
 
-static int h_extr(a64cpu_t *c, const au_t *u)         /* EXTR (ROR immediate) */
+static int h_extr(a64cpu_t *c, const au_t *u)
 {
     const unsigned lsb = u->amt;
     const uint64_t hi = X(u->rn), lo = X(u->rm);
@@ -328,7 +308,6 @@ static int h_extr(a64cpu_t *c, const au_t *u)         /* EXTR (ROR immediate) */
     NEXT;
 }
 
-/* FADD FSUB FMUL FDIV FMAX FMIN FMAXNM FMINNM FNMUL, scalar */
 static int h_fp2(a64cpu_t *c, const au_t *u)
 {
     vreg_t *d = &c->v[u->rd];
@@ -345,8 +324,6 @@ static int h_fp2(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-/* Any other FP/Advanced SIMD instruction, and the structure loads and
- * stores: the interpreter's implementation, called directly. */
 static __attribute__((noinline)) int simd_exec(a64cpu_t *c, const au_t *u)
 {
     c->pc = u->pc;
@@ -363,12 +340,6 @@ static int h_simd(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 static int h_dmb(a64cpu_t *c, const au_t *u) { __atomic_thread_fence(__ATOMIC_SEQ_CST); NEXT; }
-
-/* ---- loads and stores ----
- * op: 0 base+imm, 1 pre-index, 2 post-index, 3 base + extended register
- * (amt = extend option, cond = shift); s: 0 zero-extend, 1 sign-extend to
- * 64, 2 sign-extend to 32. rd: data register (mapped), rn: base (SP
- * mapping). */
 
 static inline uint64_t ls_addr(a64cpu_t *c, const au_t *u, uint64_t *wb)
 {
@@ -404,7 +375,7 @@ static int h_st(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_ldp(a64cpu_t *c, const au_t *u)          /* rd, ra: the two registers */
+static int h_ldp(a64cpu_t *c, const au_t *u)
 {
     c->pc = u->pc;
     uint64_t wb = 0;
@@ -429,8 +400,6 @@ static int h_stp(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-/* SIMD&FP registers: rd/ra are V register numbers. The loads go through
- * a helper so a fault leaves the register untouched. */
 static __attribute__((noinline)) void vload(vreg_t *dst, uint64_t a, unsigned sz)
 {
     vreg_t r;
@@ -491,12 +460,6 @@ static int h_vstp(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-/* ---- branches ----
- * h_side: a conditional branch inside a trace. op: 0 B.cond, 1 CBZ, 2 CBNZ,
- * 3 TBZ, 4 TBNZ; the block is left for imm when "taken" differs from s
- * (s = 0: leave when taken; s = 1: the taken side was followed, leave
- * when not taken). */
-
 static inline bool taken(const a64cpu_t *c, const au_t *u)
 {
     switch (u->op) {
@@ -517,7 +480,7 @@ static int h_side(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_bcond(a64cpu_t *c, const au_t *u)        /* a conditional branch ending a block */
+static int h_bcond(a64cpu_t *c, const au_t *u)
 {
     c->pc = taken(c, u) ? u->imm : u->pc + 4u;
     return AB_EXIT;
@@ -538,7 +501,7 @@ static int h_bl_follow(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-static int h_br(a64cpu_t *c, const au_t *u)           /* BR, RET; BLR with s */
+static int h_br(a64cpu_t *c, const au_t *u)
 {
     const uint64_t target = X(u->rn);
     if (u->s) c->x[30] = u->pc + 4u;
@@ -597,14 +560,9 @@ static int h_fallback(a64cpu_t *c, const au_t *u)
     NEXT;
 }
 
-/* ---- the decoder ------------------------------------------------------------------- */
+static inline uint8_t rzr_w(unsigned n) { return (uint8_t)(n == 31u ? A64_DISCARD : n); }
+static inline uint8_t rsp(unsigned n) { return (uint8_t)(n == 31u ? A64_SP : n); }
 
-static inline uint8_t rzr_w(unsigned n) { return (uint8_t)(n == 31u ? A64_DISCARD : n); }  /* write, ZR context */
-static inline uint8_t rsp(unsigned n) { return (uint8_t)(n == 31u ? A64_SP : n); }          /* SP context */
-
-/* Fill u for the instruction word w at pc. Returns false for "use the
- * interpreter". *br: the uop transfers control (h_b, h_bl, h_bcond,
- * h_side, h_br). */
 static bool decode(uint32_t w, uint64_t pc, au_t *u)
 {
     memset(u, 0, sizeof(*u));
@@ -614,15 +572,15 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
     const unsigned rd = w & 31u, rn = BITS(w, 9, 5), rm = BITS(w, 20, 16);
 
     switch (BITS(w, 28, 25)) {
-    case 0x8: case 0x9:                              /* data processing, immediate */
-        if ((w & 0x1F000000u) == 0x10000000u) {     /* ADR, ADRP */
+    case 0x8: case 0x9:
+        if ((w & 0x1F000000u) == 0x10000000u) {
             int64_t imm = sext(((uint64_t)BITS(w, 23, 5) << 2) | BITS(w, 30, 29), 21);
             u->rd = rzr_w(rd);
             u->imm = BIT(w, 31) ? (pc & ~0xFFFULL) + ((uint64_t)imm << 12) : pc + (uint64_t)imm;
             u->fn = h_movi;
             return true;
         }
-        if ((w & 0x1F800000u) == 0x11000000u) {     /* ADD/SUB immediate */
+        if ((w & 0x1F800000u) == 0x11000000u) {
             uint64_t imm = BITS(w, 21, 10);
             if (BIT(w, 22)) imm <<= 12;
             u->imm = imm;
@@ -634,11 +592,11 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             }
             return true;
         }
-        if ((w & 0x1F800000u) == 0x12000000u) {     /* logical immediate */
+        if ((w & 0x1F800000u) == 0x12000000u) {
             uint64_t imm;
             if (!decode_bitmask(BIT(w, 22), BITS(w, 15, 10), BITS(w, 21, 16), sf, &imm)) return false;
             u->imm = imm;
-            u->rn = (uint8_t)rn;    /* ZR read */
+            u->rn = (uint8_t)rn;
             switch (BITS(w, 30, 29)) {
             case 0: u->fn = h_andi; u->rd = rsp(rd); break;
             case 1: u->fn = h_orri; u->rd = rsp(rd); break;
@@ -647,7 +605,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             }
             return true;
         }
-        if ((w & 0x1F800000u) == 0x12800000u) {     /* MOVN, MOVZ, MOVK */
+        if ((w & 0x1F800000u) == 0x12800000u) {
             const unsigned hw = BITS(w, 22, 21);
             if (!sf && hw > 1u) return false;
             const uint64_t imm = (uint64_t)BITS(w, 20, 5) << (16u * hw);
@@ -660,7 +618,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             }
             return true;
         }
-        if ((w & 0x1F800000u) == 0x13000000u) {     /* SBFM, BFM, UBFM */
+        if ((w & 0x1F800000u) == 0x13000000u) {
             const unsigned opc = BITS(w, 30, 29), immr = BITS(w, 21, 16), imms = BITS(w, 15, 10);
             const unsigned bits = sf ? 64u : 32u;
             if (opc == 3u || BIT(w, 22) != (unsigned)sf || immr >= bits || imms >= bits) return false;
@@ -668,7 +626,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->rn = (uint8_t)rn; u->rd = (uint8_t)rd; u->ra = rzr_w(rd);
             return true;
         }
-        if ((w & 0x1F800000u) == 0x13800000u) {     /* EXTR */
+        if ((w & 0x1F800000u) == 0x13800000u) {
             const unsigned lsb = BITS(w, 15, 10);
             if (BIT(w, 22) != (unsigned)sf || BIT(w, 21) || (!sf && lsb >= 32u)) return false;
             u->fn = h_extr; u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
@@ -677,26 +635,26 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
         }
         return false;
 
-    case 0xA: case 0xB:                              /* branches, system */
-        if ((w & 0x7C000000u) == 0x14000000u) {     /* B, BL */
+    case 0xA: case 0xB:
+        if ((w & 0x7C000000u) == 0x14000000u) {
             u->imm = pc + (uint64_t)(sext(BITS(w, 25, 0), 26) * 4);
             u->fn = BIT(w, 31) ? h_bl : h_b;
             return true;
         }
-        if ((w & 0xFF000010u) == 0x54000000u) {     /* B.cond */
+        if ((w & 0xFF000010u) == 0x54000000u) {
             u->imm = pc + (uint64_t)(sext(BITS(w, 23, 5), 19) * 4);
             u->op = 0; u->cond = (uint8_t)(w & 15u);
-            if (u->cond >= 14u) { u->fn = h_b; return true; }   /* AL */
+            if (u->cond >= 14u) { u->fn = h_b; return true; }
             u->fn = h_bcond;
             return true;
         }
-        if ((w & 0x7E000000u) == 0x34000000u) {     /* CBZ, CBNZ */
+        if ((w & 0x7E000000u) == 0x34000000u) {
             u->imm = pc + (uint64_t)(sext(BITS(w, 23, 5), 19) * 4);
             u->op = BIT(w, 24) ? 2 : 1; u->rd = (uint8_t)rd;
             u->fn = h_bcond;
             return true;
         }
-        if ((w & 0x7E000000u) == 0x36000000u) {     /* TBZ, TBNZ */
+        if ((w & 0x7E000000u) == 0x36000000u) {
             u->imm = pc + (uint64_t)(sext(BITS(w, 18, 5), 14) * 4);
             u->op = BIT(w, 24) ? 4 : 3; u->rd = (uint8_t)rd;
             u->amt = (uint8_t)((BIT(w, 31) << 5) | BITS(w, 23, 19));
@@ -704,29 +662,29 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_bcond;
             return true;
         }
-        if ((w & 0xFE1FFC1Fu) == 0xD61F0000u) {     /* BR, BLR, RET */
+        if ((w & 0xFE1FFC1Fu) == 0xD61F0000u) {
             const unsigned opc = BITS(w, 24, 21);
             if (opc > 2u) return false;
             u->rn = (uint8_t)rn; u->s = opc == 1u;
             u->fn = h_br;
             return true;
         }
-        if ((w & 0xFFFFF01Fu) == 0xD503201Fu) {     /* hints */
+        if ((w & 0xFFFFF01Fu) == 0xD503201Fu) {
             u->fn = h_nop;
             return true;
         }
-        if ((w & 0xFFFFF0FFu) == 0xD50330BFu) {     /* DMB */
+        if ((w & 0xFFFFF0FFu) == 0xD50330BFu) {
             u->fn = h_dmb;
             return true;
         }
-        if ((w & 0xFFFFFFE0u) == 0xD53BD040u) {     /* MRS Xt, TPIDR_EL0 */
+        if ((w & 0xFFFFFFE0u) == 0xD53BD040u) {
             u->fn = h_mrs_tpidr; u->rd = rzr_w(rd);
             return true;
         }
         return false;
 
-    case 0x5: case 0xD:                              /* data processing, register */
-        if ((w & 0x1F000000u) == 0x0A000000u) {     /* logical shifted register */
+    case 0x5: case 0xD:
+        if ((w & 0x1F000000u) == 0x0A000000u) {
             const unsigned amount = BITS(w, 15, 10);
             if (!sf && amount >= 32u) return false;
             u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
@@ -740,7 +698,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_logic_sh;
             return true;
         }
-        if ((w & 0x1F200000u) == 0x0B000000u) {     /* ADD/SUB shifted register */
+        if ((w & 0x1F200000u) == 0x0B000000u) {
             const unsigned amount = BITS(w, 15, 10), type = BITS(w, 23, 22);
             if (type == 3u || (!sf && amount >= 32u)) return false;
             u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
@@ -749,7 +707,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_addsub_sh;
             return true;
         }
-        if ((w & 0x1F200000u) == 0x0B200000u) {     /* ADD/SUB extended register */
+        if ((w & 0x1F200000u) == 0x0B200000u) {
             const unsigned sh = BITS(w, 12, 10);
             if (sh > 4u || BITS(w, 23, 22) != 0u) return false;
             u->rn = rsp(rn); u->rm = (uint8_t)rm;
@@ -759,7 +717,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_addsub_ext;
             return true;
         }
-        if ((w & 0x1FE00410u) == 0x1A400000u) {     /* CCMN, CCMP */
+        if ((w & 0x1FE00410u) == 0x1A400000u) {
             if (!BIT(w, 29)) return false;
             u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
             u->s = BIT(w, 11); u->imm = rm;
@@ -768,7 +726,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_ccmp;
             return true;
         }
-        if ((w & 0x1FE00000u) == 0x1A800000u) {     /* CSEL family */
+        if ((w & 0x1FE00000u) == 0x1A800000u) {
             if (BIT(w, 29) || BIT(w, 11)) return false;
             u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
             u->cond = (uint8_t)BITS(w, 15, 12);
@@ -776,21 +734,21 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             u->fn = h_csel;
             return true;
         }
-        if ((w & 0x5FE00000u) == 0x1AC00000u) {     /* 2 sources */
+        if ((w & 0x5FE00000u) == 0x1AC00000u) {
             const unsigned op = BITS(w, 15, 10);
             if (!(op == 2u || op == 3u || (op >= 8u && op <= 11u))) return false;
             u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->rm = (uint8_t)rm; u->op = (uint8_t)op;
             u->fn = h_dp2;
             return true;
         }
-        if ((w & 0x5FFF0000u) == 0x5AC00000u) {     /* 1 source */
+        if ((w & 0x5FFF0000u) == 0x5AC00000u) {
             const unsigned op = BITS(w, 15, 10);
             if (op > 4u || (op == 3u && !sf)) return false;
             u->rd = rzr_w(rd); u->rn = (uint8_t)rn; u->op = (uint8_t)op;
             u->fn = h_dp1;
             return true;
         }
-        if ((w & 0x1F000000u) == 0x1B000000u) {     /* 3 sources */
+        if ((w & 0x1F000000u) == 0x1B000000u) {
             const unsigned op31 = BITS(w, 23, 21), ra = BITS(w, 14, 10);
             const bool o0 = BIT(w, 15);
             if (BITS(w, 30, 29) != 0u) return false;
@@ -809,9 +767,9 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
         }
         return false;
 
-    case 0x7: case 0xF:                              /* FP and Advanced SIMD */
+    case 0x7: case 0xF:
         if ((w & 0xFF200C00u) == 0x1E200800u && BITS(w, 15, 12) <= 8u &&
-            BITS(w, 23, 22) <= 1u) {                 /* FP 2 sources, S or D */
+            BITS(w, 23, 22) <= 1u) {
             u->fn = h_fp2; u->sf = BIT(w, 22);
             u->op = (uint8_t)BITS(w, 15, 12);
             u->rd = (uint8_t)rd; u->rn = (uint8_t)rn; u->rm = (uint8_t)rm;
@@ -820,13 +778,13 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
         u->fn = h_simd; u->imm = w; u->s = 0;
         return true;
 
-    case 0x4: case 0x6: case 0xC: case 0xE: {        /* loads and stores */
+    case 0x4: case 0x6: case 0xC: case 0xE: {
         const bool simd = BIT(w, 26);
         if ((w & 0xBF000000u) == 0x0C000000u || (w & 0xBF000000u) == 0x0D000000u) {
             u->fn = h_simd; u->imm = w; u->s = 1;
             return true;
         }
-        if ((w & 0x3A000000u) == 0x28000000u) {     /* load/store pair */
+        if ((w & 0x3A000000u) == 0x28000000u) {
             const unsigned opc = BITS(w, 31, 30), type = BITS(w, 24, 23);
             const bool load = BIT(w, 22);
             int scale;
@@ -862,10 +820,10 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
                 scale = 4;
             }
             u->rn = rsp(rn);
-            if (BIT(w, 24)) {                        /* unsigned offset */
+            if (BIT(w, 24)) {
                 u->op = 0;
                 u->imm = (uint64_t)BITS(w, 21, 10) << scale;
-            } else if (BIT(w, 21)) {                 /* register offset */
+            } else if (BIT(w, 21)) {
                 if (BITS(w, 11, 10) != 2u) return false;
                 const unsigned option = BITS(w, 15, 13);
                 if ((option & 2u) == 0u) return false;
@@ -890,7 +848,7 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
             case 0: u->rd = (uint8_t)rd; u->fn = h_st; return true;
             case 1: u->rd = rzr_w(rd); u->fn = h_ld; return true;
             case 2:
-                if (size == 3u) { u->fn = h_nop; return true; }      /* PRFM */
+                if (size == 3u) { u->fn = h_nop; return true; }
                 u->rd = rzr_w(rd); u->s = 1; u->fn = h_ld; return true;
             default:
                 if (size >= 2u) return false;
@@ -903,8 +861,6 @@ static bool decode(uint32_t w, uint64_t pc, au_t *u)
         return false;
     }
 }
-
-/* ---- blocks ---------------------------------------------------------------------------- */
 
 static ab_cache_t *cache_of(gthread_t *t)
 {
@@ -960,7 +916,7 @@ static ab_block_t *translate(ab_cache_t *bc, uint64_t pc)
             }
             if (u->fn == h_bcond && can_follow) {
                 u->fn = h_side;
-                if (u->imm <= u->pc) {               /* backward: follow it */
+                if (u->imm <= u->pc) {
                     const uint64_t target = u->imm;
                     u->s = 1;
                     u->imm = u->pc + 4u;
@@ -982,8 +938,7 @@ static ab_block_t *translate(ab_cache_t *bc, uint64_t pc)
             u->pc = cur;
             cur += 4u;
             ++n;
-            /* anything left in the branch/system space may transfer
-             * control or trap (SVC, BRK, ...): end the block after it */
+
             const unsigned op0 = BITS(w, 28, 25);
             if (op0 == 0xA || op0 == 0xB || op0 < 0x4) break;
         }

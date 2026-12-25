@@ -1,8 +1,3 @@
-/*
- * Host stubs for the x86_64 translator (Linux x86_64 system call ABI:
- * syscall, number in rax, arguments rdi, rsi, rdx, r10, r8, r9). See host.h.
- */
-
     .text
 
     .global _start
@@ -14,7 +9,6 @@ _start:
     call    xl_main
     ud2
 
-/* long host_syscall6(nr, a0, a1, a2, a3, a4, a5) */
     .global host_syscall6
     .type host_syscall6, @function
 host_syscall6:
@@ -28,7 +22,6 @@ host_syscall6:
     syscall
     ret
 
-/* long host_safe_syscall(t, nr, a0, a1, a2, a3, a4, a5) -- see host_arm64.S */
     .global host_safe_syscall
     .global host_safe_syscall_start
     .global host_safe_syscall_end
@@ -44,16 +37,15 @@ host_safe_syscall:
     mov     8(%rsp), %r8
     mov     16(%rsp), %r9
 host_safe_syscall_start:
-    cmpl    $0, 8(%r11)             /* gthread_t.sig_pending_flag */
+    cmpl    $0, 8(%r11)
     jne     host_safe_syscall_eintr
     syscall
 host_safe_syscall_end:
     ret
 host_safe_syscall_eintr:
-    mov     $-4, %rax               /* -EINTR */
+    mov     $-4, %rax
     ret
 
-/* long host_clone(flags, stack, ptid, ctid, tls, fn, arg) */
     .global host_clone
     .type host_clone, @function
 host_clone:
@@ -74,7 +66,7 @@ host_clone:
     pop     %rdi
     call    *%rax
     xor     %edi, %edi
-    mov     $60, %eax               /* exit (this thread) */
+    mov     $60, %eax
     syscall
     ud2
 

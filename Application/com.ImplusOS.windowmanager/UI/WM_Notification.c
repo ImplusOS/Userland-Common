@@ -16,11 +16,6 @@ static wm_rect_t screen_bounds(const wm_state_t *state)
                        state->compositor.framebuffer_height};
 }
 
-/* Where the toasts can be: the stack above the taskbar, one card per
- * active toast plus one (so the frame after a toast expires also clears
- * the slot it left), with room for the slide-in and the card shadow.
- * Only this is repainted while toasts animate -- not the whole right-hand
- * column of the screen. */
 static wm_rect_t notification_area(const wm_state_t *state)
 {
     uint32_t active = 0u;
@@ -45,7 +40,7 @@ wm_rect_t wm_notification_center_rect(const wm_state_t *state)
     uint32_t width = wm_min_u32(392u,
         state->compositor.framebuffer_width > 20u ?
             state->compositor.framebuffer_width - 20u : state->compositor.framebuffer_width);
-    /* Anchored to the bottom: the center opens up out of the taskbar. */
+
     int32_t bottom = dock.y - 10;
     uint32_t max_h = bottom > 10 ? (uint32_t)(bottom - 10) : 0u;
     uint32_t height = wm_min_u32(560u, max_h);
@@ -66,9 +61,6 @@ static void damage_notifications(wm_state_t *state)
                   screen_bounds(state));
 }
 
-/* The center itself is repainted by wm_panel_animation_tick() as it slides;
- * this covers the toasts it hides or reveals and in-place changes such as
- * scrolling. */
 static void damage_center(wm_state_t *state)
 {
     wm_rect_t r = wm_notification_center_rect(state);
@@ -174,9 +166,8 @@ bool wm_notification_center_contains(const wm_state_t *state, int32_t x, int32_t
 }
 
 #define CENTER_CARD_H     68u
-#define CENTER_CARD_PITCH 76u   /* card plus the gap under it */
+#define CENTER_CARD_PITCH 76u
 
-/* The scrolling part of the center, below its header. */
 static wm_rect_t center_list_rect(wm_rect_t panel)
 {
     return (wm_rect_t){panel.x + 12, panel.y + 84, panel.w - 24u,
@@ -202,8 +193,7 @@ static float max_center_scroll(const wm_state_t *state)
 bool wm_notification_center_scroll(wm_state_t *state, int32_t delta_px)
 {
     if (!state || !state->notification_center_open || delta_px == 0) return false;
-    /* The glide itself is driven, and repainted, by
-     * wm_panel_animation_tick(). */
+
     return wm_scroll_to(&state->notification_center_scroll,
                         state->notification_center_scroll.target + (float)delta_px,
                         max_center_scroll(state));
@@ -215,12 +205,6 @@ static uint32_t apply_opacity(uint32_t color, uint8_t opacity)
     return (color & 0x00FFFFFFu) | (alpha << 24u);
 }
 
-/*
- * A notification is an M3 elevated card: a large shape on a surface
- * container, a leading icon in its own secondary-container circle, a title
- * and supporting text, and -- while the toast is counting itself down -- an
- * M3 linear progress indicator along the bottom edge.
- */
 static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
                                    wm_rect_t card, const char *title,
                                    const char *message, uint8_t opacity,
@@ -232,8 +216,7 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
 
     wm_rect_t halo = {card.x - 12, card.y - 6, card.w + 24u, card.h + 24u};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
-    /* Mid-fade the card is translucent and its whole shadow shows
-     * through; wm_canvas_popup_surface() tells the two apart. */
+
     wm_canvas_popup_surface(canvas, card, radius, WM_SHADOW_CARD,
                             color_alpha(0xFF000000u, 22u), opacity,
                             apply_opacity(th->border, opacity),
@@ -260,8 +243,7 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
                  THEME_FONT_SMALL, text_max);
 
     if (progress) {
-        /* M3 linear progress indicator: a full-shape track in
-         * secondary-container with the indicator in primary over it. */
+
         wm_rect_t track = {card.x + 16, card.y + (int32_t)card.h - 12,
                            card.w - 32u, 4u};
         wm_canvas_fill_rounded(canvas, track, 2u,
@@ -273,8 +255,6 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
     }
 }
 
-/* Toasts stack upward from just above the taskbar, newest-slot lowest,
- * and slide up into place (down and out when they expire). */
 static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
 {
     int32_t y = wm_taskbar_rect(state).y - 12 - 96;
@@ -373,8 +353,7 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
             wm_notification_history_t *item = &state->notification_history[idx];
             if (!item->valid) continue;
             wm_rect_t card = {list.x, y, list.w, CENTER_CARD_H};
-            /* Cards share the panel's surface colour, so a card is just
-             * its content -- no container to fill. */
+
             if (wm_rect_intersects(card, canvas->clip)) {
                 wm_rect_t dot = {card.x + 12, card.y + (int32_t)(card.h - 32u) / 2,
                                  32u, 32u};

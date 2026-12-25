@@ -1,8 +1,3 @@
-/* Differential test for the x86_64 guest (see ../README.md, "Testing"):
- * run under Rosetta (macOS x86_64 build) for the reference and under the
- * translator (static Linux build), and diff the output. Only
- * architecturally defined results and flags are printed. Build with
- * -mno-red-zone (the asm pushes and pops). */
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -35,9 +30,9 @@ static const u64 vals[] = {
 #define NV (sizeof(vals) / sizeof(vals[0]))
 
 #define ARITH 0x8d5UL
-#define LOGIC 0x8c5UL      /* AF undefined */
+#define LOGIC 0x8c5UL
 #define CF 1UL
-#define SHMASK 0x0c5UL     /* CF ZF SF PF; OF only for count 1 */
+#define SHMASK 0x0c5UL
 
 static u64 szmask(int s) { return s == 8 ? ~0UL : (1UL << (s * 8)) - 1; }
 
@@ -128,7 +123,7 @@ static void t_int(void)
         r = a;
         __asm__ volatile("shrdq %%cl, %2, %0\n\tpushfq\n\tpopq %1" : "+r"(r), "=r"(f) : "r"(b), "c"(b & 63) : "cc");
         rep("shrd", 8, a, b & 63, r, f, (b & 63) ? 0xc5 | ((b & 63) == 1 ? 0x800 : 0) : 0);
-        /* cmov/setcc over the flags of cmp a,b */
+
         u64 sets = 0, cm = 0;
 #define CC(n, i) do { u8 s; u64 x = 0; __asm__ volatile("cmpq %2, %3\n\tset" n " %0\n\tcmov" n " %4, %1" \
                     : "=r"(s), "+r"(x) : "r"(b), "r"(a), "r"((u64)i + 1) : "cc"); sets |= (u64)s << i; cm += x; } while (0)
@@ -162,7 +157,6 @@ static void t_int(void)
     }
 }
 
-/* ---- SSE / SSE2 / SSE3 ---- */
 typedef float v4f __attribute__((vector_size(16)));
 typedef double v2d __attribute__((vector_size(16)));
 typedef long long v2q __attribute__((vector_size(16)));
@@ -222,7 +216,7 @@ static void t_sse(void)
         __asm__ volatile("comiss %2, %1\n\tpushfq\n\tpopq %0" : "=r"(f) : "x"(x), "x"(y) : "cc");
         ps("comiss"); ph(a); ph(b); ph(f & 0x8d5); nl();
     }
-    /* integer SIMD on mixed lanes */
+
     for (unsigned i = 0; i < NV; ++i) for (unsigned j = 0; j < NV; j += 2) {
         u64 a = vals[i] * 0x9e3779b97f4a7c15UL, b = vals[j] ^ 0x5555aaaa33cc0ff0UL;
         v2q A = { (long long)a, (long long)(a >> 7 | a << 57) }, B = { (long long)b, (long long)(b * 3) };
@@ -245,7 +239,6 @@ static void t_sse(void)
     }
 }
 
-/* ---- x87 ---- */
 static void t_x87(void)
 {
     static const u64 xv[] = { 0x3ff0000000000000UL, 0x4008000000000000UL, 0xbfe0000000000000UL,
@@ -268,9 +261,6 @@ static void t_x87(void)
         ps("x87"); ph(xv[i]); ph(xv[j]); ph(r1); ph(hi); ph((u64)ist); ph(r2); ph(f & 0x45); nl();
     }
 }
-
-/* ---- SSE forms a translator may handle natively: every immediate, every
- * shift count, memory operands, moves between registers and memory ---- */
 
 #define I4(M, b) M(b) M((b) + 1) M((b) + 2) M((b) + 3)
 #define I16(M, b) I4(M, b) I4(M, (b) + 4) I4(M, (b) + 8) I4(M, (b) + 12)
@@ -342,7 +332,7 @@ static void t_sse2(void)
         XM("cvtss2sd"); XM("cvtsd2ss"); XM("cvtdq2ps"); XM("movsd"); XM("movss"); XM("movddup");
         XM("movlps"); XM("movhps"); XM("movlpd"); XM("movhpd"); XM("movdqa"); XM("movdqu");
         XM("movups"); XM("movq"); XM("lddqu");
-        {   /* stores and moves to/from general registers */
+        {
             v2q m = B, x = A;
             __asm__ volatile("movlps %1, %0" : "+m"(m) : "x"(x)); pxi("movlps-st", 0, A, B, m);
             m = B; __asm__ volatile("movhps %1, %0" : "+m"(m) : "x"(x)); pxi("movhps-st", 0, A, B, m);
@@ -369,16 +359,12 @@ static void t_sse2(void)
             long long cv = (long long)A[0] >> 3;
             __asm__ volatile("cvtsi2sdq %1, %0" : "+x"(y) : "m"(cv)); pxi("cvtsi2sd-m", 0, A, B, y);
             __asm__ volatile("cvtsi2ssl %1, %0" : "+x"(y) : "m"(cv)); pxi("cvtsi2ss-m", 0, A, B, y);
-            __asm__ volatile("cvttsd2si %1, %0" : "=r"(r1) : "m"(B)); 
+            __asm__ volatile("cvttsd2si %1, %0" : "=r"(r1) : "m"(B));
             __asm__ volatile("cvtss2si %1, %0" : "=r"(r2) : "m"(B));
             v2q r4 = { (long long)r1, (long long)r2 }; pxi("cvt-m", 0, A, B, r4);
         }
     }
 }
-
-/* ---- 0F 38 / 0F 3A: SSSE3 (XMM and MMX forms), AES-NI, PCLMULQDQ and the
- * SSE4.1 inserts and extracts; register and memory operands, every
- * immediate that matters, xmm8-15 ---- */
 
 #define I36(M) I16(M, 0) I16(M, 16) I4(M, 32)
 #define M_PALIGNR(i) XI("palignr", i)
@@ -389,7 +375,7 @@ static void t_sse2(void)
 #define M_KEYGENM(i) XIM("aeskeygenassist", i)
 #define XR(insn) do { v2q x = A, y = B; __asm__ volatile(insn " %1, %0" : "+x"(x) : "x"(y)); \
     pxi(insn, 0, A, B, x); } while (0)
-/* MMX: mm0 = a, mm1 or memory = b */
+
 #define MOP(insn) do { u64 r_ = (u64)A[0], b_ = (u64)B[0]; __asm__ volatile("movq %0, %%mm0\n\tmovq %1, %%mm1\n\t" \
     insn " %%mm1, %%mm0\n\tmovq %%mm0, %0\n\temms" : "+m"(r_) : "m"(b_) : "mm0", "mm1"); \
     v2q r = { (long long)r_, 0 }; pxi(insn "-mmx", 0, A, B, r); } while (0)
@@ -414,7 +400,7 @@ static void t_sse2(void)
 #define M_PINSRB(i) M_PINSR("pinsrb", i, "k") M_PINSRM("pinsrb", i)
 #define M_PINSRD(i) M_PINSR("pinsrd", i, "k") M_PINSRM("pinsrd", i)
 #define M_PINSRQ(i) M_PINSR("pinsrq", i, "") M_PINSRM("pinsrq", i)
-/* the high registers, for the REX bits */
+
 #define XH(insn) do { register v2q x __asm__("xmm9") = A; register v2q y __asm__("xmm14") = B; \
     __asm__ volatile(insn " %1, %0" : "+x"(x) : "x"(y)); pxi(insn "-hi", 0, A, B, x); } while (0)
 #define XHI(insn, imm) do { register v2q x __asm__("xmm11") = A; register v2q y __asm__("xmm8") = B; \
@@ -453,7 +439,7 @@ static void t_ext(void)
             I36(M_PALIGNR) I8(M_PALIGNRM) M_PALIGNRM(17) M_PALIGNRM(40) I16(M_PALIGNRMMX, 0)
             I16(M_PEXTRB, 0) I8(M_PEXTRW4) I4(M_PEXTRD, 0) M_PEXTRQ(0) M_PEXTRQ(1)
             I16(M_PINSRB, 0) I4(M_PINSRD, 0) M_PINSRQ(0) M_PINSRQ(1)
-            {   /* xmm13 and r12/r9 */
+            {
                 register v2q x __asm__("xmm13") = A;
                 register u64 g __asm__("r12") = 0x5a5a5a5a5a5a5a5aUL;
                 register u64 h __asm__("r9") = (u64)B[0];
@@ -464,28 +450,19 @@ static void t_ext(void)
     }
 }
 
-/* ---- SSE4.1, PCMPGTQ and CRC32: CPUID does not report them, but code that
- * keys on PCLMULQDQ (which it does report) uses them -- see sse41_38 in
- * x86_sse.c. Register and memory forms (the memory forms of PMOVSX/ZX,
- * ROUNDSS/SD, INSERTPS and CRC32 read exactly their size), xmm0 as the
- * implicit blend mask, every immediate that matters. ---- */
-
-/* x = A (xmm2), y = B (xmm3), mask M in xmm0 */
 #define XBV(insn) do { register v2q x __asm__("xmm2") = A; register v2q y __asm__("xmm3") = B; \
     register v2q m __asm__("xmm0") = M; __asm__ volatile(insn " %%xmm0, %1, %0" : "+x"(x) : "x"(y), "x"(m)); \
     pxi(insn, 0, A, B, x); } while (0)
 #define XBVM(insn) do { register v2q x __asm__("xmm9") = A; register v2q m __asm__("xmm0") = M; \
     __asm__ volatile(insn " %%xmm0, %1, %0" : "+x"(x) : "m"(B), "x"(m)); pxi(insn "-m", 0, A, B, x); } while (0)
-/* PTEST: every arithmetic flag set (or clear) before, ZF and CF after. The
- * SDM clears AF, OF, PF and SF, which this translator does, but Rosetta
- * leaves them as they were, so only ZF and CF are compared. */
+
 #define XPT(insn, pre) do { u64 f; v2q x = A, y = B; __asm__ volatile("pushq %3\n\tpopfq\n\t" insn " %2, %1\n\tpushfq\n\tpopq %0" \
     : "=&r"(f) : "x"(x), "x"(y), "r"((u64)(pre)) : "cc", "memory"); v2q r = { (long long)(f & 0x41), 0 }; \
     pxi(insn, (pre), A, B, r); } while (0)
 #define XPTM(insn) do { u64 f; v2q x = A; __asm__ volatile("pushq $0x8d5\n\tpopfq\n\t" insn " %2, %1\n\tpushfq\n\tpopq %0" \
     : "=&r"(f) : "x"(x), "m"(B) : "cc", "memory"); v2q r = { (long long)(f & 0x41), 0 }; \
     pxi(insn "-m", 0, A, B, r); } while (0)
-/* a memory source of exactly sizeof(T) bytes, the low ones of B */
+
 #define XMS(insn, T) do { v2q x = A; T v = (T)B[0]; __asm__ volatile(insn " %1, %0" : "+x"(x) : "m"(v)); \
     pxi(insn "-m", 0, A, B, x); } while (0)
 #define M_ROUNDPS(i) XI("roundps", i)
@@ -511,7 +488,7 @@ static void t_sse41(void)
         { 0x0123456789abcdefUL, 0xfedcba9876543210UL }, { 0x8000ffff7fff0001UL, 0x00ff80017ffe8000UL },
         { 0x80808080807f7f7fUL, 0x0001ff00fe02fd03UL }, { 0x7fffffff80000000UL, 0xffffffff00000001UL },
         { 0xffffffffffffffffUL, 0x0000000000000000UL }, { 0x8f0e8d0c8b0a8908UL, 0x0706050403020100UL },
-        /* floats: 1.5 -2.5 0.5 -0.49999997 / 2.5 -1.5 (doubles) / 1e10 -3.75 7.5 -0.0 / NaN-ish, denormal */
+
         { 0xc02000003fc00000UL, 0xbeffffff3f000000UL }, { 0x4004000000000000UL, 0xbff8000000000000UL },
         { 0xc0700000501502f9UL, 0x8000000040f00000UL }, { 0x7fa000007fc00001UL, 0x00000001ff800000UL },
         { 0x3ff0000000000001UL, 0xc00c000000000000UL }, { 0x4330000000000001UL, 0x7ff4000000000000UL },
@@ -550,7 +527,7 @@ static void t_sse41(void)
         XCRCM("crc32l", "k", unsigned); XCRCM("crc32q", "", u64);
         if (k == 0) {
             I256(M_INSERTPS) M_INSERTPSM(0x00) M_INSERTPSM(0x10) M_INSERTPSM(0x35) M_INSERTPSM(0xff)
-            {   /* CRC32 of AH (no REX), and r13 */
+            {
                 u64 c_ = (u64)A[0];
                 __asm__ volatile("movq %1, %%rax\n\tcrc32b %%ah, %k0" : "+c"(c_) : "r"((u64)B[0]) : "rax");
                 register u64 d_ __asm__("r13") = (u64)A[1];
@@ -560,11 +537,6 @@ static void t_sse41(void)
         }
     }
 }
-
-/* ---- conditions read straight after the instruction that set them -------
- * (a translator may evaluate them from the instruction's operands instead
- * of computing EFLAGS): all sixteen with SETcc, then with Jcc, which
- * leaves the translated block and reads them again on the other side. */
 
 #define SET16 \
     "seto %%al\n\tmovb %%al, 0(%2)\n\tsetno %%al\n\tmovb %%al, 1(%2)\n\t" \
@@ -588,7 +560,6 @@ static u64 ccmask(const u8 *cc)
     return m;
 }
 
-/* defined conditions: all; OF undefined (shift counts > 1); only CF/OF (IMUL) */
 #define M_ALL 0xffffUL
 #define M_NOOF 0x0ffcUL
 #define M_CO 0x000fUL
@@ -604,8 +575,6 @@ static u64 ccmask(const u8 *cc)
 #define C4U(tag, msk, mn) do { CS(tag "b", msk, mn "b %b0"); CS(tag "w", msk, mn "w %w0"); \
     CS(tag "l", msk, mn "l %k0"); CS(tag "q", msk, mn "q %0"); } while (0)
 
-/* LOCKed read-modify-writes on memory (aligned and not), and the
- * instructions that change only some flags */
 #define CM(tag, msk, code) do { u64 _r = a; u8 _cc[16]; \
     __asm__ volatile(code "\n\t" SET16 : "+r"(_r) : "r"(b), "r"(_cc), "r"(p) : "rax", "rbx", "rcx", "memory", "cc"); \
     ps(tag); ph(a); ph(b); ph(_r); ph(*(volatile u64 *)p); ph(ccmask(_cc) & (msk)); nl(); } while (0)
@@ -618,7 +587,7 @@ static void t_cond_atomic(u64 a)
         u64 *p = (u64 *)((char *)&cell[1] + (mis ? 3 : 0));
         for (unsigned j = 0; j < NV; j += 3) {
             const u64 b = vals[j];
-            /* plain read-modify-write of memory */
+
             *(volatile u64 *)p = b; CM("m.addq", M_ALL, "addq %0, (%3)");
             *(volatile u64 *)p = b; CM("m.subl", M_ALL, "subl %k0, (%3)");
             *(volatile u64 *)p = b; CM("m.andw", M_ALL, "andw %w0, (%3)");
@@ -672,8 +641,7 @@ static void t_cond_atomic(u64 a)
             *(volatile u64 *)p = b;
             CM("a.cx.ok", M_Z, "movq (%3), %%rax\n\tlock cmpxchgq %0, (%3)\n\tmovq %%rax, %%rbx");
             *(volatile u64 *)p = b;
-            /* (EAX only: whether a successful 32-bit CMPXCHG clears the upper
-             * half of RAX differs between implementations) */
+
             CM("a.cx.no", M_Z, "movq %0, %%rax\n\tnotq %%rax\n\tlock cmpxchgl %k0, (%3)\n\tmovl %%eax, %k0");
             *(volatile u64 *)p = b;
             CM("a.cx.b", M_Z, "movb (%3), %%al\n\tlock cmpxchgb %b0, (%3)\n\tmovq %%rax, %0");
@@ -696,8 +664,6 @@ static void t_cond_atomic(u64 a)
     CM("f.btc", 0x000c, "btcl %k1, %k0");
 }
 
-/* (U)COMISS/SD read straight back by SETcc / Jcc / CMOVcc / ADC, including
- * with other SSE and integer instructions in between */
 #define FC(tag, code) do { u64 _r = a, b = 0x55; u8 _cc[16]; \
     __asm__ volatile(code "\n\t" SET16 : "+r"(_r) : "r"(b), "r"(_cc), "x"(xa), "x"(xb), "m"(mb) \
                      : "rax", "rbx", "rcx", "xmm7", "memory", "cc"); \
@@ -744,12 +710,6 @@ static void t_fcond(void)
     }
 }
 
-/* A carry read after a producer that leaves it constant: a logic op or
- * TEST clears CF, then ADC/SBB/INC+ADC read it with other instructions in
- * between. STC and a jump first leave a stale CF = 1 in the flags as last
- * written out, so a translation that loses the producer reads that one
- * instead. ("xor %r14,%r14 ... sbb (%rcx,%r14,8),%rax" is the start of the
- * final subtraction in BoringSSL's bn_mul_mont.) */
 #define CY(tag, code) do { u64 _r = a; u8 _cc[16]; \
     __asm__ volatile("stc\n\tjmp 3f\n3:\n\t" code "\n\t" SET16 \
                      : "+r"(_r) : "r"(b), "r"(_cc), "r"(p) : "rbx", "rcx", "memory", "cc"); \
@@ -781,9 +741,6 @@ static void t_carry(void)
     }
 }
 
-/* IRETQ and LRETQ from user mode back to the same code segment (Wine's
- * x86_64 syscall dispatcher returns to Windows code with IRETQ): the flags
- * and RSP come from the frame, execution goes on at its RIP. */
 static void t_iret(void)
 {
     static const u64 fl[] = { 0x202, 0x203, 0x2c3, 0x8d7, 0x602, 0xa83 };
@@ -894,10 +851,6 @@ static void t_cond(void)
     }
 }
 
-/* SHLD/SHRD (immediate and CL, 32- and 64-bit) and the shifts by CL, as
- * the JIT runs them: flags read straight after, flags overwritten (the
- * result alone), and a zero count, which leaves the register -- all 64 bits
- * of it -- and the flags as they were. Results are printed in full. */
 static void rep_full(const char *n, int sz, u64 a, u64 b, u64 c, u64 r, u64 f, u64 mask)
 {
     ps(n); ph((u64)sz); ph(a); ph(b); ph(c); ph(r); ph(f & mask); nl();
@@ -952,7 +905,7 @@ static void t_shd(void)
 
 int main(void)
 {
-#ifndef XD_EXT_ONLY     /* -DXD_EXT_ONLY: t_shd and t_ext alone, for a quick run */
+#ifndef XD_EXT_ONLY
     t_int();
     t_sse();
     t_x87();

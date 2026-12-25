@@ -1,10 +1,3 @@
-/*
- * One line of editable text (fm_edit_t): the address bar, the search box
- * and a name being renamed. The keyboard delivers ASCII only, so typing is
- * ASCII; the caret and deletions still step over whole UTF-8 sequences so a
- * Japanese name already in the field is never cut in half.
- */
-
 #include "FM.h"
 
 #include <stdio.h>
@@ -53,7 +46,6 @@ static bool edit_delete_selection(fm_edit_t *e)
     return true;
 }
 
-/* Returns true when the key was an editing key (handled or not). */
 bool fm_edit_key(fm_edit_t *e, const input_keyboard_event_t *ev)
 {
     bool shift = (ev->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
@@ -109,4 +101,3 @@ bool fm_edit_key(fm_edit_t *e, const input_keyboard_event_t *ev)
     }
     return false;
 }
-

@@ -1,22 +1,9 @@
-/*
- * The folder on screen: what is in it, what each thing is, and the order
- * and filter it is shown in.
- *
- * A listing is one pass of readdir, which already says for every entry
- * whether it is a folder and how big it is, plus one file_get_info() per
- * entry for its modification time and whether it is a symlink. file_stat()
- * is not used per entry: on the boot media a stat makes the filesystem
- * look the node up as an open file, and that lookup allocates.
- */
-
 #include "FM.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-/* ------------------------------------------------------------ paths */
 
 void fm_join(const char *dir, const char *name, char *out, size_t cap)
 {
@@ -40,7 +27,6 @@ const char *fm_basename(const char *path)
     return slash[1] ? slash + 1 : path;
 }
 
-/* Absolute, no "//", no "." or "..", no trailing slash (except "/"). */
 void fm_clean_path(const char *in, char *out, size_t cap)
 {
     char tmp[FM_PATH_MAX];
@@ -73,7 +59,6 @@ void fm_clean_path(const char *in, char *out, size_t cap)
     if (o == 0) snprintf(out, cap, "/");
 }
 
-/* path == dir, or path is somewhere below it. */
 bool fm_is_inside(const char *path, const char *dir)
 {
     size_t n = strlen(dir);
@@ -89,8 +74,6 @@ bool fm_path_exists(const char *path, bool *is_dir)
     return true;
 }
 
-/* ------------------------------------------------------------ kinds */
-
 bool fm_ends_with_ci(const char *text, const char *suffix)
 {
     size_t n = strlen(text), m = strlen(suffix);
@@ -100,8 +83,6 @@ bool fm_ends_with_ci(const char *text, const char *suffix)
 
 typedef struct { const char *ext; fm_kind_t kind; const char *label; } ext_info_t;
 
-/* The text group is kept in step with XdgOpen's list (XdgOpen/Main.c): a
- * download offered as text has to be text whichever way it gets opened. */
 static const ext_info_t k_ext[] = {
     { ".txt",  KIND_TEXT, "テキスト ドキュメント" },
     { ".md",   KIND_TEXT, "Markdown ドキュメント" },
@@ -188,8 +169,7 @@ static const ext_info_t *ext_lookup(const char *name)
     const char *dot = strrchr(name, '.');
     if (dot == NULL || dot == name) return NULL;
     for (size_t i = 0; i < sizeof(k_ext) / sizeof(k_ext[0]); ++i) {
-        /* ".ELF" is ImplusOS's own naming and case-sensitive on purpose:
-         * a Linux "prog.elf" is not a native program. */
+
         if (strcmp(k_ext[i].ext, ".ELF") == 0) {
             if (strcmp(dot, ".ELF") == 0) return &k_ext[i];
             continue;
@@ -206,8 +186,6 @@ fm_kind_t fm_kind_of(const char *name, bool is_dir)
     return x ? x->kind : KIND_FILE;
 }
 
-/* Windows' "種類" column: the registered name of the type, or "XYZ ファイル"
- * for an extension nobody registered, or just "ファイル". */
 const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap)
 {
     if (e->is_dir) return e->is_link ? "ファイル フォルダー (リンク)" : "ファイル フォルダー";
@@ -255,8 +233,6 @@ ui_icon_t fm_kind_icon(fm_kind_t kind)
     }
 }
 
-/* Folders in Windows 11's folder yellow; types that do something when
- * opened in a colour of their own; everything else in the text colour. */
 uint32_t fm_kind_color(fm_kind_t kind)
 {
     switch (kind) {
@@ -272,11 +248,9 @@ uint32_t fm_kind_color(fm_kind_t kind)
     }
 }
 
-/* ------------------------------------------------------------ format */
-
 void fm_format_size(uint64_t bytes, char *out, size_t cap)
 {
-    /* Windows' details view: whole KB, rounded up, with digit grouping. */
+
     uint64_t kb = (bytes + 1023u) / 1024u;
     if (bytes == 0) { snprintf(out, cap, "0 KB"); return; }
     char digits[32];
@@ -290,7 +264,6 @@ void fm_format_size(uint64_t bytes, char *out, size_t cap)
     snprintf(out + o, cap - o, " KB");
 }
 
-/* "2.27 MB (2,380,800 バイト)" as the properties dialog shows it. */
 void fm_format_size_exact(uint64_t bytes, char *out, size_t cap)
 {
     char human[32];
@@ -318,9 +291,6 @@ void fm_format_size_exact(uint64_t bytes, char *out, size_t cap)
     else snprintf(out, cap, "%s (%s バイト)", human, grouped);
 }
 
-/* The system clock is UTC (/etc/localtime is Etc/UTC, and the taskbar
- * clock shows UTC), so times are shown in UTC too, in the same
- * "YYYY/MM/DD HH:MM" shape as the clock. */
 void fm_format_time(int64_t sec, char *out, size_t cap)
 {
     if (sec <= 0) { snprintf(out, cap, "-"); return; }
@@ -330,8 +300,6 @@ void fm_format_time(int64_t sec, char *out, size_t cap)
     snprintf(out, cap, "%04d/%02d/%02d %02d:%02d", r.tm_year + 1900, r.tm_mon + 1,
              r.tm_mday, r.tm_hour, r.tm_min);
 }
-
-/* ------------------------------------------------------------ listing */
 
 static bool reserve_entries(uint32_t want)
 {
@@ -364,8 +332,6 @@ static uint64_t hash_step(uint64_t h, const void *p, size_t n)
     return h;
 }
 
-/* One readdir pass into `out` (not into g.entries, so a failed or
- * unchanged re-listing leaves the screen alone). */
 typedef struct { fm_entry_t *e; uint32_t n, cap; uint64_t hash; } listing_t;
 
 static bool read_listing(const char *path, listing_t *l)
@@ -412,8 +378,6 @@ static void fill_info(const char *dir, fm_entry_t *e)
     e->info_ok = 1u;
 }
 
-/* Install a fresh listing, keeping the selection (by name) and the times
- * already read for entries that did not change. */
 static void adopt_listing(const char *path, listing_t *l, bool same_folder)
 {
     for (uint32_t i = 0; i < l->n; ++i) {
@@ -471,7 +435,6 @@ bool fm_load(const char *path)
     return true;
 }
 
-/* Re-read the current folder; returns true when what is shown changed. */
 bool fm_relist(bool force)
 {
     if (force) return fm_load(g.cwd);
@@ -488,8 +451,6 @@ bool fm_relist(bool force)
     return true;
 }
 
-/* ------------------------------------------------------------ view */
-
 static bool contains_ci(const char *hay, const char *needle)
 {
     size_t n = strlen(needle);
@@ -499,8 +460,6 @@ static bool contains_ci(const char *hay, const char *needle)
     return false;
 }
 
-/* Explorer's order: digit runs compare by value ("file2" < "file10"),
- * letters without regard to case. */
 static int natural_cmp(const char *a, const char *b)
 {
     while (*a && *b) {
@@ -530,7 +489,7 @@ static int view_cmp(const void *pa, const void *pb)
 {
     const fm_entry_t *a = &g.entries[*(const uint32_t *)pa];
     const fm_entry_t *b = &g.entries[*(const uint32_t *)pb];
-    /* folders first whatever the order, as in Explorer */
+
     if (a->is_dir != b->is_dir) return a->is_dir ? -1 : 1;
     int r = 0;
     char ka[64], kb[64];
@@ -638,8 +597,6 @@ void fm_select_range(int32_t from, int32_t to, bool add)
     }
 }
 
-/* Rows the current view has: one per entry in details, one per row of
- * tiles in the icon view. */
 int32_t fm_rows_total(void)
 {
     if (g.view_mode == VIEW_ICONS) {

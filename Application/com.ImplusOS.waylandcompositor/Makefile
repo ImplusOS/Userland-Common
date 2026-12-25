@@ -6,8 +6,6 @@ TOP_BUILD_DIR ?= ../../../Build/$(ARCH)
 BUILD_DIR := $(TOP_BUILD_DIR)/Userland/$(APP_NAME)
 ELF      := $(BUILD_DIR)/$(APP_NAME).ELF
 
-# Tests/ holds the host-side harness (see Tests/README.md); it is built by
-# gcc for the build machine, never cross-compiled into the ELF.
 APP_SRC := $(shell find $(SRC_DIR) -name '*.c' -not -path './Tests/*')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 

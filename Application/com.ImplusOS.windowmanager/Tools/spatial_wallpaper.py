@@ -48,16 +48,10 @@ MODEL_URL = ("https://huggingface.co/onnx-community/depth-anything-v2-small/"
 MODEL_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "ImplusOS",
                            "depth-anything-v2-small.onnx")
 
-# How far a layer travels, per unit of (depth - focus), when the pointer is
-# at the edge of the screen: a fraction of the display's width / height.
-# WM_Spatial.c reads them back from the manifest.
 STRENGTH_X = 0.025
 STRENGTH_Y = 0.015
 
-ALPHA_EPS = 0.02          # below this a layer does not cover a pixel
-
-
-# --------------------------------------------------------------- utilities
+ALPHA_EPS = 0.02
 
 def box_mean(a, r):
     """Mean over a (2r+1)^2 window, shrinking at the borders (summed-area
@@ -78,13 +72,11 @@ def box_mean(a, r):
         count = count[..., None]
     return (total / count).astype(np.float32)
 
-
 def dilate(mask, r):
     """Square dilation of a boolean mask by r pixels."""
     if r <= 0:
         return mask.copy()
     return box_mean(mask.astype(np.float32), r) > 1e-6
-
 
 def resize_f(a, size):
     """Bilinear resize of an HxW or HxWxC float array to size=(w, h)."""
@@ -93,7 +85,6 @@ def resize_f(a, size):
                           .resize(size, Image.BILINEAR))
     return np.stack([resize_f(a[..., c], size) for c in range(a.shape[2])],
                     axis=-1)
-
 
 def guided_filter(guide, p, r, eps):
     """He et al.'s guided filter with a colour guide: an edge-preserving
@@ -113,7 +104,6 @@ def guided_filter(guide, p, r, eps):
     coef = np.linalg.solve(var, cov_ip[..., None])[..., 0]
     bias = mean_p - (coef * mean_i).sum(-1)
     return (box_mean(coef, r) * guide).sum(-1) + box_mean(bias, r)
-
 
 def local_fill(color, known):
     """Fills the pixels where `known` is False with the mean of the known
@@ -142,9 +132,6 @@ def local_fill(color, known):
         out = est * conf + out * (1.0 - conf)
     return np.where(known[..., None], color, out).astype(np.float32)
 
-
-# ------------------------------------------------------------------ depth
-
 def load_model(path):
     if path:
         return path
@@ -156,7 +143,6 @@ def load_model(path):
         urllib.request.urlretrieve(MODEL_URL, tmp)
         os.replace(tmp, MODEL_CACHE)
     return MODEL_CACHE
-
 
 def estimate_depth(rgb, model_path):
     """Relative depth, 0 = farthest .. 1 = nearest, at the picture's size."""
@@ -179,7 +165,6 @@ def estimate_depth(rgb, model_path):
     lo, hi = np.percentile(d, [1.0, 99.0])
     return np.clip((d - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
 
-
 def split_depth(depth, k):
     """1-D k-means over the depth values: the sorted centres, and k-1
     thresholds between them. A threshold goes in the emptiest part of the
@@ -201,7 +186,7 @@ def split_depth(depth, k):
         mid = (lo + hi) * 0.5
         counts, edges = np.histogram(v, bins=48, range=(lo, hi))
         counts = np.convolve(counts, np.ones(3) / 3.0, mode="same")
-        inner = counts[3:-3]                      # away from both peaks
+        inner = counts[3:-3]
         if len(inner) == 0:
             thresholds.append(mid)
             continue
@@ -212,45 +197,35 @@ def split_depth(depth, k):
             thresholds.append(mid)
     return centres, np.array(thresholds)
 
-
-# ----------------------------------------------------------------- layers
-
 def build_layers(rgb, depth, k, edge_radius, band):
     """Returns (colours, alphas, centres): K straight-alpha layers back to
     front, each the size of the picture."""
     h, w = depth.shape
     centres, thresholds = split_depth(depth, k)
 
-    # Coverage of "layer i or anything in front of it", snapped to the
-    # picture's edges; M[0] = 1 and M[k] = 0 bracket them.
-    guide = box_mean(rgb, 1)             # the grain is not an edge
+    guide = box_mean(rgb, 1)
     cover = [np.ones((h, w), np.float32)]
     for t in thresholds:
         hard = (depth >= t).astype(np.float32)
         soft = guided_filter(guide, hard, edge_radius, 2e-4)
-        # Where the picture has a real edge the filter is already sharp;
-        # where it has none (a dark hill on a dark mountain) its ramp is
-        # wide, and a wide translucent seam smears once the layers move.
+
         cover.append(np.clip((soft - 0.5) * 4.0 + 0.5, 0.0, 1.0))
     cover.append(np.zeros((h, w), np.float32))
-    for i in range(2, k):                # nested: front within behind
+    for i in range(2, k):
         cover[i] = np.minimum(cover[i], cover[i - 1])
 
-    # The grain of the picture, to put back on top of the smooth fill.
     luma = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
     grain_sigma = float(np.std(luma - box_mean(luma, 2)))
     rng = np.random.default_rng(1)
 
-    # Which layer a covered pixel would show if uncovered: the layer of the
-    # uncovered pixels around it, by a local fill of one-hot labels.
     owner = np.zeros((h, w), np.int32)
     for i in range(1, k):
         owner[cover[i] >= 0.5] = i
 
     colours, alphas = [], []
-    below = None                         # composite of the layers behind
+    below = None
     for i in range(k):
-        front = cover[i + 1] > ALPHA_EPS                  # in front of i
+        front = cover[i + 1] > ALPHA_EPS
         own_core = (cover[i] > 0.98) & ~dilate(front, 2)
         if i > 0:
             own_core &= ~dilate(cover[i] < 0.5, 2)
@@ -261,13 +236,6 @@ def build_layers(rgb, depth, k, edge_radius, band):
             .astype(np.float32)
         fill = np.clip(fill, 0.0, 1.0)
 
-        # Pixels at or near the layers in front -- the mask can be a pixel
-        # short of the picture's edge -- are theirs and get fill here,
-        # unless they look like this layer (within the grain of its fill):
-        # those keep their own colour, and the layers in front leave them
-        # alone. Fill there would make a front layer carry a faint copy of
-        # the grain, or of a half-covered edge pixel, along its rim once it
-        # moves.
         near_front = dilate(front, 2)
         own_rim = near_front & (cover[i + 1] < 0.999) & \
             (np.abs(rgb - smooth).max(-1) < 3.0 * grain_sigma + 0.02)
@@ -276,8 +244,7 @@ def build_layers(rgb, depth, k, edge_radius, band):
         if i == 0:
             alpha = np.ones((h, w), np.float32)
         else:
-            # Opaque fill under the layers in front, where this layer is
-            # what they would uncover, for as far as they can move.
+
             behind = (cover[i + 1] >= 0.5)
             labels = np.zeros((h, w, i + 1), np.float32)
             for j in range(i + 1):
@@ -286,13 +253,7 @@ def build_layers(rgb, depth, k, edge_radius, band):
             reach = dilate(~behind, band)
             band_mask = front & (uncover == i) & reach
             alpha = np.where(band_mask, 1.0, cover[i]).astype(np.float32)
-            # Un-mix this layer's edge from what is behind it:
-            #   I = a F + (1 - a) B  ->  F = B + (I - B) / a
-            # Where the layers behind already show the picture, this one
-            # stays out. Elsewhere coverage is raised to the least that
-            # lets an F in [0, 1] reproduce the pixel -- a mask a pixel
-            # short leaves it too low -- so the stack at rest is the
-            # picture itself.
+
             diff = rgb - below
             edge = ~theirs & (alpha < 0.999) & dilate(cover[i] > ALPHA_EPS, 2)
             same = np.abs(diff).max(-1) < 1e-6
@@ -312,15 +273,11 @@ def build_layers(rgb, depth, k, edge_radius, band):
         below = colour if below is None else colour * a + below * (1.0 - a)
     return colours, alphas, centres
 
-
 def crop_box(alpha):
     ys, xs = np.nonzero(alpha > 0)
     if len(xs) == 0:
         return None
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-
-
-# ---------------------------------------------------------------- preview
 
 def composite(colours, alphas, boxes, depths, focus, size, tilt):
     """What the window manager shows at a tilt, at the picture's own size:
@@ -353,7 +310,6 @@ def composite(colours, alphas, boxes, depths, focus, size, tilt):
             dst * (1.0 - a[sy0:sy0 + ch, sx0:sx0 + cw, None])
     return out[my:my + h, mx:mx + w]
 
-
 def write_preview(directory, colours, alphas, boxes, depths, focus, size, rgb):
     os.makedirs(directory, exist_ok=True)
     tilts = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1),
@@ -371,8 +327,7 @@ def write_preview(directory, colours, alphas, boxes, depths, focus, size, rgb):
             .resize((size[0] // 2, size[1] // 2), Image.BILINEAR))
     frames[0].save(os.path.join(directory, "orbit.gif"), save_all=True,
                    append_images=frames[1:], duration=60, loop=0)
-    # At rest the screen shows the picture zoomed by the overscan; compare
-    # the layers' own stack, before any zoom, with the input.
+
     stack = np.zeros_like(rgb)
     for colour, alpha in zip(colours, alphas):
         stack = colour * alpha[..., None] + stack * (1.0 - alpha[..., None])
@@ -381,9 +336,6 @@ def write_preview(directory, colours, alphas, boxes, depths, focus, size, rgb):
     print("rest stack vs input: mean %.3f, max %.1f of 255 at x=%d y=%d, "
           "%d px over 8" % (err.mean(), err.max(), worst[1], worst[0],
                             int((err > 8).sum())), file=sys.stderr)
-
-
-# ------------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -409,8 +361,7 @@ def main():
         depth = estimate_depth(rgb, load_model(args.model))
 
     k = args.layers
-    # Snap radius ~0.4% of the picture; the fill reaches as far as the
-    # nearest and farthest layers can ever be apart, plus a margin.
+
     edge_radius = max(2, int(round(min(w, h) * 0.004)))
     band = int(np.ceil(max(STRENGTH_X * w, STRENGTH_Y * h))) + 8
     colours, alphas, centres = build_layers(rgb, depth, k, edge_radius, band)
@@ -459,7 +410,6 @@ def main():
         write_preview(args.preview, [colours[i] for i in kept],
                       [alphas[i] for i in kept], boxes,
                       [depths[i] for i in kept], focus, (w, h), rgb)
-
 
 if __name__ == "__main__":
     main()

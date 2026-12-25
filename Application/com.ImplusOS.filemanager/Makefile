@@ -35,9 +35,6 @@ $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $^ -o $@
 
-# Host tests of the model and the copy / move / delete engine against the
-# host libc (Tests/FM_Test.c). The API directory is an -iquote path so that
-# <time.h> stays the host's on a case-insensitive filesystem (API has Time.h).
 HOST_CC   ?= cc
 TEST_DIR  := $(BUILD_DIR)/Tests
 TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -iquote . -iquote ../../API/Source -Wall -Wextra -O1 -g

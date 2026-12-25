@@ -1,20 +1,3 @@
-/*
- * Canonical (Linux x86_64) system calls on a host with the asm-generic
- * system call table -- the arm64 translator.
- *
- * Most calls are the same call under another number (both ABIs are LP64
- * and share their structure layouts). The rest:
- *   - calls the generic table dropped: open, stat, poll, select, pipe, dup2,
- *     the path calls without *at, fork, alarm, time, epoll_create/_wait, ...
- *     -> their *at / *2 / p* successors;
- *   - struct stat (generic layout) and struct epoll_event (x86_64 packs it
- *     to 12 bytes) are converted;
- *   - four O_* flags have other values on arm64;
- *   - clone takes tls before child_tid;
- *   - getdents (old struct linux_dirent) is built from getdents64.
- * The inverse of Kernel/Source/Compat/Linux/arm64/Syscall_LinuxArm64.c.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -24,7 +7,6 @@
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_REMOVEDIR 0x200
 
-/* x86_64 number -> generic number, for calls with identical arguments. */
 static const uint16_t k_direct[][2] = {
     {0, 63}, {1, 64}, {3, 57}, {8, 62}, {9, 222}, {10, 226}, {11, 215},
     {12, 214}, {14, 135}, {16, 29}, {17, 67}, {18, 68}, {19, 65}, {20, 66},
@@ -85,16 +67,15 @@ static void map_init(void)
     for (size_t i = 0; i < XL_ARRAY_LEN(k_direct); ++i) {
         g_map[k_direct[i][0]] = (int16_t)k_direct[i][1];
     }
-    /* 424 and up are numbered alike everywhere */
+
     for (int i = 424; i < NR_MAX && i <= 462; ++i) {
         g_map[i] = (int16_t)i;
     }
-    g_map[437] = -1;   /* openat2: flags converted below */
-    g_map[441] = -1;   /* epoll_pwait2: events converted below */
+    g_map[437] = -1;
+    g_map[441] = -1;
     g_map_ready = 1;
 }
 
-/* generic numbers used below */
 enum {
     G_getcwd = 17, G_eventfd2 = 19, G_epoll_create1 = 20, G_epoll_ctl = 21,
     G_epoll_pwait = 22, G_dup3 = 24, G_fcntl = 25, G_inotify_init1 = 26,
@@ -118,7 +99,6 @@ static long hcall(gthread_t *t, long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                          (long)a5);
 }
 
-/* O_* flags: x86_64 / generic values that differ */
 #define X_O_DIRECT    0040000u
 #define X_O_LARGEFILE 0100000u
 #define X_O_DIRECTORY 0200000u
@@ -204,7 +184,7 @@ static long epoll_wait_conv(gthread_t *t, long nr, uint64_t a[6], long hnr)
         max = EPOLL_BATCH;
     }
     long r;
-    if (nr == 232) {   /* epoll_wait */
+    if (nr == 232) {
         r = hcall(t, hnr, a[0], (uint64_t)(uintptr_t)ev, (uint64_t)max, a[3], 0, 8);
     } else {
         r = hcall(t, hnr, a[0], (uint64_t)(uintptr_t)ev, (uint64_t)max, a[3], a[4], a[5]);
@@ -230,8 +210,7 @@ static long getdents_conv(gthread_t *t, uint64_t a[6])
     if (r <= 0) {
         return r;
     }
-    /* linux_dirent64 {ino, off, reclen, type, name} -> linux_dirent
-     * {ino, off, reclen, name, pad, type}: the record keeps its size. */
+
     uint8_t *out = (uint8_t *)(uintptr_t)a[1];
     for (long off = 0; off < r;) {
         uint64_t ino, doff;
@@ -259,53 +238,53 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         map_init();
     }
     switch (nr) {
-    case 2:    /* open */
+    case 2:
         return hcall(t, G_openat, (uint64_t)AT_FDCWD, a[0], oflags_to_host(a[1]), a[2], 0, 0);
-    case 85:   /* creat */
-        return hcall(t, G_openat, (uint64_t)AT_FDCWD, a[0], 01101 /* O_CREAT|O_WRONLY|O_TRUNC */,
+    case 85:
+        return hcall(t, G_openat, (uint64_t)AT_FDCWD, a[0], 01101  ,
                      a[1], 0, 0);
-    case 257:  /* openat */
+    case 257:
         return hcall(t, G_openat, a[0], a[1], oflags_to_host(a[2]), a[3], 0, 0);
-    case 437: { /* openat2 */
+    case 437: {
         uint64_t how[3] = { 0, 0, 0 };
         size_t n = a[3] < sizeof(how) ? (size_t)a[3] : sizeof(how);
         memcpy(how, (const void *)(uintptr_t)a[2], n);
         how[0] = oflags_to_host(how[0]);
         return hcall(t, G_openat2, a[0], a[1], (uint64_t)(uintptr_t)how, sizeof(how), 0, 0);
     }
-    case 72: { /* fcntl */
+    case 72: {
         uint64_t arg = a[2];
-        if ((int)a[1] == 4 /* F_SETFL */) {
+        if ((int)a[1] == 4  ) {
             arg = oflags_to_host(arg);
         }
         long r = hcall(t, G_fcntl, a[0], a[1], arg, a[3], 0, 0);
-        if ((int)a[1] == 3 /* F_GETFL */ && r >= 0) {
+        if ((int)a[1] == 3   && r >= 0) {
             r = (long)oflags_from_host((uint64_t)r);
         }
         return r;
     }
-    case 4: case 6: { /* stat, lstat */
+    case 4: case 6: {
         g_stat_t g;
         long r = hcall(t, G_newfstatat, (uint64_t)AT_FDCWD, a[0], (uint64_t)(uintptr_t)&g,
                        nr == 6 ? AT_SYMLINK_NOFOLLOW : 0, 0, 0);
         return stat_out(r, &g, a[1]);
     }
-    case 5: {   /* fstat */
+    case 5: {
         g_stat_t g;
         long r = hcall(t, G_fstat, a[0], (uint64_t)(uintptr_t)&g, 0, 0, 0, 0);
         return stat_out(r, &g, a[1]);
     }
-    case 262: { /* newfstatat */
+    case 262: {
         g_stat_t g;
         long r = hcall(t, G_newfstatat, a[0], a[1], (uint64_t)(uintptr_t)&g, a[3], 0, 0);
         return stat_out(r, &g, a[2]);
     }
-    case 7: {   /* poll */
+    case 7: {
         int64_t ms = (int32_t)a[2];
         ts_t ts = { ms / 1000, (ms % 1000) * 1000000 };
         return hcall(t, G_ppoll, a[0], a[1], ms < 0 ? 0 : (uint64_t)(uintptr_t)&ts, 0, 8, 0);
     }
-    case 23: {  /* select */
+    case 23: {
         ts_t ts;
         tv_t *tv = (tv_t *)(uintptr_t)a[4];
         if (tv != NULL) {
@@ -320,17 +299,17 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         }
         return r;
     }
-    case 21:   /* access */
+    case 21:
         return hcall(t, G_faccessat, (uint64_t)AT_FDCWD, a[0], a[1], 0, 0, 0);
-    case 22:   /* pipe */
+    case 22:
         return hcall(t, G_pipe2, a[0], 0, 0, 0, 0, 0);
-    case 33:   /* dup2 */
+    case 33:
         if (a[0] == a[1]) {
-            long r = hcall(t, G_fcntl, a[0], 1 /* F_GETFD */, 0, 0, 0, 0);
+            long r = hcall(t, G_fcntl, a[0], 1  , 0, 0, 0, 0);
             return r < 0 ? r : (long)a[1];
         }
         return hcall(t, G_dup3, a[0], a[1], 0, 0, 0, 0);
-    case 37: {  /* alarm */
+    case 37: {
         struct { tv_t interval, value; } nv = { { 0, 0 }, { (int64_t)(uint32_t)a[0], 0 } }, ov;
         memset(&ov, 0, sizeof(ov));
         long r = hcall(t, G_setitimer, 0, (uint64_t)(uintptr_t)&nv, (uint64_t)(uintptr_t)&ov, 0, 0, 0);
@@ -339,32 +318,32 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         }
         return (long)(ov.value.sec + (ov.value.usec != 0 ? 1 : 0));
     }
-    case 56:   /* clone(flags, stack, ptid, ctid, tls) */
+    case 56:
         return hcall(t, G_clone, a[0], a[1], a[2], a[4], a[3], 0);
-    case 57: case 58: /* fork, vfork */
+    case 57: case 58:
         return hcall(t, G_clone, XL_SIGCHLD, 0, 0, 0, 0, 0);
-    case 82:   /* rename */
+    case 82:
         return hcall(t, G_renameat, (uint64_t)AT_FDCWD, a[0], (uint64_t)AT_FDCWD, a[1], 0, 0);
-    case 83:   /* mkdir */
+    case 83:
         return hcall(t, G_mkdirat, (uint64_t)AT_FDCWD, a[0], a[1], 0, 0, 0);
-    case 84:   /* rmdir */
+    case 84:
         return hcall(t, G_unlinkat, (uint64_t)AT_FDCWD, a[0], AT_REMOVEDIR, 0, 0, 0);
-    case 86:   /* link */
+    case 86:
         return hcall(t, G_linkat, (uint64_t)AT_FDCWD, a[0], (uint64_t)AT_FDCWD, a[1], 0, 0);
-    case 87:   /* unlink */
+    case 87:
         return hcall(t, G_unlinkat, (uint64_t)AT_FDCWD, a[0], 0, 0, 0, 0);
-    case 88:   /* symlink */
+    case 88:
         return hcall(t, G_symlinkat, a[0], (uint64_t)AT_FDCWD, a[1], 0, 0, 0);
-    case 89:   /* readlink */
+    case 89:
         return hcall(t, G_readlinkat, (uint64_t)AT_FDCWD, a[0], a[1], a[2], 0, 0);
-    case 90:   /* chmod */
+    case 90:
         return hcall(t, G_fchmodat, (uint64_t)AT_FDCWD, a[0], a[1], 0, 0, 0);
-    case 92: case 94: /* chown, lchown */
+    case 92: case 94:
         return hcall(t, G_fchownat, (uint64_t)AT_FDCWD, a[0], a[1], a[2],
                      nr == 94 ? AT_SYMLINK_NOFOLLOW : 0, 0);
-    case 133:  /* mknod */
+    case 133:
         return hcall(t, G_mknodat, (uint64_t)AT_FDCWD, a[0], a[1], a[2], 0, 0);
-    case 132: { /* utime(path, {actime, modtime}) */
+    case 132: {
         ts_t ts[2];
         const int64_t *ub = (const int64_t *)(uintptr_t)a[1];
         if (ub != NULL) {
@@ -374,7 +353,7 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         return hcall(t, G_utimensat, (uint64_t)AT_FDCWD, a[0],
                      ub != NULL ? (uint64_t)(uintptr_t)ts : 0, 0, 0, 0);
     }
-    case 235: case 261: { /* utimes(path, tv[2]), futimesat(dfd, path, tv[2]) */
+    case 235: case 261: {
         uint64_t dfd = nr == 235 ? (uint64_t)AT_FDCWD : a[0];
         uint64_t path = nr == 235 ? a[0] : a[1];
         const tv_t *tv = (const tv_t *)(uintptr_t)(nr == 235 ? a[1] : a[2]);
@@ -387,7 +366,7 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         }
         return hcall(t, G_utimensat, dfd, path, tv != NULL ? (uint64_t)(uintptr_t)ts : 0, 0, 0, 0);
     }
-    case 201: { /* time */
+    case 201: {
         ts_t ts = { 0, 0 };
         long r = hcall(t, G_clock_gettime, 0, (uint64_t)(uintptr_t)&ts, 0, 0, 0, 0);
         if (r < 0) {
@@ -398,14 +377,14 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         }
         return (long)ts.sec;
     }
-    case 111:  /* getpgrp */
+    case 111:
         return hcall(t, G_getpgid, 0, 0, 0, 0, 0, 0);
-    case 213:  /* epoll_create */
+    case 213:
         if ((int32_t)a[0] <= 0) {
             return -XL_EINVAL;
         }
         return hcall(t, G_epoll_create1, 0, 0, 0, 0, 0, 0);
-    case 233: { /* epoll_ctl */
+    case 233: {
         g_epoll_event_t ev = { 0, 0, 0 };
         if (a[3] != 0u) {
             x_epoll_event_t x;
@@ -416,20 +395,20 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
         return hcall(t, G_epoll_ctl, a[0], a[1], a[2],
                      a[3] != 0u ? (uint64_t)(uintptr_t)&ev : 0, 0, 0);
     }
-    case 232:  /* epoll_wait */
-    case 281:  /* epoll_pwait */
+    case 232:
+    case 281:
         return epoll_wait_conv(t, nr, a, G_epoll_pwait);
-    case 441:  /* epoll_pwait2 */
+    case 441:
         return epoll_wait_conv(t, nr, a, G_epoll_pwait2);
-    case 253:  /* inotify_init */
+    case 253:
         return hcall(t, G_inotify_init1, 0, 0, 0, 0, 0, 0);
-    case 284:  /* eventfd */
+    case 284:
         return hcall(t, G_eventfd2, a[0], 0, 0, 0, 0, 0);
-    case 282:  /* signalfd */
+    case 282:
         return hcall(t, G_signalfd4, a[0], a[1], a[2], 0, 0, 0);
-    case 78:   /* getdents */
+    case 78:
         return getdents_conv(t, a);
-    case 9:    /* mmap: MAP_32BIT has no meaning here */
+    case 9:
         return hcall(t, 222, a[0], a[1], a[2], a[3] & ~0x40ULL, a[4], a[5]);
     default:
         break;
@@ -451,4 +430,4 @@ long xl_host_syscall_plain(long nr, uint64_t a[6])
     return translate(NULL, nr, a);
 }
 
-#endif /* __aarch64__ */
+#endif

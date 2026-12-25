@@ -1,23 +1,3 @@
-/*
- * SSE, SSE2, SSE3, MMX (the 0F xx opcodes that are not integer instructions),
- * and of the 0F 38 / 0F 3A maps SSSE3, SSE4.1, AES-NI, PCLMULQDQ and SSE4.2's
- * PCMPGTQ and CRC32 (the string compares are not implemented).
- *
- * Floating point runs on the host's FP unit, in the guest's rounding mode
- * (x86_mxcsr_apply loads MXCSR.RC/FZ into the host's control register), and
- * the host's sticky exception flags are folded back into MXCSR when the
- * guest reads it. Where IEEE leaves room and x86 and the host differ, the
- * x86 behaviour is reproduced explicitly:
- *   - a NaN result propagates the first NaN operand (quietened), and an
- *     invalid operation without NaN operands gives the negative "default"
- *     QNaN;
- *   - MIN/MAX return the second operand when either is NaN or both are zero;
- *   - float -> integer conversion that overflows (or of NaN) gives the
- *     "integer indefinite" 0x80..0.
- * MMX operates on mm[] -- separate from the x87 registers, which no code
- * that uses both relies on aliasing after EMMS.
- */
-
 #include "x86.h"
 #include "x86_ops.h"
 #include "host.h"
@@ -83,18 +63,17 @@ static bool fcmp_pred(unsigned p, double a, double b)
 {
     const bool un = a != a || b != b;
     switch (p & 7u) {
-    case 0: return a == b;          /* EQ */
-    case 1: return a < b;           /* LT */
-    case 2: return a <= b;          /* LE */
-    case 3: return un;              /* UNORD */
-    case 4: return !(a == b);       /* NEQ */
-    case 5: return !(a < b);        /* NLT */
-    case 6: return !(a <= b);       /* NLE */
-    default: return !un;            /* ORD */
+    case 0: return a == b;
+    case 1: return a < b;
+    case 2: return a <= b;
+    case 3: return un;
+    case 4: return !(a == b);
+    case 5: return !(a < b);
+    case 6: return !(a <= b);
+    default: return !un;
     }
 }
 
-/* float -> int32/int64; trunc: toward zero, else in the current mode */
 static int64_t cvt_to_int(double v, bool trunc, bool is64)
 {
     double r = trunc ? __builtin_trunc(v) : __builtin_rint(v);
@@ -115,9 +94,6 @@ static inline uint8_t  sat_u8(int32_t v)  { return (uint8_t)(v > 255 ? 255 : v <
 static inline int16_t  sat_s16(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 static inline uint16_t sat_u16(int32_t v) { return (uint16_t)(v > 65535 ? 65535 : v < 0 ? 0 : v); }
 
-/* ---- operands -------------------------------------------------------------- */
-
-/* the E operand as an XMM register or `bytes` of memory (rest zero) */
 static void load_xe(insn_t *i, xmm_t *v, int bytes)
 {
     if (i->mod == 3) {
@@ -128,7 +104,6 @@ static void load_xe(insn_t *i, xmm_t *v, int bytes)
     }
 }
 
-/* the E operand as an MMX register or 8 bytes of memory */
 static void load_me(insn_t *i, xmm_t *v)
 {
     memset(v, 0, sizeof(*v));
@@ -138,8 +113,6 @@ static void load_me(insn_t *i, xmm_t *v)
         mrd_n(x86_ea(i), v, 8);
     }
 }
-
-/* ---- packed integer ops (MMX: n = 8, SSE2: n = 16) -------------------------- */
 
 static bool int_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
 {
@@ -232,7 +205,6 @@ static bool int_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
     return true;
 }
 
-/* 0F 71/72/73: shift a register by an immediate */
 static int shift_imm(insn_t *i, uint8_t op, int pfx, unsigned imm)
 {
     if (i->mod != 3) {
@@ -247,7 +219,7 @@ static int shift_imm(insn_t *i, uint8_t op, int pfx, unsigned imm)
     memset(&v, 0, sizeof(v));
     memset(&cnt, 0, sizeof(cnt));
     if (mmx) v.q[0] = i->c->mm[i->rm & 7u]; else v = i->c->xmm[i->rm];
-    if (op == 0x73 && (sub == 3u || sub == 7u)) {   /* PSRLDQ / PSLLDQ */
+    if (op == 0x73 && (sub == 3u || sub == 7u)) {
         if (mmx) return X86_UD(i);
         xmm_t r;
         memset(&r, 0, sizeof(r));
@@ -272,8 +244,6 @@ static int shift_imm(insn_t *i, uint8_t op, int pfx, unsigned imm)
     return 0;
 }
 
-/* ---- MXCSR <-> the host FP unit ------------------------------------------------ */
-
 #if defined(__aarch64__)
 static inline uint64_t rd_fpcr(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
 static inline void wr_fpcr(uint64_t v) { __asm__ volatile("msr fpcr, %0" :: "r"(v)); }
@@ -282,21 +252,21 @@ static inline void wr_fpsr(uint64_t v) { __asm__ volatile("msr fpsr, %0" :: "r"(
 
 void x86_mxcsr_apply(x86cpu_t *c)
 {
-    static const uint64_t rmode[4] = { 0u, 2u, 1u, 3u };   /* RN, RM, RP, RZ */
+    static const uint64_t rmode[4] = { 0u, 2u, 1u, 3u };
     uint64_t fpcr = rd_fpcr() & ~((3ULL << 22) | (1ULL << 24));
     fpcr |= rmode[(c->mxcsr >> 13) & 3u] << 22;
     if ((c->mxcsr & 0x8040u) != 0u) {
-        fpcr |= 1ULL << 24;     /* FTZ or DAZ -> flush-to-zero */
+        fpcr |= 1ULL << 24;
     }
     wr_fpcr(fpcr);
     uint64_t fpsr = rd_fpsr() & ~0x9FULL;
     const uint32_t m = c->mxcsr;
-    if (m & 0x01u) fpsr |= 0x01u;   /* IE -> IOC */
-    if (m & 0x04u) fpsr |= 0x02u;   /* ZE -> DZC */
-    if (m & 0x08u) fpsr |= 0x04u;   /* OE -> OFC */
-    if (m & 0x10u) fpsr |= 0x08u;   /* UE -> UFC */
-    if (m & 0x20u) fpsr |= 0x10u;   /* PE -> IXC */
-    if (m & 0x02u) fpsr |= 0x80u;   /* DE -> IDC */
+    if (m & 0x01u) fpsr |= 0x01u;
+    if (m & 0x04u) fpsr |= 0x02u;
+    if (m & 0x08u) fpsr |= 0x04u;
+    if (m & 0x10u) fpsr |= 0x08u;
+    if (m & 0x20u) fpsr |= 0x10u;
+    if (m & 0x02u) fpsr |= 0x80u;
     wr_fpsr(fpsr);
     c->mxcsr_host = c->mxcsr;
 }
@@ -317,14 +287,6 @@ void x86_mxcsr_collect(x86cpu_t *c)
 void x86_mxcsr_apply(x86cpu_t *c) { c->mxcsr_host = c->mxcsr; }
 void x86_mxcsr_collect(x86cpu_t *c) { (void)c; }
 #endif
-
-/* ---- 0F 38 / 0F 3A: SSSE3, AES-NI, PCLMULQDQ ---------------------------------
- * CPUID reports SSSE3, and AES-NI and PCLMULQDQ when the host has AES and
- * PMULL (x86_cpuid); the JIT runs those as the host instructions and these
- * are the reference forms. Also here, unreported: the SSE4.1 inserts and
- * extracts. Every CPU with AES-NI has SSE4.1, and AES-NI code relies on it
- * without asking -- the CTR loops of OpenSSL, BoringSSL and ring insert the
- * counter with PINSRD. */
 
 static const uint8_t k_aes_sbox[256] = {
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
@@ -377,7 +339,6 @@ static uint8_t gf_mul(uint8_t a, uint8_t b)
     return r;
 }
 
-/* (Inv)ShiftRows then (Inv)SubBytes; byte r of column c is b[4c + r] */
 static void aes_shift_sub(xmm_t *s, bool inv)
 {
     xmm_t t;
@@ -391,7 +352,6 @@ static void aes_shift_sub(xmm_t *s, bool inv)
     *s = t;
 }
 
-/* (Inv)MixColumns */
 static void aes_mix(xmm_t *s, bool inv)
 {
     static const uint8_t fwd[4] = { 2, 3, 1, 1 }, bwd[4] = { 14, 11, 13, 9 };
@@ -413,7 +373,6 @@ static uint32_t aes_subword(uint32_t w)
            (uint32_t)k_aes_sbox[(w >> 16) & 0xFFu] << 16 | (uint32_t)k_aes_sbox[w >> 24] << 24;
 }
 
-/* carry-less 64 x 64 -> 128 */
 static void clmul64(uint64_t a, uint64_t b, uint64_t *lo, uint64_t *hi)
 {
     uint64_t l = 0, h = 0;
@@ -427,17 +386,16 @@ static void clmul64(uint64_t a, uint64_t b, uint64_t *lo, uint64_t *hi)
     *hi = h;
 }
 
-/* SSSE3 0F 38 00..0B and 1C..1E on n bytes (MMX 8, XMM 16): a = a op b */
 static void ssse3_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
 {
     xmm_t r;
     memset(&r, 0, sizeof(r));
     const int nw = n / 2, nd = n / 4;
     switch (op) {
-    case 0x00:  /* PSHUFB */
+    case 0x00:
         for (int k = 0; k < n; ++k) r.b[k] = (b->b[k] & 0x80u) != 0u ? 0u : a->b[b->b[k] & (n - 1)];
         break;
-    case 0x01: case 0x03: case 0x05: case 0x07: /* PHADDW PHADDSW PHSUBW PHSUBSW */
+    case 0x01: case 0x03: case 0x05: case 0x07:
         for (int k = 0; k < nw; ++k) {
             const xmm_t *s = k < nw / 2 ? a : b;
             const int j = 2 * (k % (nw / 2));
@@ -445,14 +403,14 @@ static void ssse3_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
             r.w[k] = (op == 0x03 || op == 0x07) ? (uint16_t)sat_s16(v) : (uint16_t)v;
         }
         break;
-    case 0x02: case 0x06:                       /* PHADDD PHSUBD */
+    case 0x02: case 0x06:
         for (int k = 0; k < nd; ++k) {
             const xmm_t *s = k < nd / 2 ? a : b;
             const int j = 2 * (k % (nd / 2));
             r.d[k] = op == 0x02 ? s->d[j] + s->d[j + 1] : s->d[j] - s->d[j + 1];
         }
         break;
-    case 0x04:  /* PMADDUBSW */
+    case 0x04:
         for (int k = 0; k < nw; ++k) {
             r.sw[k] = sat_s16((int32_t)a->b[2*k] * b->sb[2*k] + (int32_t)a->b[2*k+1] * b->sb[2*k+1]);
         }
@@ -460,7 +418,7 @@ static void ssse3_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
     case 0x08: for (int k = 0; k < n; ++k) r.b[k] = b->sb[k] < 0 ? (uint8_t)-a->b[k] : b->sb[k] == 0 ? 0u : a->b[k]; break;
     case 0x09: for (int k = 0; k < nw; ++k) r.w[k] = b->sw[k] < 0 ? (uint16_t)-a->w[k] : b->sw[k] == 0 ? 0u : a->w[k]; break;
     case 0x0A: for (int k = 0; k < nd; ++k) r.d[k] = b->sd[k] < 0 ? 0u - a->d[k] : b->sd[k] == 0 ? 0u : a->d[k]; break;
-    case 0x0B:  /* PMULHRSW */
+    case 0x0B:
         for (int k = 0; k < nw; ++k) r.w[k] = (uint16_t)(((((int32_t)a->sw[k] * b->sw[k]) >> 14) + 1) >> 1);
         break;
     case 0x1C: for (int k = 0; k < n; ++k) r.b[k] = (uint8_t)(b->sb[k] < 0 ? -b->sb[k] : b->sb[k]); break;
@@ -474,8 +432,6 @@ static void ssse3_op(uint8_t op, xmm_t *a, const xmm_t *b, int n)
     }
 }
 
-/* ROUNDPS/PD/SS/SD: imm bit 2 takes the mode from MXCSR (the host's
- * FPCR follows it, x86_mxcsr_apply), else bits 1:0 name it. */
 static double round_imm(double v, unsigned imm)
 {
     if ((imm & 4u) != 0u) {
@@ -489,20 +445,13 @@ static double round_imm(double v, unsigned imm)
     }
 }
 
-/* SSE4.1 (and SSE4.2's PCMPGTQ) in the 0F 38 map, 66 prefix. CPUID does not
- * report SSE4.1 -- software that checks keeps to its SSSE3 paths -- but it
- * does report PCLMULQDQ (when the host has PMULL), and no real CPU has that
- * without SSE4.1 and SSE4.2, so code that checks only for CLMUL uses them:
- * FFmpeg's CLMUL CRC (libffmpeg.so in Electron) runs a PBLENDVB, and
- * Discord's renderer died of it (SIGILL, status 132) right after login,
- * when the gateway said HELLO. Returns 1 when `op` is not one of them. */
 static int sse41_38(insn_t *i, uint8_t op)
 {
     x86cpu_t *c = i->c;
     xmm_t *G = &c->xmm[i->reg];
     xmm_t s, r;
     switch (op) {
-    case 0x10: case 0x14: case 0x15: {  /* PBLENDVB BLENDVPS BLENDVPD: mask in XMM0 */
+    case 0x10: case 0x14: case 0x15: {
         load_xe(i, &s, 16);
         const xmm_t m = c->xmm[0];
         r = *G;
@@ -516,7 +465,7 @@ static int sse41_38(insn_t *i, uint8_t op)
         *G = r;
         return 0;
     }
-    case 0x17: {    /* PTEST: ZF = !(G & E), CF = !(~G & E), the rest clear */
+    case 0x17: {
         load_xe(i, &s, 16);
         uint64_t f = 0;
         if (((G->q[0] & s.q[0]) | (G->q[1] & s.q[1])) == 0u) f |= F_ZF;
@@ -524,8 +473,8 @@ static int sse41_38(insn_t *i, uint8_t op)
         x86_set_flags(c, f);
         return 0;
     }
-    case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:   /* PMOVSX */
-    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { /* PMOVZX */
+    case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: {
         static const int src_bytes[6] = { 8, 4, 2, 8, 4, 8 };
         const int k = op & 7;
         const bool sx = op < 0x30;
@@ -542,7 +491,7 @@ static int sse41_38(insn_t *i, uint8_t op)
         *G = r;
         return 0;
     }
-    case 0x2A:      /* MOVNTDQA: a load (the hint is meaningless here) */
+    case 0x2A:
         if (i->mod == 3) return X86_UD(i);
         load_xe(i, G, 16);
         return 0;
@@ -556,28 +505,28 @@ static int sse41_38(insn_t *i, uint8_t op)
     const xmm_t a = *G;
     memset(&r, 0, sizeof(r));
     switch (op) {
-    case 0x28:      /* PMULDQ */
+    case 0x28:
         r.sq[0] = (int64_t)a.sd[0] * s.sd[0];
         r.sq[1] = (int64_t)a.sd[2] * s.sd[2];
         break;
-    case 0x29: for (int k = 0; k < 2; ++k) r.q[k] = a.q[k] == s.q[k] ? ~0ull : 0u; break;   /* PCMPEQQ */
-    case 0x37: for (int k = 0; k < 2; ++k) r.q[k] = a.sq[k] > s.sq[k] ? ~0ull : 0u; break;  /* PCMPGTQ */
-    case 0x2B:      /* PACKUSDW */
+    case 0x29: for (int k = 0; k < 2; ++k) r.q[k] = a.q[k] == s.q[k] ? ~0ull : 0u; break;
+    case 0x37: for (int k = 0; k < 2; ++k) r.q[k] = a.sq[k] > s.sq[k] ? ~0ull : 0u; break;
+    case 0x2B:
         for (int k = 0; k < 4; ++k) {
             r.w[k] = sat_u16(a.sd[k]);
             r.w[4 + k] = sat_u16(s.sd[k]);
         }
         break;
-    case 0x38: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] < s.sb[k] ? a.sb[k] : s.sb[k]; break; /* PMINSB */
-    case 0x39: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] < s.sd[k] ? a.sd[k] : s.sd[k]; break;  /* PMINSD */
-    case 0x3A: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] < s.w[k] ? a.w[k] : s.w[k]; break;      /* PMINUW */
-    case 0x3B: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] < s.d[k] ? a.d[k] : s.d[k]; break;      /* PMINUD */
-    case 0x3C: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] > s.sb[k] ? a.sb[k] : s.sb[k]; break; /* PMAXSB */
-    case 0x3D: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] > s.sd[k] ? a.sd[k] : s.sd[k]; break;  /* PMAXSD */
-    case 0x3E: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] > s.w[k] ? a.w[k] : s.w[k]; break;      /* PMAXUW */
-    case 0x3F: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] > s.d[k] ? a.d[k] : s.d[k]; break;      /* PMAXUD */
-    case 0x40: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] * s.d[k]; break;                        /* PMULLD */
-    default: {      /* 0x41 PHMINPOSUW: the smallest word of E and its index */
+    case 0x38: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] < s.sb[k] ? a.sb[k] : s.sb[k]; break;
+    case 0x39: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] < s.sd[k] ? a.sd[k] : s.sd[k]; break;
+    case 0x3A: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] < s.w[k] ? a.w[k] : s.w[k]; break;
+    case 0x3B: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] < s.d[k] ? a.d[k] : s.d[k]; break;
+    case 0x3C: for (int k = 0; k < 16; ++k) r.sb[k] = a.sb[k] > s.sb[k] ? a.sb[k] : s.sb[k]; break;
+    case 0x3D: for (int k = 0; k < 4; ++k) r.sd[k] = a.sd[k] > s.sd[k] ? a.sd[k] : s.sd[k]; break;
+    case 0x3E: for (int k = 0; k < 8; ++k) r.w[k] = a.w[k] > s.w[k] ? a.w[k] : s.w[k]; break;
+    case 0x3F: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] > s.d[k] ? a.d[k] : s.d[k]; break;
+    case 0x40: for (int k = 0; k < 4; ++k) r.d[k] = a.d[k] * s.d[k]; break;
+    default: {
         unsigned at = 0;
         for (unsigned k = 1; k < 8; ++k) if (s.w[k] < s.w[at]) at = k;
         r.w[0] = s.w[at];
@@ -589,14 +538,13 @@ static int sse41_38(insn_t *i, uint8_t op)
     return 0;
 }
 
-/* SSE4.1 in the 0F 3A map, 66 prefix (see sse41_38). 1 when not one. */
 static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
 {
     x86cpu_t *c = i->c;
     xmm_t *G = &c->xmm[i->reg];
     xmm_t s, r;
     switch (op) {
-    case 0x08: case 0x09: case 0x0A: case 0x0B: {  /* ROUNDPS ROUNDPD ROUNDSS ROUNDSD */
+    case 0x08: case 0x09: case 0x0A: case 0x0B: {
         const bool scalar = op >= 0x0A, dbl = (op & 1u) != 0u;
         load_xe(i, &s, scalar ? (dbl ? 8 : 4) : 16);
         r = scalar ? *G : s;
@@ -608,7 +556,7 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x0C: case 0x0D: case 0x0E: {             /* BLENDPS BLENDPD PBLENDW */
+    case 0x0C: case 0x0D: case 0x0E: {
         load_xe(i, &s, 16);
         r = *G;
         if (op == 0x0C) {
@@ -621,7 +569,7 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x21: {    /* INSERTPS */
+    case 0x21: {
         const uint32_t v = i->mod == 3 ? c->xmm[i->rm].d[(imm >> 6) & 3u]
                                        : (uint32_t)mrd(x86_ea(i), 4);
         r = *G;
@@ -630,7 +578,7 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x40: {    /* DPPS: the sum is ((p0 + p1) + (p2 + p3)), as Intel orders it */
+    case 0x40: {
         load_xe(i, &s, 16);
         float p[4];
         for (int k = 0; k < 4; ++k) p[k] = ((imm >> (4 + k)) & 1u) ? fop_f(0x59, G->f[k], s.f[k]) : 0.0f;
@@ -639,7 +587,7 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x41: {    /* DPPD */
+    case 0x41: {
         load_xe(i, &s, 16);
         double p[2];
         for (int k = 0; k < 2; ++k) p[k] = ((imm >> (4 + k)) & 1u) ? fop_d(0x59, G->fd[k], s.fd[k]) : 0.0;
@@ -648,7 +596,7 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x42: {    /* MPSADBW */
+    case 0x42: {
         load_xe(i, &s, 16);
         const unsigned a0 = ((imm >> 2) & 1u) * 4u, b0 = (imm & 3u) * 4u;
         for (unsigned j = 0; j < 8; ++j) {
@@ -667,9 +615,6 @@ static int sse41_3a(insn_t *i, uint8_t op, unsigned imm)
     }
 }
 
-/* The 3-byte opcodes, with ModRM and the immediate already decoded into `i`
- * (map: 0x38 or 0x3A) -- also what the JIT calls for those it does not run
- * natively. */
 int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
 {
     x86cpu_t *c = i->c;
@@ -678,10 +623,7 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
     xmm_t s, r;
 
     if (pfx == P_F2 && map == 0x38 && (op == 0xF0 || op == 0xF1)) {
-        /* CRC32 (SSE4.2, CRC-32C). Not reported either, but every CPU with
-         * PCLMULQDQ -- which is reported -- has it, and code that keys on
-         * the one uses the other (see sse41_38). The result is 32 bits,
-         * zero-extended, whatever the source size. */
+
         const int sz = op == 0xF0 ? 1 : REX_W(i) ? 8 : i->p66 ? 2 : 4;
         const uint64_t v = i->mod == 3 ? x86_rd(c, i->rm, sz, i->rex != 0u)
                                        : mrd(x86_ea(i), (int)sz);
@@ -700,7 +642,7 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
     }
     if (map == 0x38) {
         if (op <= 0x0Bu || (op >= 0x1Cu && op <= 0x1Eu)) {
-            if (pfx == P_NONE) {            /* the MMX forms */
+            if (pfx == P_NONE) {
                 memset(&r, 0, sizeof(r));
                 r.q[0] = c->mm[i->reg & 7u];
                 load_me(i, &s);
@@ -716,12 +658,12 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
             return X86_UD(i);
         }
         switch (op) {
-        case 0xDB:  /* AESIMC */
+        case 0xDB:
             load_xe(i, &s, 16);
             aes_mix(&s, true);
             *G = s;
             return 0;
-        case 0xDC: case 0xDD: case 0xDE: case 0xDF: {  /* AESENC(LAST), AESDEC(LAST) */
+        case 0xDC: case 0xDD: case 0xDE: case 0xDF: {
             const bool dec = op >= 0xDE, last = (op & 1u) != 0u;
             load_xe(i, &s, 16);
             r = *G;
@@ -739,7 +681,7 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
         }
     }
 
-    if (op == 0x0F) {           /* PALIGNR: (G:E) >> 8 * imm */
+    if (op == 0x0F) {
         uint8_t t[32];
         const unsigned n = pfx == P_NONE ? 8u : 16u;
         memset(&r, 0, sizeof(r));
@@ -762,7 +704,7 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
         return X86_UD(i);
     }
     switch (op) {
-    case 0x14: case 0x15: case 0x16: case 0x17: {  /* PEXTRB PEXTRW PEXTRD/Q EXTRACTPS */
+    case 0x14: case 0x15: case 0x16: case 0x17: {
         const int n = op == 0x14 ? 1 : op == 0x15 ? 2 : (op == 0x16 && REX_W(i)) ? 8 : 4;
         uint64_t v;
         switch (n) {
@@ -771,18 +713,18 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
         case 8: v = G->q[imm & 1u]; break;
         default: v = G->d[imm & 3u]; break;
         }
-        if (i->mod == 3) c->r[i->rm] = v;   /* zero-extended */
+        if (i->mod == 3) c->r[i->rm] = v;
         else mwr(x86_ea(i), n, v);
         return 0;
     }
-    case 0x20:  /* PINSRB */
+    case 0x20:
         G->b[imm & 15u] = (uint8_t)(i->mod == 3 ? c->r[i->rm] : mrd(x86_ea(i), 1));
         return 0;
-    case 0x22:  /* PINSRD / PINSRQ */
+    case 0x22:
         if (REX_W(i)) G->q[imm & 1u] = i->mod == 3 ? c->r[i->rm] : mrd(x86_ea(i), 8);
         else G->d[imm & 3u] = (uint32_t)(i->mod == 3 ? c->r[i->rm] : mrd(x86_ea(i), 4));
         return 0;
-    case 0x44: {    /* PCLMULQDQ */
+    case 0x44: {
         uint64_t lo, hi;
         load_xe(i, &s, 16);
         clmul64(G->q[imm & 1u], s.q[(imm >> 4) & 1u], &lo, &hi);
@@ -790,7 +732,7 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
         G->q[1] = hi;
         return 0;
     }
-    case 0xDF: {    /* AESKEYGENASSIST */
+    case 0xDF: {
         load_xe(i, &s, 16);
         const uint32_t x1 = aes_subword(s.d[1]), x3 = aes_subword(s.d[3]);
         G->d[0] = x1;
@@ -806,8 +748,6 @@ int x86_sse3_body(insn_t *i, uint8_t map, uint8_t op, unsigned imm)
     }
 }
 
-/* ---- the dispatcher ------------------------------------------------------------ */
-
 bool x86_sse_has_imm8(uint8_t op);
 bool x86_sse_has_imm8(uint8_t op)
 {
@@ -819,7 +759,7 @@ int x86_sse(insn_t *i, uint8_t op)
 {
     x86cpu_t *c = i->c;
 
-    if (op == 0x77) {           /* EMMS */
+    if (op == 0x77) {
         return 0;
     }
     if (op == 0x38 || op == 0x3A) {
@@ -830,7 +770,7 @@ int x86_sse(insn_t *i, uint8_t op)
     }
     if (op < 0x10 || (op >= 0x20 && op < 0x28) ||
         (op >= 0x30 && op < 0x40) || (op >= 0x78 && op <= 0x7B) || op == 0xFF) {
-        return X86_UD(i);       /* VMX, ... are not reported */
+        return X86_UD(i);
     }
     x86_modrm(i);
     unsigned imm = x86_sse_has_imm8(op) ? fetch8(i) : 0u;
@@ -838,9 +778,6 @@ int x86_sse(insn_t *i, uint8_t op)
     return x86_sse_body(i, op, imm);
 }
 
-/* The instruction proper, with ModRM and the immediate already decoded
- * into `i` -- also what the block engine (x86_block.c) calls with
- * operands it decoded once. */
 int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
 {
     x86cpu_t *c = i->c;
@@ -849,7 +786,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
     xmm_t s;
 
     switch (op) {
-    case 0x10: /* MOVUPS/MOVUPD/MOVSS/MOVSD load */
+    case 0x10:
         if (pfx == P_F3 || pfx == P_F2) {
             const int n = pfx == P_F3 ? 4 : 8;
             if (i->mod == 3) {
@@ -863,8 +800,8 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
             *G = s;
         }
         return 0;
-    case 0x11: case 0x29: case 0x2B: case 0xE7: /* stores */
-        if (op == 0xE7 && pfx == P_NONE) {          /* MOVNTQ */
+    case 0x11: case 0x29: case 0x2B: case 0xE7:
+        if (op == 0xE7 && pfx == P_NONE) {
             if (i->mod == 3) return X86_UD(i);
             mwr(x86_ea(i), 8, c->mm[i->reg & 7u]);
             return 0;
@@ -885,7 +822,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
             mwr_n(x86_ea(i), G, 16);
         }
         return 0;
-    case 0x28: case 0x6F: /* MOVAPS/MOVAPD, MOVQ mm / MOVDQA / MOVDQU */
+    case 0x28: case 0x6F:
         if (op == 0x6F && pfx == P_NONE) {
             load_me(i, &s);
             c->mm[i->reg & 7u] = s.q[0];
@@ -904,26 +841,26 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         if (pfx == P_F2) return X86_UD(i);
         if (i->mod == 3) c->xmm[i->rm] = *G; else mwr_n(x86_ea(i), G, 16);
         return 0;
-    case 0xF0:  /* LDDQU */
+    case 0xF0:
         if (pfx != P_F2 || i->mod == 3) return X86_UD(i);
         load_xe(i, &s, 16);
         *G = s;
         return 0;
     case 0x12: case 0x13: case 0x16: case 0x17: {
         const bool high = op >= 0x16;
-        if (op == 0x13 || op == 0x17) {     /* store a half */
+        if (op == 0x13 || op == 0x17) {
             if (i->mod == 3 || pfx >= P_F3) return X86_UD(i);
             mwr(x86_ea(i), 8, G->q[high ? 1 : 0]);
             return 0;
         }
-        if (pfx == P_F2) {                  /* MOVDDUP */
+        if (pfx == P_F2) {
             if (high) return X86_UD(i);
             load_xe(i, &s, 8);
             G->q[0] = s.q[0];
             G->q[1] = s.q[0];
             return 0;
         }
-        if (pfx == P_F3) {                  /* MOVSLDUP / MOVSHDUP */
+        if (pfx == P_F3) {
             load_xe(i, &s, 16);
             int o = high ? 1 : 0;
             xmm_t r;
@@ -934,14 +871,14 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         if (i->mod == 3) {
             if (pfx == P_66) return X86_UD(i);
-            if (high) G->q[1] = c->xmm[i->rm].q[0];      /* MOVLHPS */
-            else G->q[0] = c->xmm[i->rm].q[1];           /* MOVHLPS */
+            if (high) G->q[1] = c->xmm[i->rm].q[0];
+            else G->q[0] = c->xmm[i->rm].q[1];
             return 0;
         }
         G->q[high ? 1 : 0] = mrd(x86_ea(i), 8);
         return 0;
     }
-    case 0x14: case 0x15: { /* UNPCKL/HPS, UNPCKL/HPD */
+    case 0x14: case 0x15: {
         load_xe(i, &s, 16);
         xmm_t a = *G, r;
         if (pfx == P_66) {
@@ -956,7 +893,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x2A: { /* CVTPI2PS/PD, CVTSI2SS/SD */
+    case 0x2A: {
         if (pfx == P_F3 || pfx == P_F2) {
             int64_t v;
             if (i->mod == 3) {
@@ -973,7 +910,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         else { G->fd[0] = (double)s.sd[0]; G->fd[1] = (double)s.sd[1]; }
         return 0;
     }
-    case 0x2C: case 0x2D: { /* CVT(T)SS2SI/SD2SI, CVT(T)PS2PI/PD2PI */
+    case 0x2C: case 0x2D: {
         const bool trunc = op == 0x2C;
         if (pfx == P_F3 || pfx == P_F2) {
             load_xe(i, &s, pfx == P_F3 ? 4 : 8);
@@ -993,7 +930,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         c->mm[i->reg & 7u] = r.q[0];
         return 0;
     }
-    case 0x2E: case 0x2F: { /* (U)COMISS/SD */
+    case 0x2E: case 0x2F: {
         if (pfx >= P_F3) return X86_UD(i);
         load_xe(i, &s, pfx == P_NONE ? 4 : 8);
         double a = pfx == P_NONE ? (double)G->f[0] : G->fd[0];
@@ -1006,7 +943,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         x86_set_flags(c, f);
         return 0;
     }
-    case 0x50: { /* MOVMSKPS/PD */
+    case 0x50: {
         if (i->mod != 3 || pfx >= P_F3) return X86_UD(i);
         xmm_t *v = &c->xmm[i->rm];
         uint64_t m = 0;
@@ -1034,7 +971,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0x54: case 0x55: case 0x56: case 0x57: { /* AND, ANDN, OR, XOR */
+    case 0x54: case 0x55: case 0x56: case 0x57: {
         if (pfx >= P_F3) return X86_UD(i);
         load_xe(i, &s, 16);
         for (int k = 0; k < 2; ++k) {
@@ -1043,12 +980,12 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0x7C: case 0x7D: case 0xD0: { /* SSE3: HADDPx, HSUBPx, ADDSUBPx */
+    case 0x7C: case 0x7D: case 0xD0: {
         if (pfx != P_66 && pfx != P_F2) return X86_UD(i);
         load_xe(i, &s, 16);
         const xmm_t a = *G;
         xmm_t r;
-        if (pfx == P_66) {          /* double */
+        if (pfx == P_66) {
             if (op == 0xD0) {
                 r.fd[0] = nanfix_d(a.fd[0] - s.fd[0], a.fd[0], s.fd[0]);
                 r.fd[1] = nanfix_d(a.fd[1] + s.fd[1], a.fd[1], s.fd[1]);
@@ -1057,7 +994,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
                 r.fd[0] = nanfix_d(sub ? a.fd[0] - a.fd[1] : a.fd[0] + a.fd[1], a.fd[0], a.fd[1]);
                 r.fd[1] = nanfix_d(sub ? s.fd[0] - s.fd[1] : s.fd[0] + s.fd[1], s.fd[0], s.fd[1]);
             }
-        } else {                    /* single */
+        } else {
             if (op == 0xD0) {
                 for (int k = 0; k < 4; ++k) {
                     float x = (k & 1) ? a.f[k] + s.f[k] : a.f[k] - s.f[k];
@@ -1076,7 +1013,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x5A: { /* CVTPS2PD, CVTPD2PS, CVTSS2SD, CVTSD2SS */
+    case 0x5A: {
         xmm_t r = *G;
         switch (pfx) {
         case P_NONE: load_xe(i, &s, 8); r.fd[0] = (double)s.f[0]; r.fd[1] = (double)s.f[1]; break;
@@ -1087,7 +1024,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x5B: { /* CVTDQ2PS, CVTPS2DQ, CVTTPS2DQ */
+    case 0x5B: {
         load_xe(i, &s, 16);
         xmm_t r;
         for (int k = 0; k < 4; ++k) {
@@ -1099,7 +1036,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0xE6: { /* CVTTPD2DQ, CVTDQ2PD, CVTPD2DQ */
+    case 0xE6: {
         xmm_t r;
         memset(&r, 0, sizeof(r));
         if (pfx == P_F3) {
@@ -1116,7 +1053,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0x6E: { /* MOVD/MOVQ mm/xmm, r/m */
+    case 0x6E: {
         uint64_t v;
         if (i->mod == 3) v = REX_W(i) ? c->r[i->rm] : (uint32_t)c->r[i->rm];
         else v = mrd(x86_ea(i), REX_W(i) ? 8 : 4);
@@ -1131,7 +1068,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         return 0;
     }
     case 0x7E: {
-        if (pfx == P_F3) {     /* MOVQ xmm, xmm/m64 */
+        if (pfx == P_F3) {
             load_xe(i, &s, 8);
             G->q[0] = s.q[0];
             G->q[1] = 0;
@@ -1146,7 +1083,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         else mwr(x86_ea(i), REX_W(i) ? 8 : 4, v);
         return 0;
     }
-    case 0xD6: { /* MOVQ xmm/m64, xmm */
+    case 0xD6: {
         if (pfx != P_66) return X86_UD(i);
         if (i->mod == 3) {
             c->xmm[i->rm].q[0] = G->q[0];
@@ -1156,7 +1093,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0x70: { /* PSHUFW, PSHUFD, PSHUFHW, PSHUFLW */
+    case 0x70: {
         xmm_t r;
         if (pfx == P_NONE) {
             load_me(i, &s);
@@ -1179,7 +1116,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
     }
     case 0x71: case 0x72: case 0x73:
         return shift_imm(i, op, pfx, imm);
-    case 0xC2: { /* CMPPS/PD/SS/SD */
+    case 0xC2: {
         if (pfx == P_F3) {
             load_xe(i, &s, 4);
             G->d[0] = fcmp_pred(imm, G->f[0], s.f[0]) ? 0xFFFFFFFFu : 0;
@@ -1195,13 +1132,13 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0xC3: { /* MOVNTI */
+    case 0xC3: {
         if (i->mod == 3 || pfx != P_NONE) return X86_UD(i);
         int n = REX_W(i) ? 8 : 4;
         mwr(x86_ea(i), n, n == 8 ? c->r[i->reg] : (uint32_t)c->r[i->reg]);
         return 0;
     }
-    case 0xC4: { /* PINSRW */
+    case 0xC4: {
         uint64_t v = i->mod == 3 ? c->r[i->rm] : mrd(x86_ea(i), 2);
         if (pfx == P_NONE) {
             xmm_t m;
@@ -1215,7 +1152,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0xC5: { /* PEXTRW */
+    case 0xC5: {
         if (i->mod != 3) return X86_UD(i);
         if (pfx == P_NONE) {
             xmm_t m;
@@ -1228,7 +1165,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         }
         return 0;
     }
-    case 0xC6: { /* SHUFPS/SHUFPD */
+    case 0xC6: {
         load_xe(i, &s, 16);
         xmm_t a = *G, r;
         if (pfx == P_NONE) {
@@ -1245,7 +1182,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         *G = r;
         return 0;
     }
-    case 0xD7: { /* PMOVMSKB */
+    case 0xD7: {
         if (i->mod != 3) return X86_UD(i);
         uint64_t m = 0;
         if (pfx == P_NONE) {
@@ -1260,7 +1197,7 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         c->r[i->reg] = m;
         return 0;
     }
-    case 0xF7: { /* MASKMOVQ / MASKMOVDQU */
+    case 0xF7: {
         if (i->mod != 3) return X86_UD(i);
         xmm_t v, m;
         int n;
@@ -1287,7 +1224,6 @@ int x86_sse_body(insn_t *i, uint8_t op, unsigned imm)
         break;
     }
 
-    /* packed integer ops */
     if ((op >= 0x60 && op <= 0x6D) || (op >= 0x74 && op <= 0x76) ||
         (op >= 0xD1 && op <= 0xFE)) {
         xmm_t a;

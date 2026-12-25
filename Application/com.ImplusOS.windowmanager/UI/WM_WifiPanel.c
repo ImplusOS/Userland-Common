@@ -11,13 +11,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/*
- * The Wi-Fi panel is a Material Design 3 sheet: an extra-large shape on
- * surface-container at elevation 3, an M3 list of networks, and -- for a
- * secured network -- a filled text field with the M3 filled/outlined button
- * pair under it.
- */
-
 #define WIFI_PANEL_WIDTH 360u
 #define WIFI_ROW_H       56u
 #define WIFI_HEADER_H    84u
@@ -30,7 +23,7 @@ wm_rect_t wm_wifi_panel_rect(const wm_state_t *state)
     uint32_t width = wm_min_u32(WIFI_PANEL_WIDTH,
         state->compositor.framebuffer_width > 20u ?
             state->compositor.framebuffer_width - 20u : state->compositor.framebuffer_width);
-    /* Anchored to the bottom: the panel opens up out of the taskbar. */
+
     wm_rect_t dock = wm_taskbar_rect(state);
     int32_t bottom = dock.y - 10;
     uint32_t max_h = bottom > 10 ? (uint32_t)(bottom - 10) : 0u;
@@ -112,8 +105,6 @@ static wm_rect_t pw_cancel_rect(wm_rect_t body) {
     return (wm_rect_t){body.x + (int32_t)half + 12, body.y + 138, half, 40u};
 }
 
-/* No lock glyph in the Material Symbols set the shell ships, so it is drawn
- * by hand on the same 24px grid: a rounded body under a shackle arc. */
 static void draw_lock_glyph(wm_canvas_t *canvas, int32_t cx, int32_t cy, uint32_t color)
 {
     wm_canvas_fill_rounded(canvas, (wm_rect_t){cx - 5, cy - 1, 10u, 8u}, 2u, color);
@@ -163,7 +154,6 @@ static const char *status_line(const wm_state_t *state, char *buf, size_t buf_le
     }
 }
 
-/* An M3 text button: a label in primary over a full-shape state layer. */
 static void draw_text_button(wm_state_t *state, wm_canvas_t *canvas,
                              wm_rect_t box, const char *label, uint32_t on_color)
 {
@@ -180,7 +170,7 @@ static void draw_header(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t panel)
     bool connected = is_connected(state);
 
     wm_rect_t badge = {panel.x + 20, panel.y + 18, 40u, 40u};
-    if (connected)    /* otherwise it is the panel's own surface colour */
+    if (connected)
         wm_canvas_fill_rounded(canvas, badge,
             wm_pill_radius(badge.w, badge.h), th->accent_soft);
     wm_icon_draw(canvas, (wm_rect_t){badge.x + 10, badge.y + 10, 20u, 20u},
@@ -197,8 +187,6 @@ static void draw_header(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t panel)
                  panel.y + 18 + (int32_t)(THEME_FONT_LARGE + 0.5f) + 4,
                  line, th->text_dim, THEME_FONT_SMALL, text_max);
 
-    /* Rescanning is an M3 icon button; while a scan is running it wears the
-     * active indicator rather than changing its glyph. */
     wm_rect_t scan_btn = scan_button_rect(panel);
     bool scanning = state->wifi_panel.scan_active;
     if (scanning)
@@ -243,7 +231,7 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
 {
     const theme_t *th = &state->theme.color;
     wm_rect_t list = list_start(body, state);
-    /* A rescan can return fewer networks than were scrolled past. */
+
     wm_scroll_clamp(&state->wifi_panel.scroll, max_list_scroll(state));
     wm_rect_t old_clip = canvas->clip;
     wm_canvas_set_clip(canvas, wm_rect_intersection(old_clip, list));
@@ -256,7 +244,7 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
                      msg, th->text_dim, THEME_FONT_BODY,
                      list.w > 16u ? list.w - 16u : 0u);
     } else if (canvas->clip.w != 0u && canvas->clip.h != 0u) {
-        /* Rows are a fixed pitch: start at the first one on screen. */
+
         uint32_t first = (uint32_t)wm_scroll_offset(&p->scroll) / WIFI_ROW_H;
         for (uint32_t i = first; i < p->result_count; ++i) {
             wm_rect_t row = list_row_rect(list, &p->scroll, i);
@@ -266,8 +254,7 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
             bool is_current = is_connected(state) &&
                 strncmp(r->ssid, p->status.ssid, sizeof(r->ssid)) == 0;
             uint32_t on_container = th->text;
-            /* Only the current network has a container of its own; the
-             * others sit on the panel's surface. */
+
             if (is_current)
                 wm_canvas_fill_rounded(canvas, row,
                     wm_pill_radius(row.w, row.h), th->accent_soft);
@@ -304,8 +291,6 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
     wm_font_draw(&state->font, canvas, body.x, body.y + 32,
                  r->ssid, th->text, THEME_FONT_LARGE, body.w);
 
-    /* An M3 filled text field: a container with a square-ish top, an
-     * indicator line along the bottom that turns primary on focus. */
     wm_rect_t field = pw_field_rect(body);
     wm_canvas_fill_shape(canvas, field,
         THEME_RADIUS_SMALL, THEME_RADIUS_SMALL, 0u, 0u,
@@ -333,8 +318,6 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
             th->accent);
     }
 
-    /* The action pair M3 asks for: the confirming one filled, the
-     * dismissing one outlined. */
     wm_rect_t connect = pw_connect_rect(body);
     bool can_connect = p->password_len >= 8u;
     uint32_t connect_radius = wm_pill_radius(connect.w, connect.h);
@@ -437,7 +420,7 @@ wm_wifi_action_t wm_wifi_panel_hit_test(wm_state_t *state, int32_t x, int32_t y)
         if (wm_rect_intersects((wm_rect_t){x, y, 1u, 1u}, row)) {
             bool is_current = is_connected(state) &&
                 strncmp(p->results[i].ssid, p->status.ssid, sizeof(p->results[i].ssid)) == 0;
-            if (is_current) return none; /* use the connected card / disconnect for this one */
+            if (is_current) return none;
             wm_wifi_action_kind_t kind = p->results[i].security == WIFI_SECURITY_OPEN ?
                 WM_WIFI_ACTION_CONNECT_OPEN : WM_WIFI_ACTION_SELECT;
             return (wm_wifi_action_t){kind, i};
@@ -477,7 +460,7 @@ bool wm_wifi_panel_input_backspace(wm_state_t *state)
 
 #define WIFI_STATUS_POLL_INTERVAL_MS  1000u
 #define WIFI_RESULTS_POLL_INTERVAL_MS 800u
-#define WIFI_SCAN_WINDOW_MS           3500u /* driver scan window (AIC8800: 3s) + slack */
+#define WIFI_SCAN_WINDOW_MS           3500u
 
 bool wm_wifi_panel_poll(wm_state_t *state, uint64_t now_ms)
 {

@@ -5,48 +5,9 @@
 #include "Process.h"
 #include "XSession.h"
 
-/*
- * Generic host for a foreign X11 program.
- *
- * Every Linux GUI program on this system reaches the screen the same way:
- * a window manager window is created, Xorg is brought up (or joined) with
- * that window's backing store registered as the KMS scanout target, the
- * program is spawned as an ordinary client of that server, and the window's
- * input is forwarded into /dev/input/event*. All of that is
- * Userland/API/Source/XSession.c. What used to sit on top of it was one
- * hand-written launcher per program -- Doom, Terminal, Chromium -- each a
- * copy of the same twenty lines differing only in a path, a window size and
- * a command line.
- *
- * This is that launcher with those three things taken as an argument, so
- * adding a Linux program to the desktop is a text file rather than a source
- * file: the window manager reads the desktop entries under
- * /usr/share/applications, turns
- * each entry into a Start-menu row, and starts this with the entry's name
- * and Exec line. See Userland/Application/com.ImplusOS.windowmanager/Linux/
- * WM_DesktopEntry.c.
- *
- * The launchers that remain are the ones that do something this cannot:
- * Chromium drops privileges to uid 1000 before spawning (its sandbox
- * refuses to start as root), and com.ImplusOS.gtk3demo runs a Wayland
- * compositor instead of an X server.
- *
- * ARGUMENT
- *
- *   [Title|][WxH|]/usr/bin/program --flags
- *
- * The whole string arrives verbatim through process_get_launch_argument()
- * -- it is only split on whitespace for a Linux-ABI process, and this is a
- * native one -- so a title may contain spaces. Both leading fields are
- * optional: with neither, the window is named after the program's basename
- * and gets the default size.
- */
-
 #define DEFAULT_WINDOW_W 1024u
 #define DEFAULT_WINDOW_H 680u
 
-/* Leave the taskbar and a margin visible rather than covering the desktop
- * with a window whose contents X sized to the whole panel. */
 #define SCREEN_MARGIN_W 40u
 #define SCREEN_MARGIN_H 120u
 
@@ -62,7 +23,6 @@ static uint32_t parse_u32(const char *text, const char **end)
     return value;
 }
 
-/* "1024x680" -- a geometry field, as opposed to a title or a path. */
 static int parse_geometry(const char *field, uint32_t *width, uint32_t *height)
 {
     const char *cursor = NULL;
@@ -98,7 +58,6 @@ void _start(void)
         process_exit(1);
     }
 
-    /* Split the optional leading fields off in place. */
     char *title = NULL;
     uint32_t width = DEFAULT_WINDOW_W;
     uint32_t height = DEFAULT_WINDOW_H;
@@ -112,7 +71,7 @@ void _start(void)
         *separator = '\0';
         if (!parse_geometry(command, &width, &height)) {
             if (title == NULL) title = command;
-            else break;   /* a second non-geometry field is part of nothing */
+            else break;
         }
         command = separator + 1;
     }
@@ -120,8 +79,6 @@ void _start(void)
         process_exit(1);
     }
 
-    /* The program is argv[0]; everything after the first space is its
-     * arguments, which xsession_run() hands to the kernel to split. */
     char *arguments = NULL;
     for (char *p = command; *p; ++p) {
         if (*p == ' ') { *p = '\0'; arguments = p + 1; break; }

@@ -9,14 +9,9 @@
 
 #include "Crypto/Crypto.h"
 
-/* See Accounts.h. */
-
 #define DB_MAX_BYTES   (256u * 1024u)
 #define ETC_MAX_BYTES  (64u * 1024u)
 
-/* ------------------------------------------------------------ files */
-
-/* The whole of a small file, NUL-terminated (free() it), or NULL. */
 static char *read_text(const char *path, uint32_t max_bytes, uint32_t *len_out)
 {
     if (len_out) *len_out = 0u;
@@ -46,8 +41,6 @@ static char *read_text(const char *path, uint32_t max_bytes, uint32_t *len_out)
     return buf;
 }
 
-/* Replace `path` whole: write a sibling, then rename it over the old one,
- * so a reader -- or a power cut -- never sees half a store. */
 static bool write_text_atomic(const char *path, const char *text, size_t len)
 {
     char tmp[SESSION_PATH_MAX];
@@ -65,15 +58,11 @@ static bool write_text_atomic(const char *path, const char *text, size_t len)
     return true;
 }
 
-/* A one-line /run file. */
 static void write_value(const char *path, const char *value)
 {
     (void)write_text_atomic(path, value, strlen(value));
 }
 
-/* ------------------------------------------------------------ the store */
-
-/* The store's text: the disk's, or this boot's when the disk has none. */
 static char *db_read(void)
 {
     char *text = read_text(ACCOUNTS_DB_FILE, DB_MAX_BYTES, NULL);
@@ -81,7 +70,6 @@ static char *db_read(void)
     return text;
 }
 
-/* Split one record into its three fields. */
 static bool parse_record(const char *line, char *name, size_t name_sz,
                          char *salt, size_t salt_sz, char *hash, size_t hash_sz)
 {
@@ -103,7 +91,6 @@ static bool parse_record(const char *line, char *name, size_t name_sz,
     return true;
 }
 
-/* Call `fn` for each record in order; stops when it returns true. */
 typedef bool (*record_fn)(void *ctx, uint32_t index, const char *name,
                           const char *salt, const char *hash);
 
@@ -142,7 +129,7 @@ static bool load_one(void *ctx, uint32_t index, const char *name,
     (void)hash;
     load_ctx_t *c = ctx;
     if (c->count >= c->cap) return true;
-    if (strlen(name) > ACCOUNT_NAME_MAX) return false;   /* not ours */
+    if (strlen(name) > ACCOUNT_NAME_MAX) return false;
     account_t *a = &c->out[c->count++];
     memset(a, 0, sizeof(*a));
     strcpy(a->name, name);
@@ -156,8 +143,6 @@ uint32_t accounts_load(account_t *out, uint32_t cap)
     if (out && cap) db_each(load_one, &ctx);
     return ctx.count;
 }
-
-/* ------------------------------------------------------------ names */
 
 static char lower_ascii(char c)
 {
@@ -174,8 +159,6 @@ static bool same_name(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Whether /etc/passwd already names `name` -- root, nobody, and whatever
- * else the image ships -- with a uid outside the accounts' range. */
 static bool is_system_account(const char *name)
 {
     static const char *const fixed[] = {
@@ -195,7 +178,7 @@ static bool is_system_account(const char *name)
         const char *colon = strchr(line, ':');
         if (colon && (size_t)(colon - line) == nlen &&
             strncmp(line, name, nlen) == 0) {
-            /* name:x:uid:... */
+
             const char *p = strchr(colon + 1, ':');
             uint32_t uid = p ? (uint32_t)strtoul(p + 1, NULL, 10) : 0u;
             found = uid < ACCOUNT_UID_FIRST || uid >= 60000u;
@@ -227,8 +210,6 @@ const char *accounts_check_name(const char *name,
     if (count >= ACCOUNTS_MAX) return "これ以上ユーザーを作成できません。";
     return NULL;
 }
-
-/* ------------------------------------------------------------ passwords */
 
 static bool hash_eq_ct(const char *a, const char *b)
 {
@@ -276,7 +257,6 @@ bool accounts_verify(const char *name, const char *password)
     return ok;
 }
 
-/* The store with `line` added, saved where it lasts if it can be. */
 static bool db_append(const char *line)
 {
     uint32_t old_len = 0u;
@@ -322,17 +302,11 @@ bool accounts_create(const char *name, const char *password)
     return db_append(line);
 }
 
-/* ------------------------------------------------------------ the session */
-
-/* The folders a desktop user expects, and the XDG base directories Linux
- * programs keep their settings in. */
 static const char *const k_home_dirs[] = {
     "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos",
     ".config", ".cache", ".local/share", ".local/state",
 };
 
-/* xdg-user-dirs' map of the same folders, which GTK's file chooser and
- * g_get_user_special_dir() read. Written once; the user may edit it. */
 static const char k_user_dirs[] =
     "# Written by com.ImplusOS.loginui when this folder was made.\n"
     "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n"
@@ -360,7 +334,6 @@ static bool make_home(const char *home)
     return true;
 }
 
-/* The third field of a passwd/group line ("name:x:id:..."). */
 static uint32_t line_id(const char *line)
 {
     const char *p = strchr(line, ':');
@@ -368,9 +341,6 @@ static uint32_t line_id(const char *line)
     return p ? (uint32_t)strtoul(p + 1, NULL, 10) : 0u;
 }
 
-/* /etc/passwd or /etc/group (the tmpfs layer over the image's): the
- * system lines kept, the image's placeholder account (uid 1000, "implus")
- * and any other regular one replaced by `list`. */
 static void write_etc(const char *path, bool passwd,
                       const account_t *list, uint32_t count)
 {
@@ -421,13 +391,11 @@ void accounts_begin_session(const account_t *account,
     char uid[16];
     snprintf(uid, sizeof(uid), "%u", account->uid);
     (void)session_make_dirs("/run");
-    /* The user and uid before the home: session_get() wants all three, and
-     * the home is what it checks last. */
+
     write_value(SESSION_USER_FILE, account->name);
     write_value(SESSION_UID_FILE, uid);
     write_value(SESSION_HOME_FILE, home);
 
-    /* /run/user/<uid> (Session.h, SESSION_RUNTIME_ROOT). */
     char runtime[SESSION_PATH_MAX];
     n = snprintf(runtime, sizeof(runtime), "%s/%u", SESSION_RUNTIME_ROOT, account->uid);
     if (n > 0 && (size_t)n < sizeof(runtime)) (void)session_make_dirs(runtime);

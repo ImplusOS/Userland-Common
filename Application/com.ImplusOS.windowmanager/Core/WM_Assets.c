@@ -52,16 +52,11 @@ typedef struct {
     wm_app_category_t category;
 } default_app_t;
 
-/* Last-resort list, used only when neither a desktop entry nor apps.list is
- * readable. Everything real is described by a file under Resource/Applications. */
 static const default_app_t default_apps[] = {
     {"Terminal", "/Userland/Terminal/Terminal.ELF", "TE", WM_APP_CATEGORY_UTILITY},
     {"BusyBox", "/Userland/BusyBox/BusyBox.ELF", "BB", WM_APP_CATEGORY_UTILITY},
 };
 
-/* Host launcher for a foreign X11 program. It creates the window, brings up
- * (or joins) Xorg, points the KMS mirror at the window's backing store and
- * pumps input -- see Userland/Application/com.ImplusOS.linuxapp. */
 #define WM_LINUX_HOST_ELF \
     "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.ELF"
 
@@ -116,12 +111,6 @@ uint32_t *wm_assets_load_png(const char *path, uint32_t *width, uint32_t *height
     return pixels;
 }
 
-/* Fill `badge` with the placeholder drawn when an app has no icon. ASCII
- * names get their first two letters; a Japanese name gets its first
- * character, which is one whole UTF-8 sequence -- copying two bytes of it
- * the way the ASCII path does would leave a truncated sequence the font
- * renders as a replacement box. char[4] holds a 3-byte CJK sequence and its
- * terminator exactly. */
 static void derive_badge(char badge[4], const char *name)
 {
     badge[0] = badge[1] = badge[2] = badge[3] = '\0';
@@ -133,7 +122,7 @@ static void derive_badge(char badge[4], const char *name)
         return;
     }
     uint32_t length = lead >= 0xF0u ? 4u : lead >= 0xE0u ? 3u : 2u;
-    if (length > 3u) return;   /* no room for a 4-byte sequence + terminator */
+    if (length > 3u) return;
     for (uint32_t i = 0u; i < length; ++i) {
         if (!name[i]) return;
         badge[i] = name[i];
@@ -158,14 +147,6 @@ static wm_launcher_app_t *add_app(wm_assets_t *assets, const char *name,
     return app;
 }
 
-/* Turn one desktop entry into a launcher row.
- *
- * A native entry names an ImplusOS ELF and is spawned as it stands. A Linux
- * entry names a glibc binary, which the kernel can load but which draws
- * through X11 and therefore needs a window, a server and an input pump
- * around it: the row points at the host launcher instead and carries the
- * real command line as its argument, in the "Title|command" form the host
- * parses. */
 static void add_desktop_entry(wm_assets_t *assets, const wm_desktop_entry_t *entry)
 {
     if (!assets || !entry) return;
@@ -208,7 +189,6 @@ static void add_desktop_entry(wm_assets_t *assets, const wm_desktop_entry_t *ent
     app->linux_backed = entry->linux_backed;
 }
 
-/* Split a '|'-separated apps.list line in place. Returns the field count. */
 static uint32_t split_fields(char *line, char *fields[], uint32_t capacity)
 {
     uint32_t count = 0u;
@@ -242,10 +222,6 @@ static bool load_registry(wm_assets_t *assets, const char *path)
     }
     buffer[(size_t)bytes] = '\0';
 
-    /* "Name|Path|Badge" is the original format; the three optional trailing
-     * fields were added with the desktop-entry work so a line can say as
-     * much as a .desktop file does. A file written before them still parses
-     * -- the extra fields are simply absent. */
     char *line = buffer;
     while (*line && assets->app_count < WM_MAX_LAUNCHER_APPS) {
         char *next = strchr(line, '\n');
@@ -275,9 +251,6 @@ static bool load_registry(wm_assets_t *assets, const char *path)
     return assets->app_count != 0u;
 }
 
-/* Sort rank of one name byte: symbols, then letters (case-insensitive),
- * then digits, then everything non-ASCII (Japanese names, in UTF-8 byte
- * order, which is code-point order). */
 static uint32_t name_sort_key(unsigned char c)
 {
     if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
@@ -299,9 +272,6 @@ static int compare_app_names(const char *a, const char *b)
     }
 }
 
-/* Order the launcher by name alone -- symbols, then A-Z, then digits (see
- * name_sort_key) -- as one flat list with no category sections.
- * Insertion sort: the list is short. */
 static void sort_apps(wm_assets_t *assets)
 {
     for (uint32_t i = 1u; i < assets->app_count; ++i) {
@@ -318,18 +288,6 @@ static void sort_apps(wm_assets_t *assets)
     }
 }
 
-
-/* Load one launcher icon. Two sources, in order:
- *
- *   1. the entry's own Icon=, resolved through the freedesktop icon theme
- *      directories (so a Linux program keeps the icon its distribution
- *      ships);
- *   2. <directory of the ELF>/Resource/App.png, which is where an ImplusOS
- *      application has always kept its icon.
- *
- * A Linux entry has no directory of its own to fall back to -- `path` names
- * the shared host launcher -- so for it only (1) can succeed, and a miss
- * leaves the badge to be drawn. */
 static bool load_app_icon(wm_assets_t *assets, uint32_t index)
 {
     if (!assets || index >= assets->app_count) return false;
@@ -346,11 +304,6 @@ static bool load_app_icon(wm_assets_t *assets, uint32_t index)
         }
     }
 
-    /* Second chance for a foreign program: its own basename as an icon
-     * name. Debian's xterm entry asks for "mini.xterm", an icon its package
-     * ships only as XPM, while the PNG it also ships is called "xterm" --
-     * the program's name. That is the common shape of a near miss, and
-     * trying it turns a badge back into the distribution's own artwork. */
     if (app->kind == WM_APP_KIND_LINUX) {
         const char *command = strchr(app->argument, '|');
         command = command ? command + 1 : app->argument;
@@ -387,10 +340,6 @@ static bool load_app_icon(wm_assets_t *assets, uint32_t index)
     return app->icon_pixels != NULL;
 }
 
-/* Build the launcher list. Desktop entries are the real source; apps.list
- * and the built-in table exist so that an image with a damaged or missing
- * Resource/Applications directory still boots to a usable menu rather than an empty
- * one. */
 bool wm_assets_init_metadata(wm_assets_t *assets)
 {
     if (!assets) return false;

@@ -1,22 +1,3 @@
-/*
- * Guest threads.
- *
- * Every guest thread is a host thread of the translator. Its gthread_t and
- * the host stack the translator runs it on share one mapping:
- *
- *     [guard page][host stack ............][gthread_t + guest CPU]
- *
- * and the host thread pointer points at the gthread_t, so the host signal
- * handler and the run loop find it without a lookup.
- *
- * clone() of a thread (CLONE_VM) becomes a host clone() onto a fresh
- * mapping whose guest CPU is a copy of the caller's; anything without
- * CLONE_VM (fork) is a host fork, after which the child's copy of the
- * caller's gthread_t simply carries on. vfork (CLONE_VM | CLONE_VFORK
- * without CLONE_THREAD) is run as a fork: the child cannot share the
- * parent's host stack.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -107,7 +88,7 @@ XL_NORETURN void xl_thread_loop(gthread_t *self)
 {
     guest_thread_enter(self);
     for (;;) {
-        /* Re-read after a longjmp lands here: nothing local survives it. */
+
         int ev = host_setjmp(&xl_current()->jb);
         gthread_t *t = xl_current();
         if (ev == 0) {
@@ -126,11 +107,10 @@ XL_NORETURN void xl_thread_loop(gthread_t *self)
         }
         case XL_EV_FAULT:
             if (t->fault_sig == 0) {
-                break;          /* recovered (guest_jit_align_fault) */
+                break;
             }
             if (t->in_frame_setup) {
-                /* The handler's frame could not be written: Linux kills
-                 * the process with SIGSEGV. */
+
                 xl_log("cannot write a signal frame at sp %lx", guest_sp(t));
                 xl_signal_die(XL_SIGSEGV);
             } else {
@@ -152,23 +132,10 @@ static void thread_start(void *arg)
     xl_thread_loop(t);
 }
 
-/* XL_DUMP=<seconds>: a host thread of the translator's own that wakes every
- * <seconds> and logs the state of each live guest thread -- where a stalled
- * program is waiting, without a debugger. It runs no guest code and blocks
- * every signal, so the guest's signals keep going to the guest's threads.
- * Its record is marked tid -1 so the walk skips it and nothing recycles
- * it. Reading another thread's CPU state while it runs is racy; a thread
- * blocked in a system call -- the interesting case -- holds still. */
 static unsigned g_dump_period;
 static int g_dump_sample;
 static void xl_dump_spawn(unsigned seconds);
 
-/* XL_DUMP_SAMPLE=1: between rounds the watcher looks at every thread each
- * millisecond -- in 32-bit code, in a system call (the host call it is
- * blocked in or making), or elsewhere in 64-bit code -- and counts the 4 KiB
- * code pages it finds busy threads in. The PC is the one the translator last
- * wrote back (block exits, helpers, system calls), so a page is a coarse
- * "around here". */
 #define SAMP_PAGES 64u
 static struct { uint64_t page; uint32_t n; uint8_t m32; } g_samp[SAMP_PAGES];
 
@@ -213,7 +180,7 @@ static void dump_loop(void *arg)
 {
     gthread_t *self = arg;
     const uint64_t all = ~0ULL;
-    (void)host_rt_sigprocmask(2 /* SIG_SETMASK */, &all, NULL);
+    (void)host_rt_sigprocmask(2  , &all, NULL);
     xl_log("[dump] watching pid %ld every %u s: %s (base %lx)", host_getpid(), g_dump_period,
            g_xl_exe_path, g_xl_prog_base);
     for (unsigned round = 1;; ++round) {
@@ -309,17 +276,13 @@ void xl_dump_start(unsigned seconds)
     xl_dump_spawn(seconds);
 }
 
-/* The watcher thread itself: once per process image, and again in a fork
- * child, which keeps only the thread that forked (a daemon such as
- * wineserver lives in one). */
 static void xl_dump_spawn(unsigned seconds)
 {
     gthread_t *w = xl_thread_alloc();
     if (w == NULL) return;
     w->tid = -1;
     g_dump_period = seconds;
-    /* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
-     * CLONE_SYSVSEM, with the record as the thread pointer. */
+
     const long r = host_clone(0x00050f00ULL | CLONE_SETTLS, w->host_stack_top, 0, 0,
                               (uint64_t)(uintptr_t)w, dump_loop, w);
     if (r < 0) {
@@ -359,25 +322,16 @@ long xl_sys_clone(gthread_t *t, uint64_t flags, uint64_t newsp, uint64_t ptid,
         return r;
     }
 
-    /* fork, or vfork run as one.
-     *
-     * Only the calling thread exists in the child, so a translator lock that
-     * another thread holds at the moment of the fork would stay held there
-     * forever, and the child would spin on it at its first mmap or signal
-     * (the code-range lock is taken on every mapping change). Take every
-     * lock first, the way pthread_atfork handlers do, and let go of them on
-     * both sides once the fork is done -- the child then also inherits the
-     * tables they protect in a consistent state. */
     xl_signal_fork_locks(1);
     xl_code_fork_locks(1);
     guest_fork_locks(1);
     xl_lock(&g_free_lock);
     uint64_t hflags = flags & ~(CLONE_SETTLS | CLONE_VM | CLONE_VFORK);
     uint64_t a[6] = { hflags, 0, ptid, ctid, 0, 0 };
-    long r = xl_host_syscall_plain(56 /* clone */, a);
+    long r = xl_host_syscall_plain(56  , a);
     if (r == 0) {
         t->tid = (int32_t)host_gettid();
-        /* Only this thread exists in the child. */
+
         g_free_threads = NULL;
     }
     xl_unlock(&g_free_lock);

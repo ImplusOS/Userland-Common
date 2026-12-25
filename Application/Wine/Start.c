@@ -7,27 +7,11 @@
 #include "Session.h"
 #include "XSession.h"
 
-/* The launcher provides a visible, deterministic Wine smoke test. To run a
- * Windows program instead, place its command line in
- * /Userland/Wine/Resource/launch.args; the first token is passed to wine as
- * the program name and the remaining tokens as its arguments. The file is
- * optional so the image remains useful without shipping proprietary PE
- * software. A desktop entry can also name the program after the launcher's
- * path -- PuTTY's does, with the Unix path of the putty.exe staged under
- * /Userland/Wine/Programs/, which wine maps through its Z: drive.
- *
- * A program that has to be installed before it runs -- Steam: only its
- * installer is staged, and what it installs goes into the signed-in user's
- * prefix -- is named by a description file instead
- * ("Exec=/Userland/Wine/Wine.ELF /Userland/Wine/Programs/Steam/Steam.program",
- * format below at wine_program_t). The launcher runs the installer first
- * when the installed program is not in the prefix yet, then the program. */
 #define WINE_DEFAULT_ARGS "winecfg.exe"
 #define WINE_LOADER_PATH "/usr/lib/wine/wine64"
 #define WINE_ARGS_FILE "/Userland/Wine/Resource/launch.args"
 #define WINE_PROGRAM_SUFFIX ".program"
-/* Exit status of wine64 when it ran without a usable prefix ("could not
- * load kernel32.dll"), and how many times to wait for wineboot again. */
+
 #define WINE_STATUS_PREFIX_NOT_READY 53
 #define WINE_PREFIX_RETRIES 4u
 
@@ -58,10 +42,7 @@ static const char *wine_args(void)
 {
     static char args[WINE_ARGS_MAX];
     char file_args[sizeof(args) - 1u];
-    /* A desktop entry may name the Windows program after the launcher's
-     * path ("Exec=/Userland/Wine/Wine.ELF explorer.exe"); that wins over
-     * the image-wide launch.args file, so several Start-menu rows can share
-     * this launcher. */
+
     if (process_get_launch_argument(file_args, (uint32_t)sizeof(file_args)) >= 0) {
         copy_args(args, (uint32_t)sizeof(args), file_args, text_length(file_args));
         if (args[0] != '\0') return args;
@@ -80,23 +61,6 @@ static const char *wine_args(void)
     return args;
 }
 
-/* ------------------------------------------------- installed programs ---
- *
- * A description file, "Key=Value" per line, '#' starts a comment:
- *
- *     Name=Steam
- *     Program=C:\Program Files (x86)\Steam\steam.exe
- *     Arguments=-no-cef-sandbox
- *     Setup=SteamSetup.exe /S
- *
- * Program  the installed program, as a Windows path on drive C:, which is
- *          the prefix's drive_c. It is started by that path (not through
- *          Z:), so it finds itself where its installer put it.
- * Arguments  what the program is started with (optional).
- * Setup    the installer and its arguments, run when Program is not in the
- *          prefix yet. A relative path is relative to the description
- *          file's directory, where the build stages the installer.
- * Name     names windows that have no title of their own (optional). */
 typedef struct {
     char name[64];
     char program[WINE_PATH_MAX];
@@ -162,8 +126,6 @@ static int wine_program_load(const char *path, wine_program_t *out)
     return out->program[0] != '\0' ? 0 : -1;
 }
 
-/* The prefix wine64 will use: $HOME/.wine (wine64.env sets no WINEPREFIX),
- * HOME being the session's -- or the /tmp one `env` hands over. */
 static int wine_prefix_dir(const char *const *env, char *out, uint32_t capacity)
 {
     const char *home = NULL;
@@ -180,9 +142,6 @@ static int wine_prefix_dir(const char *const *env, char *out, uint32_t capacity)
     return (n > 0 && (uint32_t)n < capacity) ? 0 : -1;
 }
 
-/* Whether the Windows path `program` (C:\...) is a file in `prefix`.
- * Windows names are case-insensitive and the prefix may be on tmpfs, which
- * is not, so every component under drive_c is matched without case. */
 static int wine_program_installed(const char *prefix, const char *program)
 {
     if (!((program[0] == 'C' || program[0] == 'c') && program[1] == ':'))
@@ -233,8 +192,6 @@ static int wine_program_installed(const char *prefix, const char *program)
     return 0;
 }
 
-/* `word` as one argument of the launch string: in double quotes when it has
- * a space in it (the kernel's split takes a wholly quoted word as one). */
 static uint32_t append_word(char *out, uint32_t capacity, uint32_t at,
                             const char *word, uint32_t length)
 {
@@ -250,8 +207,6 @@ static uint32_t append_word(char *out, uint32_t capacity, uint32_t at,
     return at;
 }
 
-/* wine64's arguments for the description's installer: its path (made
- * absolute from the description's directory) and the rest of Setup=. */
 static void wine_program_setup_args(const wine_program_t *program, char *out,
                                     uint32_t capacity)
 {
@@ -295,15 +250,7 @@ static int32_t wine_run(xsession_t *session, const char *args,
                         const char *const *env)
 {
     int32_t status = xsession_run_env(session, WINE_LOADER_PATH, args, env);
-    /* The first start in a fresh prefix runs wineboot to build it, and
-     * Wine's initial process gives that only five minutes before carrying on
-     * without a prefix -- it then exits with "could not load kernel32.dll"
-     * (status 53) while wineboot keeps working in the background. Copying
-     * the ~700 MB of builtin DLLs into the prefix takes about 80 s on a
-     * FAT32 home under QEMU HVF, but took over ten minutes before the disk
-     * writes were fixed (VFS_and_FileSystems.md §11), and a slow disk can
-     * still get there. Starting again simply waits on the same wineboot (its
-     * __wineboot_event) and then runs the program in the finished prefix. */
+
     for (uint32_t retry = 0u; status == WINE_STATUS_PREFIX_NOT_READY &&
                               retry < WINE_PREFIX_RETRIES; ++retry) {
         status = xsession_run_env(session, WINE_LOADER_PATH, args, env);
@@ -313,13 +260,9 @@ static int32_t wine_run(xsession_t *session, const char *args,
 
 void _start(void)
 {
-    /* /usr/bin/wine is Debian's POSIX shell wrapper. ImplusOS launches ELF
-     * files directly, so enter through Wine's actual Unix ELF loader. */
+
     const char *args = wine_args();
 
-    /* The prefix is $HOME/.wine: the signed-in user's, whose drive
-     * letters (dosdevices/c: -> ../drive_c) are symlinks -- or one in /tmp
-     * for this boot when the home cannot hold them (session_profile_env()). */
     const char *const *env = session_profile_env();
 
     static wine_program_t program;
@@ -334,19 +277,8 @@ void _start(void)
         process_exit(1);
     }
 
-    /* A Windows program may keep running with no window at all -- Steam in
-     * the notification area, or its client, which takes minutes to show
-     * its first window on a first start here: the session stays while
-     * Wine's desktop process is connected, which is while any Windows
-     * program runs. */
     session.windowless_max_ms = 0u;
 
-    /* After the X server is up (it keeps running as root), before wine64 is
-     * spawned, as the browsers' launchers do: Wine runs as the signed-in
-     * user, so the prefix's files are theirs and wineserver's socket
-     * directory is /run/user/<uid>/wine (Session.h, SESSION_RUNTIME_ROOT) --
-     * not a /tmp one named in the prefix, which a prefix on FAT32 cannot
-     * keep track of. */
     (void)process_set_credentials(session_uid(), session_uid());
 
     int32_t status;
@@ -362,21 +294,12 @@ void _start(void)
             if (program.setup[0] == '\0') {
                 status = 1;
             } else {
-                /* The installer's own exit status is not trusted: whether
-                 * the program is there afterwards is what counts. */
+
                 wine_program_setup_args(&program, run_args,
                                         (uint32_t)sizeof(run_args));
                 (void)wine_run(&session, run_args, env);
                 if (!wine_program_installed(prefix, program.program)) {
-                    /* A prefix whose first build outlasted that five-minute
-                     * wait once came out with its 32-bit half unfinished:
-                     * setupapi stopped before the registry part of
-                     * Wow64Install, so the 32-bit "ProgramFilesDir" stayed
-                     * shell32's unexpanded "%SystemDrive%\Program Files
-                     * (x86)" and Steam's installer, finding no valid
-                     * destination, gave up (exit 2). "wineboot -u" redoes
-                     * the install sections; then the installer gets one
-                     * more go. */
+
                     (void)wine_run(&session, "wineboot -u", env);
                     (void)wine_run(&session, run_args, env);
                     if (!wine_program_installed(prefix, program.program)) status = 1;

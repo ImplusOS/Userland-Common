@@ -1,8 +1,3 @@
-/*
- * Host stubs for the arm64 translator (Linux AArch64 system call ABI:
- * svc #0, number in x8, arguments x0-x5, result x0). See host.h.
- */
-
     .text
 
     .global _start
@@ -14,7 +9,6 @@ _start:
     bl      xl_main
     brk     #0
 
-/* long host_syscall6(nr, a0, a1, a2, a3, a4, a5) */
     .global host_syscall6
     .type host_syscall6, %function
 host_syscall6:
@@ -28,11 +22,6 @@ host_syscall6:
     svc     #0
     ret
 
-/* long host_safe_syscall(t, nr, a0, a1, a2, a3, a4, a5)
- * Between host_safe_syscall_start and host_safe_syscall_end (the svc
- * itself included) the call has not happened yet, or the kernel stepped
- * back over the svc to re-run it: a host signal handler that finds the PC
- * there moves it to host_safe_syscall_eintr. */
     .global host_safe_syscall
     .global host_safe_syscall_start
     .global host_safe_syscall_end
@@ -48,17 +37,15 @@ host_safe_syscall:
     mov     x4, x6
     mov     x5, x7
 host_safe_syscall_start:
-    ldr     w10, [x9, #8]           /* gthread_t.sig_pending_flag */
+    ldr     w10, [x9, #8]
     cbnz    w10, host_safe_syscall_eintr
     svc     #0
 host_safe_syscall_end:
     ret
 host_safe_syscall_eintr:
-    mov     x0, #-4                 /* -EINTR */
+    mov     x0, #-4
     ret
 
-/* long host_clone(flags, stack, ptid, ctid, tls, fn, arg) -- x86_64
- * argument order in; AArch64's clone is (flags, stack, ptid, tls, ctid). */
     .global host_clone
     .type host_clone, %function
 host_clone:
@@ -77,11 +64,10 @@ host_clone:
     mov     x30, #0
     blr     x1
     mov     x0, #0
-    mov     x8, #93                 /* exit (this thread) */
+    mov     x8, #93
     svc     #0
     brk     #0
 
-/* int host_setjmp(buf) / void host_longjmp(buf, val) */
     .global host_setjmp
     .type host_setjmp, %function
 host_setjmp:

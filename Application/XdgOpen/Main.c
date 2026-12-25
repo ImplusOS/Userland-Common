@@ -1,27 +1,3 @@
-/*
- * XdgOpen -- /usr/bin/xdg-open for Linux programs.
- *
- * Linux desktop programs hand "open this file / show this folder" to
- * xdg-open. Chromium does it for a finished download ("Open", clicking it in
- * the download bubble or chrome://downloads) and for "Show in folder" once
- * the D-Bus FileManager1 call has failed. ImplusOS had no xdg-open, so those
- * actions did nothing at all. This native helper is installed as
- * /usr/bin/xdg-open (top-level Makefile, STAGE_XDG_OPEN) and forwards to the
- * ImplusOS apps:
- *
- *   directory                  -> the file manager, opened on it
- *   Windows program            -> Wine (/Userland/Wine/Wine.ELF), as a Linux
- *   (.exe, .msi, .bat, .cmd)      desktop with Wine installed does: msiexec /i
- *                                 for a package, cmd /c for a batch file
- *   anything else              -> the file manager, on the folder holding it
- *                                 with the file selected and shown in its
- *                                 preview pane (there is no editor)
- *
- * The kernel passes a native program exec'd from a Linux one its argv[1..]
- * as the launch argument (process_execve), which is where the target comes
- * from. A file:// URL is accepted as well as a plain path.
- */
-
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -56,9 +32,6 @@ static bool has_space(const char *s)
     return false;
 }
 
-/* Wine.ELF's argument: [prefix ]path, quoted when the path has a space in
- * it (the kernel keeps a "quoted word" together when it builds argv) --
- * Chromium names a second download of a file "Setup (1).exe". */
 static int32_t run_wine(const char *prefix, const char *path)
 {
     char arg[PATH_MAX + 32];
@@ -76,7 +49,6 @@ static int hexval(char c)
     return -1;
 }
 
-/* file:///a/b%20c -> /a/b c ; a plain path is copied as is. */
 static void to_path(const char *in, char *out, uint32_t cap)
 {
     const char *p = in;
@@ -105,9 +77,7 @@ void _start(void)
     if (n <= 0 || arg[0] == '\0') {
         process_exit(1);
     }
-    /* The launch argument is argv[1..] joined with spaces; xdg-open takes a
-     * single target, so all of it is the path (a file name with spaces
-     * comes back together this way). */
+
     to_path(arg, path, sizeof(path));
 
     file_stat_t st;
@@ -126,7 +96,7 @@ void _start(void)
     } else if (ends_with_ci(path, ".bat") || ends_with_ci(path, ".cmd")) {
         pid = run_wine("cmd.exe /c", path);
     } else {
-        /* the file manager opens a file's folder with the file selected */
+
         pid = process_spawn_with_arg(FILE_MANAGER, path);
     }
 

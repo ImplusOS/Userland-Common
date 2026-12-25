@@ -1,6 +1,3 @@
-/* Host checks for the GPU compositor's pure parts: the virgl command
- * encoder (packet lengths as virglrenderer's decoder validates them) and the
- * premultiplied "over" the layers are rasterized with. */
 #include "../Compositor/WM_Raster.h"
 #include "../Compositor/WM_Virgl.h"
 
@@ -17,12 +14,11 @@ static void test_shader_packet(void)
     uint32_t words[256];
     wm_virgl_stream_t s;
     wm_virgl_stream_init(&s, words, 256u);
-    const char *text = "FRAG\nEND\n";          /* 9 chars + NUL = 10 bytes */
+    const char *text = "FRAG\nEND\n";
     wm_virgl_create_shader(&s, 7u, 1u, text);
     assert(!s.overflow);
     assert(cmd(words[0]) == 1u && obj(words[0]) == 4u);
-    /* vrend: pkt_length = length - 5 text dwords, and
-     * (offlen + 3) / 4 must equal it. */
+
     uint32_t text_words = len(words[0]) - 5u;
     assert(words[3] == 10u);
     assert((words[3] + 3u) / 4u == text_words);
@@ -39,8 +35,8 @@ static void test_fixed_sizes(void)
     uint32_t at = 0u;
 
     wm_virgl_create_blend_premultiplied(&s, 1u);
-    assert(len(words[at]) == 11u);           /* VIRGL_OBJ_BLEND_SIZE */
-    /* rt[0]: enable, ONE / INV_SRC_ALPHA on colour and alpha, RGBA mask */
+    assert(len(words[at]) == 11u);
+
     uint32_t rt = words[at + 4u];
     assert((rt & 1u) == 1u);
     assert(((rt >> 4) & 0x1Fu) == 0x01u && ((rt >> 9) & 0x1Fu) == 0x13u);
@@ -59,7 +55,7 @@ static void test_fixed_sizes(void)
     assert(len(words[at]) == 9u); at = s.length;
     wm_virgl_create_sampler_view_2d(&s, 6u, 42u, WM_VIRGL_FORMAT_B8G8R8A8_UNORM);
     assert(len(words[at]) == 6u);
-    assert(words[at + 3u] == (1u | (2u << 24)));   /* format | 2D << 24 */
+    assert(words[at + 3u] == (1u | (2u << 24)));
     at = s.length;
     wm_virgl_create_surface(&s, 7u, 43u, WM_VIRGL_FORMAT_B8G8R8A8_UNORM);
     assert(len(words[at]) == 5u); at = s.length;
@@ -91,10 +87,10 @@ static void test_overflow(void)
     uint32_t words[4];
     wm_virgl_stream_t s;
     wm_virgl_stream_init(&s, words, 4u);
-    wm_virgl_create_dsa_disabled(&s, 1u);    /* 6 dwords: does not fit */
+    wm_virgl_create_dsa_disabled(&s, 1u);
     assert(s.overflow && s.length == 0u);
     wm_virgl_stream_reset(&s);
-    wm_virgl_bind_shader(&s, 1u, 0u);        /* 3 dwords */
+    wm_virgl_bind_shader(&s, 1u, 0u);
     assert(!s.overflow && s.length == 3u);
 }
 
@@ -103,15 +99,15 @@ static void test_premultiplied_over(void)
     uint32_t pixels[4] = {0u, 0u, 0xFF0000FFu, 0u};
     wm_canvas_t canvas;
     wm_canvas_init(&canvas, pixels, 4u, 1u, 4u);
-    /* 50% red over transparent: premultiplied red at half coverage. */
+
     wm_canvas_put(&canvas, 0, 0, 0x80FF0000u);
     assert((pixels[0] >> 24) == 0x80u);
     assert(((pixels[0] >> 16) & 0xFFu) == 0x80u);
     assert((pixels[0] & 0xFFFFu) == 0u);
-    /* The same over an opaque pixel stays opaque: the CPU desktop path. */
+
     wm_canvas_put(&canvas, 2, 0, 0x80FF0000u);
     assert((pixels[2] >> 24) == 0xFFu);
-    /* Two 50% layers over transparent add up to 75% coverage. */
+
     wm_canvas_put(&canvas, 1, 0, 0x80000000u);
     wm_canvas_put(&canvas, 1, 0, 0x80000000u);
     assert((pixels[1] >> 24) >= 0xBFu && (pixels[1] >> 24) <= 0xC0u);

@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# fetch-wad.sh — Doom shareware IWAD (doom1.wad) を Resource/ へ取得する。
-#
-# バイナリ／データの追加のみ・ソース不改変の方針（TODO_Doom_Xorg_MethodA.md §5）。
-# doom1.wad は id Software の DOOM シェアウェア配布物で自由再配布可。
-# リポジトリにはコミットしない（.gitignore 済み）。初回のみネットワークが要る。
-#
-# 期待: DOOM shareware IWAD v1.9  size=4196020  md5=f0cefca49926d00903cf57551d901abe
+
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -25,7 +19,6 @@ trap 'rm -rf "$tmp"' EXIT
 echo "[fetch-wad] GET $ZIP_URL"
 curl -fsSL --retry 3 --retry-delay 2 -o "$tmp/sw.zip" "$ZIP_URL"
 
-# unzip がホストに無くても取り出せるよう python の zipfile を使う
 python3 - "$tmp/sw.zip" "$OUT" <<'PY'
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])

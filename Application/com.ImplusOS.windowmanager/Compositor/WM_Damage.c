@@ -106,4 +106,3 @@ void wm_region_add(wm_region_t *region, wm_rect_t rect, wm_rect_t bounds)
     }
     region->rects[region->count++] = rect;
 }
-

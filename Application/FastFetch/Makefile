@@ -21,8 +21,6 @@ CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-builtin \
           -Wall -Wextra -Wtype-limits -Wconversion -Wsign-conversion -Wshadow -MMD -MP
 LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 
-# 外来バイナリ本体は Vendor/LinuxRuntime が /usr/bin/fastfetch へステージするので、
-# このアプリに Resource/ は無い（コピーする資産が無い）。
 all: $(ELF)
 
 $(BUILD_DIR)/%.o: %.c

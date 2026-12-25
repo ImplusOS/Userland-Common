@@ -49,8 +49,6 @@ static void damage_start_menu(wm_state_t *state)
                   screen_bounds(state));
 }
 
-/* Repaint only the row whose highlight changed; the whole menu when the
- * row cannot be placed (it scrolled out, or the results changed). */
 static void damage_launcher_row(wm_state_t *state, int32_t app_index)
 {
     if (app_index < 0) return;
@@ -94,17 +92,13 @@ static void close_wifi_panel(wm_state_t *state)
     state->wifi_panel.password[0] = '\0';
 }
 
-/* Defined further down (needs damage_ui/close_wifi_panel above it in the
- * file already, but is itself needed by both the password-entry Enter-key
- * handler here and the mouse click handler below). */
 static void perform_wifi_action(wm_state_t *state, wm_wifi_action_t action);
 
 static void route_keyboard(wm_state_t *state, const ipc_message_t *message)
 {
     wm_window_t *window = wm_scene_find(&state->scene, state->scene.focused_id);
     if (!window || window->owner_pid <= 0 || window->close_requested) return;
-    /* Name the window the key was typed into: a client with several windows
-     * (XSession hosts one per X top-level) routes on it. */
+
     struct {
         wm_msg_header_t header;
         input_keyboard_event_t event;
@@ -140,9 +134,6 @@ static void route_mouse(wm_state_t *state, const input_mouse_event_t *event)
     ipc_send_message(window->owner_pid, &outgoing, sizeof(outgoing));
 }
 
-/* Alt+Tab target: a shown top-level of another family. Dialogs are not
- * stops of their own -- they come along when their parent is raised, and
- * the focus goes on to a modal one. */
 static bool cycle_candidate(wm_state_t *state, wm_window_t *window,
                             const wm_window_t *current_root)
 {
@@ -175,7 +166,7 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
         message->size < sizeof(wm_msg_header_t) + sizeof(input_keyboard_event_t)) return;
     const input_keyboard_event_t *event =
         (const input_keyboard_event_t *)(message->data + sizeof(wm_msg_header_t));
-        
+
     if (event->pressed && event->keycode == 0x0Fu && (event->modifiers & 0x04u)) {
         cycle_focus(state);
         return;
@@ -201,15 +192,7 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
         damage_ui(state);
         return;
     }
-    /* Super opens and closes the Start menu.
-     *
-     * The kernel reports the two Meta keys as 0xE05B / 0xE05C -- PS/2 scan
-     * code set 1 with the 0xE0 prefix folded into the value, which is how
-     * both the PS/2 driver and USB HID's KEY_LEFTMETA arrive
-     * (Kernel/Source/include/kernel/keycodes.h). This used to compare
-     * against 0x5B / 0x5C, the unprefixed codes, which are keypad 3 and
-     * keypad 4: pressing Super did nothing at all and the numeric keypad
-     * opened the menu instead. */
+
     if (event->pressed &&
         (event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA)) {
         state->launcher_open = !state->launcher_open;
@@ -239,7 +222,7 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
             return;
         }
         if (event->keycode == KEY_PAGEUP || event->keycode == KEY_PAGEDOWN) {
-            /* The glide repaints the menu as it goes. */
+
             (void)wm_start_menu_scroll_page(state,
                 event->keycode == KEY_PAGEDOWN ? 1 : -1);
             return;
@@ -302,7 +285,7 @@ static void toggle_maximize(wm_state_t *state, wm_window_t *window)
 
 static void snap_window(wm_state_t *state, wm_window_t *window)
 {
-    /* A dialog stays where it was dropped. */
+
     if (!state || !window || window->maximized || window->parent_id != 0u) return;
     wm_rect_t area = wm_display_work_area_for_rect(state, window->frame);
     int32_t x = window->frame.x;
@@ -348,8 +331,7 @@ static void update_hover(wm_state_t *state)
     wm_hit_zone_t zone = WM_HIT_NONE;
     wm_window_t *hit = wm_scene_hit_test(state,
         (int32_t)state->scene.cursor_x, (int32_t)state->scene.cursor_y, &zone);
-    /* A window that waits on a modal dialog shows no hover on its
-     * controls and edges: none of them would respond. */
+
     if (hit && wm_scene_input_target(state, hit) != hit) zone = WM_HIT_CONTENT;
     uint32_t hit_id = hit ? hit->id : 0u;
     bool launcher_active = state->launcher_open;
@@ -390,8 +372,7 @@ static void update_hover(wm_state_t *state)
     if (old_hover != new_hover) {
         damage_launcher_row(state, old_hover);
         damage_launcher_row(state, new_hover);
-        /* The keyboard selection is only drawn while nothing is hovered,
-         * so its row changes too when the pointer arrives or leaves. */
+
         if ((old_hover < 0) != (new_hover < 0))
             damage_launcher_row(state, state->launcher_selected_index);
     }
@@ -520,9 +501,7 @@ static bool handle_taskbar_click(wm_state_t *state)
         close_wifi_panel(state);
         state->wifi_panel.open = opening;
         if (opening) {
-            /* Force an immediate status/results refresh rather than
-             * waiting for wm_wifi_panel_poll()'s next tick, and kick a
-             * scan so the list isn't empty the first time this opens. */
+
             state->wifi_panel.last_status_poll_ms = 0u;
             state->wifi_panel.last_results_poll_ms = 0u;
             perform_wifi_action(state, (wm_wifi_action_t){WM_WIFI_ACTION_SCAN, 0u});
@@ -530,9 +509,7 @@ static bool handle_taskbar_click(wm_state_t *state)
         damage_ui(state);
     } else if (hit.kind == WM_TASKBAR_HIT_AUDIO ||
                hit.kind == WM_TASKBAR_HIT_IME) {
-        /* Audio + IME trays are stubs today. Close any open shell surface
-         * and swallow the click; the hit kinds exist so a future mixer /
-         * input-method panel can hang off them without touching layout. */
+
         state->launcher_open = false;
         state->search_len = 0u;
         state->search_text[0] = '\0';
@@ -567,10 +544,6 @@ static bool handle_notification_center_click(wm_state_t *state)
     return false;
 }
 
-/* Applies one wm_wifi_action_t -- the only place that actually calls
- * wifi_scan_start()/wifi_connect()/wifi_disconnect() (Syscalls.c ->
- * SYSCALL_WIFI_*). Shared between the mouse click handler below and the
- * password field's Enter-key submit in wm_input_handle_keyboard(). */
 static void perform_wifi_action(wm_state_t *state, wm_wifi_action_t action)
 {
     wm_wifi_panel_t *p = &state->wifi_panel;
@@ -588,7 +561,7 @@ static void perform_wifi_action(wm_state_t *state, wm_wifi_action_t action)
         case WM_WIFI_ACTION_CONNECT_OPEN:
             if (action.index < p->result_count) {
                 (void)wifi_connect(p->results[action.index].ssid, NULL);
-                p->last_status_poll_ms = 0u; /* force an immediate status refresh */
+                p->last_status_poll_ms = 0u;
             }
             damage_wifi_panel(state);
             break;
@@ -675,7 +648,6 @@ static bool handle_launcher_click(wm_state_t *state)
     return true;
 }
 
-/* True when the click was used up here and must not reach a client. */
 static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
 {
     wm_hit_zone_t zone = WM_HIT_NONE;
@@ -692,9 +664,7 @@ static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
         }
         return false;
     }
-    /* A window waiting on a modal dialog only brings the dialog forward:
-     * the click must not reach it, its controls or the dialog (which would
-     * see it at a clamped position, possibly over one of its buttons). */
+
     wm_window_t *dialog = wm_scene_input_target(state, window);
     if (dialog != window) {
         wm_scene_raise(state, dialog);
@@ -707,7 +677,7 @@ static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
     if (zone == WM_HIT_CLOSE)    { wm_scene_destroy_window(state, window->id); return false; }
     if (zone == WM_HIT_MAXIMIZE) { toggle_maximize(state, window); return false; }
     if (zone == WM_HIT_MINIMIZE) { wm_scene_minimize(state, window); return false; }
-    /* A dialog has no maximize button, so no double-click for it either. */
+
     if (zone == WM_HIT_TITLE && window->parent_id == 0u &&
         state->input.last_title_click_window == window->id &&
         now_ms - state->input.last_title_click_ms <= 350u) {
@@ -763,8 +733,7 @@ static void handle_mouse_event(wm_state_t *state,
     if (!old_visible || old_x != state->scene.cursor_x ||
         old_y != state->scene.cursor_y) {
         state->compositor.next_frame_ms = 0u;
-        /* Real movement hands the Start menu's highlight back to the
-         * pointer. A report that repeats the same position does not. */
+
         state->launcher_selected_index = -1;
     }
     if (sequence != 0u) {
@@ -802,10 +771,6 @@ static void handle_mouse_event(wm_state_t *state,
     update_taskbar_hover(state);
     update_hover(state);
 
-    /* The wheel arrives as a signed notch count (positive = away from the
-     * user, i.e. up), not as button bits. Each panel only sets where its
-     * list should end up; wm_panel_animation_tick() glides it there and
-     * repaints as it moves. */
     if (event->wheel != 0) {
         int32_t delta_px = -(int32_t)event->wheel * WM_SCROLL_WHEEL_PX;
         if (state->launcher_open)
@@ -855,10 +820,6 @@ bool wm_input_poll_raw_mouse(wm_state_t *state)
 {
     if (!state) return false;
 
-    /* Coalesce every currently-queued raw delta into a single event before
-     * running hit-test/hover/drag logic once, rather than once per micro
-     * delta -- mirrors the coalescing the kernel used to do before handing
-     * off a pointer snapshot. */
     input_mouse_event_t raw;
     input_mouse_event_t accum;
     memset(&accum, 0, sizeof(accum));
@@ -871,8 +832,7 @@ bool wm_input_poll_raw_mouse(wm_state_t *state)
     int32_t wheel = 0;
     while (input_read_mouse(&raw) > 0) {
         if ((raw.flags & INPUT_MOUSE_FLAG_ABSOLUTE) != 0u) {
-            /* A tablet reports where the pointer is, not how far it moved:
-             * the latest position wins and earlier deltas are moot. */
+
             uint32_t w = state->compositor.framebuffer_width;
             uint32_t h = state->compositor.framebuffer_height;
             abs_x = (int32_t)(((uint64_t)raw.x * (w > 0u ? w - 1u : 0u)) /
@@ -887,8 +847,7 @@ bool wm_input_poll_raw_mouse(wm_state_t *state)
             dy += (int16_t)raw.y;
         }
         accum.buttons = raw.buttons;
-        /* Notches add up: keeping only the last report would drop the
-         * rest of a fast spin. */
+
         wheel += raw.wheel;
         ++count;
     }

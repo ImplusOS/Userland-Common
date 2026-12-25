@@ -1,26 +1,3 @@
-/*
- * com.ImplusOS.dhcpclient -- the system's DHCP client (RFC 2131).
- *
- * Address configuration is policy, not kernel work: the kernel's network
- * stack starts on the static OS_CONFIG_NET_IPV4_* address and offers the
- * primitives (SYSCALL_NET_GET_LINK, SYSCALL_NET_SET_IPV4, a UDP send from
- * 0.0.0.0 to the limited broadcast); this service, which init starts before
- * the login screen, does the rest:
- *
- *   - a fresh lease whenever the active NIC comes up (the link generation
- *     moves: a cable, a completed Wi-Fi association), so a lease from one
- *     network is never kept on another;
- *   - DISCOVER / OFFER / REQUEST / ACK, retried every two seconds until a
- *     server answers, restarted on NAK;
- *   - the lease applied with net_set_ipv4() and published for everybody
- *     else: /etc/resolv.conf (what glibc and I_libc's resolver read),
- *     /etc/hosts, and NET_DHCP_LEASE_PATH;
- *   - renewal at T1 (unicast REQUEST to the server), and a fresh DISCOVER
- *     if the lease runs out first.
- *
- * Logs one "[DHCP] lease ..." line to the serial console per lease.
- */
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -59,11 +36,8 @@
 #define DHCP_OPTION_RENEWAL_TIME   58u
 #define DHCP_OPTION_END            255u
 
-/* BOOTP's fixed message size (RFC 951: 236-byte header + 64-byte vendor
- * area). RFC 1542 2.1 asks clients to send at least this much; servers and
- * relays built around struct bootp drop anything shorter. */
 #define DHCP_MIN_MESSAGE 300u
-#define DHCP_HEADER_BYTES 240u /* through the magic cookie */
+#define DHCP_HEADER_BYTES 240u
 
 #define DHCP_RETRY_MS        2000u
 #define DHCP_RENEW_RETRY_MS  30000u
@@ -71,18 +45,11 @@
 #define DHCP_NO_STACK_MS     1000u
 #define DHCP_DEFAULT_LEASE_S 3600u
 
-#define UDP_RECV_HEADER_BYTES 8u /* src ip, src port, length (kernel) */
+#define UDP_RECV_HEADER_BYTES 8u
 
 #define HOSTNAME "implusos"
 #define LEASE_DIR "/run/dhcp"
 
-/* What every DISCOVER/REQUEST asks the server for. A server only has to
- * send the options a client lists in option 55, and macOS's bootpd -- the
- * DHCP server behind vmnet "shared" networking (UTM, Virtualization.framework)
- * -- sends nothing else: without this list its OFFER/ACK carried only the
- * message type, server identifier and lease time, so the lease came with no
- * netmask, router or DNS server, and every name lookup failed. QEMU's SLIRP
- * and most routers send these unasked, which hid the bug. */
 static const uint8_t g_param_request[] = {
     DHCP_OPTION_SUBNET_MASK, DHCP_OPTION_ROUTER, DHCP_OPTION_DNS,
     DHCP_OPTION_DOMAIN_NAME, DHCP_OPTION_BROADCAST,
@@ -90,11 +57,11 @@ static const uint8_t g_param_request[] = {
 };
 
 typedef enum {
-    DHCP_IDLE = 0,      /* no link */
-    DHCP_SELECTING,     /* DISCOVER sent */
-    DHCP_REQUESTING,    /* REQUEST for an OFFER sent */
+    DHCP_IDLE = 0,
+    DHCP_SELECTING,
+    DHCP_REQUESTING,
     DHCP_BOUND,
-    DHCP_RENEWING,      /* unicast REQUEST to the server sent */
+    DHCP_RENEWING,
 } dhcp_state_t;
 
 typedef struct {
@@ -111,14 +78,12 @@ typedef struct {
 static dhcp_state_t g_state = DHCP_IDLE;
 static uint32_t g_xid;
 static uint8_t g_mac[6];
-static uint32_t g_offered;          /* yiaddr of the OFFER being requested */
+static uint32_t g_offered;
 static uint32_t g_offer_server;
-static dhcp_lease_t g_lease;        /* the bound lease */
-static uint64_t g_next_send_ms;     /* retransmission deadline */
+static dhcp_lease_t g_lease;
+static uint64_t g_next_send_ms;
 static uint64_t g_renew_at_ms;
 static uint64_t g_expire_at_ms;
-
-/* ---- helpers --------------------------------------------------------------- */
 
 static void put_be32(uint8_t *p, uint32_t v)
 {
@@ -143,18 +108,13 @@ static void format_ip(uint32_t ip, char *out, size_t cap)
 
 static void new_xid(void)
 {
-    /* Distinct per client and per exchange; no secrecy is needed. */
+
     uint32_t x = (uint32_t)get_uptime_ms() * 2654435761u;
     for (int i = 0; i < 6; ++i) x = (x ^ g_mac[i]) * 16777619u;
     g_xid ^= x + 0x9E3779B9u + (g_xid << 6) + (g_xid >> 2);
     if (g_xid == 0u) g_xid = 1u;
 }
 
-/* ---- publishing ------------------------------------------------------------ */
-
-/* Replace `path` whole, so a reader never sees half a file: write a sibling
- * and rename it over the old one (on tmpfs -- /etc, /run -- a rename is
- * atomic). */
 static void write_file_atomic(const char *path, const char *text)
 {
     char tmp[128];
@@ -211,25 +171,20 @@ static void publish_lease(const dhcp_lease_t *lease)
     serial_write_string(text);
 }
 
-/* ---- messages -------------------------------------------------------------- */
-
-/* Lay out a client message in `buf` (at least DHCP_MIN_MESSAGE + 64 bytes)
- * and return its length. */
 static uint16_t dhcp_build(uint8_t *buf, uint8_t msg_type, uint32_t ciaddr,
                            uint32_t requested_ip, uint32_t server_id)
 {
     memset(buf, 0, DHCP_MIN_MESSAGE + 64u);
-    buf[0] = 1u; /* BOOTREQUEST */
-    buf[1] = 1u; /* Ethernet */
+    buf[0] = 1u;
+    buf[1] = 1u;
     buf[2] = 6u;
     put_be32(&buf[4], g_xid);
-    /* Without an address of our own the reply has to be broadcast. */
+
     if (ciaddr == 0u) {
         buf[10] = 0x80u;
     }
     put_be32(&buf[12], ciaddr);
-    /* chaddr identifies the client: a real server (a home router) keys the
-     * lease on it, and some will not answer an all-zero one. */
+
     memcpy(&buf[28], g_mac, sizeof(g_mac));
     put_be32(&buf[236], DHCP_MAGIC_COOKIE);
 
@@ -257,9 +212,6 @@ static uint16_t dhcp_build(uint8_t *buf, uint8_t msg_type, uint32_t ciaddr,
     return len < DHCP_MIN_MESSAGE ? (uint16_t)DHCP_MIN_MESSAGE : len;
 }
 
-/* Until a lease is bound the client has no address of its own, so it sends
- * from 0.0.0.0 (RFC 2131 4.1) -- not from the stack's static fallback, which
- * means nothing on any other network. */
 static void send_broadcast(uint8_t msg_type, uint32_t requested_ip,
                            uint32_t server_id)
 {
@@ -279,7 +231,6 @@ static void start_discover(uint64_t now)
     g_next_send_ms = now + DHCP_RETRY_MS;
 }
 
-/* RENEWING: a unicast REQUEST to the server, from the leased address. */
 static void send_renew(uint64_t now)
 {
     uint8_t buf[DHCP_MIN_MESSAGE + 64u];
@@ -297,7 +248,7 @@ typedef struct {
 static bool parse_reply(const uint8_t *msg, uint32_t len, dhcp_reply_t *out)
 {
     memset(out, 0, sizeof(*out));
-    if (len < DHCP_HEADER_BYTES || msg[0] != 2u /* BOOTREPLY */ ||
+    if (len < DHCP_HEADER_BYTES || msg[0] != 2u   ||
         get_be32(&msg[4]) != g_xid ||
         get_be32(&msg[236]) != DHCP_MAGIC_COOKIE ||
         memcmp(&msg[28], g_mac, sizeof(g_mac)) != 0) {
@@ -342,7 +293,7 @@ static bool parse_reply(const uint8_t *msg, uint32_t len, dhcp_reply_t *out)
             for (size_t j = 0; j < n; ++j) {
                 char c = (char)v[j];
                 if (c == '\0') break;
-                /* resolv.conf is line-oriented: keep the name one word. */
+
                 if (c > ' ' && c < 0x7F) out->lease.domain[k++] = c;
             }
             out->lease.domain[k] = '\0';
@@ -360,15 +311,13 @@ static void bind_lease(const dhcp_lease_t *acked, uint64_t now)
 {
     dhcp_lease_t lease = *acked;
     if (lease.netmask == 0u) {
-        /* No netmask: the address class's, rather than 0.0.0.0, which would
-         * make every destination look on-link. */
+
         uint32_t ip = lease.address;
         lease.netmask = (ip >> 31) == 0u ? 0xFF000000u :
                         (ip >> 30) == 2u ? 0xFFFF0000u : 0xFFFFFF00u;
     }
     if (lease.dns == 0u && lease.router != 0u) {
-        /* No DNS server named: the router usually forwards DNS (home
-         * routers, macOS Internet Sharing/vmnet, SLIRP). */
+
         lease.dns = lease.router;
     }
     if (lease.server == 0u) {
@@ -473,9 +422,7 @@ void _start(void)
             }
         } else if (link.generation != seen_generation ||
                    g_state == DHCP_IDLE) {
-            /* A fresh link (a just-completed Wi-Fi association included):
-             * start over, so a lease from a previous network is not reused
-             * on one it was never issued on. */
+
             seen_generation = link.generation;
             memcpy(g_mac, link.mac, sizeof(g_mac));
             memset(&g_lease, 0, sizeof(g_lease));

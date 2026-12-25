@@ -15,8 +15,8 @@ typedef enum {
 
 typedef struct {
     wm_taskbar_hit_kind_t kind;
-    uint32_t window_id;   /* WM_TASKBAR_HIT_WINDOW */
-    uint32_t index;       /* reserved */
+    uint32_t window_id;
+    uint32_t index;
 } wm_taskbar_hit_t;
 
 #define NTP_REFRESH_MS 3600000u

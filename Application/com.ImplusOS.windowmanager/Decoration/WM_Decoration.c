@@ -8,26 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * The window frame, in Material Design 3 terms: an M3 "large" shape filled
- * with a surface container, outlined in outline-variant, carrying the key
- * light of elevation level 3, and topped by a title bar whose tone says
- * whether the window has focus. The controls on it are M3 icon buttons --
- * a 32px stadium of state layer under a Material Symbols glyph -- with the
- * close button reaching for the error roles the moment it is the one under
- * the pointer.
- */
-
-/* Shadow spread of a window. Focus does not change it -- the title bar's
- * tone carries focus -- so the shadow mask below stays valid across a focus
- * change instead of being rebuilt for every click. */
 #define WM_DECOR_ELEVATION WM_SHADOW_POPUP
 
-/* Opacity of the key light. The layered build-up below multiplies this
- * down per ring, so it is the ceiling rather than what any pixel gets. */
 #define WM_DECOR_SHADOW_PERCENT 25u
 
-/* Icon button metrics, and the glyph inside one. */
 #define BTN_SZ   WM_TITLE_BUTTON_SIZE
 #define BTN_GLYPH 16u
 #define WM_DECOR_ICON_SIZE 16u
@@ -38,7 +22,6 @@ static uint32_t apply_opacity(uint32_t color, uint8_t opacity)
     return (color & 0x00FFFFFFu) | (alpha << 24u);
 }
 
-/* Width a row of `count` controls occupies, margin included. */
 static uint32_t title_controls_width(uint32_t count)
 {
     return (BTN_SZ + WM_TITLE_BUTTON_GAP) * count + WM_TITLE_BUTTON_MARGIN;
@@ -51,9 +34,7 @@ uint32_t wm_decoration_title_button_count(const wm_window_t *window)
 
 bool wm_decoration_has_title_buttons(uint32_t frame_width, uint32_t count)
 {
-    /* Only the window icon has to survive beside them: the title text has
-     * its own, wider check, and a window that cannot show its title is
-     * still one the user has to be able to close. */
+
     return frame_width >= title_controls_width(count) + WM_DECOR_ICON_SIZE + 16u;
 }
 
@@ -101,10 +82,6 @@ static bool shadow_pixel_visible(uint32_t x, uint32_t y,
     return dx2*dx2 + dy2*dy2 <= radius*radius*4u;
 }
 
-/* The same ramp wm_canvas_shadow() paints, baked into an 8-bit
- * mask so a window that is only moving does not repeat the work every
- * frame. The mask carries no vertical offset; draw_shadow() applies the
- * level's offset when it places it, which keeps the cache valid. */
 static bool build_shadow_cache(wm_window_t *window,
                                 uint32_t frame_w, uint32_t frame_h,
                                 uint32_t radius, uint32_t shadow_size,
@@ -123,10 +100,6 @@ static bool build_shadow_cache(wm_window_t *window,
     uint32_t W = (uint32_t)w64, H = (uint32_t)h64;
     uint32_t needed = W * H;
 
-    /* Interactive resize drags call this up to ~60x/sec with a slightly
-     * different size on nearly every frame; only grow the buffer when the
-     * new size actually exceeds what's already allocated instead of
-     * free+malloc-ing every time. */
     uint8_t *mask = window->shadow_mask;
     if (needed > window->shadow_mask_capacity) {
         uint8_t *grown = (uint8_t *)realloc(window->shadow_mask, needed);
@@ -152,7 +125,7 @@ static bool build_shadow_cache(wm_window_t *window,
             uint8_t *row = &mask[(ry + y) * W + rx];
             bool corner_row = y < rr || y >= rh - rr;
             if (!corner_row) {
-                /* The interior of a rounded rectangle is contiguous. */
+
                 for (uint32_t x = 0; x < max_x; ++x)
                     row[x] = (uint8_t)(alpha +
                         ((uint32_t)row[x] * (255u - alpha) + 127u) / 255u);
@@ -192,9 +165,7 @@ static void draw_shadow(wm_state_t *state, wm_canvas_t *canvas,
                                      WM_DECOR_SHADOW_PERCENT);
     uint8_t theme_alpha = (uint8_t)(key_light >> 24u);
     int32_t offset_y = (int32_t)(WM_DECOR_ELEVATION * 2u / 5u);
-    /* A live resize changes the cache dimensions every pointer frame. Use the
-     * clipped direct shadow until the drag ends, then build one reusable mask
-     * for the final size. */
+
     bool resizing = state->input.resizing &&
         (window->shadow_cache_frame_width != frame.w ||
          window->shadow_cache_frame_height != frame.h);
@@ -207,12 +178,7 @@ static void draw_shadow(wm_state_t *state, wm_canvas_t *canvas,
     uint32_t rgb = key_light & 0x00FFFFFFu;
     int32_t ox = frame.x - (int32_t)size;
     int32_t oy = frame.y - (int32_t)size + offset_y;
-    /* The shadow cache is deliberately larger than the window.  On a small
-     * damage repaint (cursor movement, a title-bar hover, or a client update)
-     * walking that whole cache was wasted work: wm_canvas_put() would reject
-     * almost every pixel against the canvas clip anyway.  Restrict the cache
-     * traversal up front, while retaining wm_canvas_put() for the final
-     * framebuffer bounds/alpha handling. */
+
     wm_rect_t shadow_bounds = {
         ox, oy, window->shadow_mask_width, window->shadow_mask_height
     };
@@ -244,9 +210,6 @@ static bool rect_contains_rect(wm_rect_t outer, wm_rect_t inner)
            (int64_t)inner.y + inner.h <= (int64_t)outer.y + outer.h;
 }
 
-/* One M3 icon button: a full-shape state layer under a Material Symbols
- * glyph. `hover_container` is the tone the layer resolves to, already mixed
- * against whatever the button sits on. */
 static void draw_icon_button(wm_canvas_t *canvas, wm_rect_t box,
                              wm_icon_kind_t glyph, bool hovered,
                              uint32_t hover_container, uint32_t glyph_color,
@@ -288,8 +251,6 @@ static void draw_title_buttons(wm_state_t *state, wm_canvas_t *canvas,
             state_layer, th->text_dim, th->text, opacity);
     }
 
-    /* M3 reserves the error roles for destructive intent, and closing a
-     * window is the one thing on this bar that throws work away. */
     draw_icon_button(canvas,
         wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_CLOSE),
         WM_ICON_CLOSE, window->hover_close,
@@ -302,7 +263,7 @@ static void draw_window_icon(wm_state_t *state, wm_canvas_t *canvas,
 {
     uint32_t isz = WM_DECOR_ICON_SIZE;
     int32_t x = frame.x + 9;
-    /* Centre in the visible bar: its top pixel is the frame's outline. */
+
     int32_t y = frame.y + 1 + (int32_t)((state->theme.title_height - 1u - isz) / 2u);
     wm_icon_draw(canvas, (wm_rect_t){x,y,isz,isz}, WM_ICON_DOC,
                  apply_opacity(state->theme.color.text_dim, opacity));
@@ -321,9 +282,6 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
     if (!wm_rect_intersects(visual, canvas->clip)) return;
     wm_rect_t visual_clip = wm_rect_intersection(visual, canvas->clip);
 
-    /* Chrome, not an application: no frame, and no rounded corners either
-     * -- the shape scale is for windows, and a session surface that runs to
-     * the edges of the work area has no corners to soften. */
     if (window->is_system) {
         if (is_unscaled(window)) {
             wm_canvas_blit(canvas, frame, window->surface,
@@ -346,10 +304,7 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
         frame.w>2u?frame.w-2u:frame.w,
         frame.h>title_h+2u?frame.h-title_h-2u:0u
     };
-    /* Damage inside the client area only needs the client's pixels -- unless
-     * they are translucent and this is a GPU layer, whose texture was just
-     * cleared: then the window body has to be under them, or the desktop
-     * would show through the client. */
+
     if (is_unscaled(window) && opacity == 255u &&
         (window->surface_opaque || !state->compositor.layer_render) &&
         rect_contains_rect(content, visual_clip)) {
@@ -364,8 +319,6 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
     uint32_t radius = wm_min_u32(state->theme.corner_radius,
                                  wm_pill_radius(frame.w, frame.h));
 
-    /* Outline first, then the surface inset by a pixel inside it: the ring
-     * M3 draws around a container, without a second pass over the body. */
     wm_canvas_fill_rounded(canvas, frame, radius,
                            apply_opacity(th->border, opacity));
     wm_rect_t inner = {frame.x+1, frame.y+1,
@@ -374,8 +327,6 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
     wm_canvas_fill_rounded(canvas, inner, radius > 0u ? radius - 1u : 0u,
                            apply_opacity(th->surface, opacity));
 
-    /* The title bar carries focus: an inactive window's bar sits a tone
-     * lower than an active one's. */
     uint32_t title_container = window->has_focus ? th->surface : th->bg;
     wm_rect_t title_rect = {frame.x+1, frame.y+1,
                              frame.w>2u?frame.w-2u:frame.w, title_h};
@@ -401,11 +352,6 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
 
     draw_window_icon(state, canvas, frame, opacity);
 
-    /* `reserved` is everything that is not the title: the icon and its
-     * margins on the left, the controls on the right. Below about forty
-     * pixels of what is left there is no room for a word, and
-     * wm_font_draw() reads a zero limit as "no limit" -- so the title is
-     * dropped rather than run under the buttons. */
     uint32_t buttons = wm_decoration_title_button_count(window);
     uint32_t reserved = title_controls_width(buttons) + WM_DECOR_ICON_SIZE + 26u;
     uint32_t text_max = frame.w > reserved + 40u ? frame.w - reserved : 0u;

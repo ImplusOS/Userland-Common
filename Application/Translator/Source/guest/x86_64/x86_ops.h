@@ -1,11 +1,5 @@
 #pragma once
 
-/*
- * The x86 guest's arithmetic, flags and register helpers, shared by the
- * instruction-at-a-time interpreter (x86_cpu.c) and the block engine
- * (x86_block.c) so both compute exactly the same results.
- */
-
 #include "x86.h"
 
 static inline uint64_t szmask(int sz)
@@ -42,7 +36,6 @@ static inline void setcc(x86cpu_t *c, uint32_t op, int sz, uint64_t a,
     c->cc_b = b;
     c->cc_r = r;
 }
-
 
 static inline uint64_t get_cf(x86cpu_t *c)
 {
@@ -102,9 +95,6 @@ static inline bool x86_cond(x86cpu_t *c, unsigned cc)
     return r ^ (cc & 1u);
 }
 
-
-/* ---- registers ---- */
-
 static inline uint64_t x86_rd(const x86cpu_t *c, int r, int sz, bool rex)
 {
     switch (sz) {
@@ -135,9 +125,6 @@ static inline void x86_wr(x86cpu_t *c, int r, int sz, bool rex, uint64_t v)
     }
 }
 
-/* ---- ALU ---- */
-
-/* op: 0 ADD 1 OR 2 ADC 3 SBB 4 AND 5 SUB 6 XOR 7 CMP; cin for ADC/SBB */
 static inline uint64_t x86_alu(x86cpu_t *c, int op, int sz, uint64_t a, uint64_t b, uint64_t cin)
 {
     const uint64_t m = szmask(sz);
@@ -166,21 +153,18 @@ static inline uint64_t x86_inc_dec(x86cpu_t *c, int sz, uint64_t a, bool dec)
     return r;
 }
 
-
 uint64_t x86_shift(x86cpu_t *c, int kind, int sz, uint64_t v, unsigned count);
 int x86_step(gthread_t *t, x86cpu_t *c);
-/* Run a thread that is in 32-bit code (x86cpu_t.mode32) until it leaves it. */
+
 int x86_run32(gthread_t *t);
-/* The three engines guest_run() (x86_jit.c) chooses between. */
+
 int x86_run_interp(gthread_t *t);
 int x86_run_blocks(gthread_t *t);
 int x86_run_jit(gthread_t *t);
-bool x86_uses_jit(void);           /* gthread_t.engine holds a jit_cache_t */
-/* Length of the instruction at p (0: not decodable); *ends: it may
- * transfer control. */
+bool x86_uses_jit(void);
+
 int x86_insn_len(const uint8_t *p, bool *ends);
 
-/* The prefixes other than REX. A REX before one of them does not count. */
 static inline bool x86_legacy_prefix(uint8_t b)
 {
     return b == 0x66 || b == 0x67 || b == 0xF2 || b == 0xF3 || b == 0xF0 || b == 0x2E ||

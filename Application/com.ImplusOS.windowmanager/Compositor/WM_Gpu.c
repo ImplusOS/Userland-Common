@@ -16,11 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- render node ABI (Linux include/uapi/drm/virtgpu_drm.h) ---- */
-
 #define WM_DRM_RENDER_NODE "/dev/dri/renderD128"
-/* Presence of this file keeps the window manager on the CPU compositor --
- * the escape hatch for a host whose virgl renderer misbehaves. */
+
 #define WM_GPU_DISABLE_FILE "/var/System/wm-cpu-compositor"
 
 #define WM_IOWR(nr, size) \
@@ -33,7 +30,7 @@
 #define DRM_NR_VIRTGPU_RESOURCE_CREATE 0x44u
 #define DRM_NR_VIRTGPU_TRANSFER_TO_HOST 0x47u
 #define DRM_NR_VIRTGPU_WAIT            0x48u
-#define DRM_NR_IMPLUS_SCANOUT          0x70u   /* Kernel/Core/drm/DRM_Kms.c */
+#define DRM_NR_IMPLUS_SCANOUT          0x70u
 
 #define VIRTGPU_PARAM_3D_FEATURES 1u
 #define VIRTGPU_WAIT_NOWAIT       1u
@@ -76,10 +73,6 @@ _Static_assert(sizeof(virtgpu_transfer_t) == 44u, "transfer ABI");
 _Static_assert(sizeof(virtgpu_execbuffer_t) == 64u, "execbuffer ABI");
 _Static_assert(sizeof(implus_scanout_t) == 24u, "implus_scanout ABI");
 
-/* ---- pipeline ---- */
-
-/* Object handles of the context-wide state; sampler views and the render
- * target surface take handles from g.next_handle above these. */
 enum {
     H_BLEND = 1, H_DSA, H_RASTERIZER, H_VS, H_FS, H_VERTEX_ELEMENTS,
     H_SAMPLER, H_FIRST_DYNAMIC
@@ -95,9 +88,6 @@ static const char g_vertex_shader[] =
     "  1: MOV OUT[1], IN[1]\n"
     "  2: END\n";
 
-/* colour = texel * CONST[0] + CONST[1]: CONST[0] = (a, a, a, a) fades a
- * premultiplied layer by a; CONST[0] = (1, 1, 1, 0), CONST[1] = (0, 0, 0, 1)
- * draws it as opaque whatever its alpha channel holds. */
 static const char g_fragment_shader[] =
     "FRAG\n"
     "PROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\n"
@@ -113,7 +103,7 @@ static const char g_fragment_shader[] =
 
 #define WM_GPU_CMD_WORDS     (64u * 1024u)
 #define WM_GPU_MAX_QUADS     (WM_MAX_WINDOWS + 8u + WM_SPATIAL_MAX_LAYERS)
-#define WM_GPU_VERTEX_STRIDE 16u                      /* float2 pos, uv */
+#define WM_GPU_VERTEX_STRIDE 16u
 #define WM_GPU_VB_BYTES      (WM_GPU_MAX_QUADS * 4u * WM_GPU_VERTEX_STRIDE)
 #define WM_GPU_TEX_ALIGN     64u
 #define WM_GPU_TEX_MAX       8192u
@@ -123,28 +113,28 @@ static const char g_fragment_shader[] =
 #define WM_GPU_MAX_TILES     ((WM_GPU_TEX_MAX / WM_GPU_TILE) * \
                               (WM_GPU_TEX_MAX / WM_GPU_TILE))
 #define WM_GPU_MAX_BOS       (WM_MAX_WINDOWS + 8u + WM_SPATIAL_MAX_LAYERS)
-#define WM_GPU_CURSOR_FILL   0xFFFFFFFFu   /* as WM_Compositor.c's sprite */
+#define WM_GPU_CURSOR_FILL   0xFFFFFFFFu
 
 typedef struct {
-    uint32_t bo;            /* GEM handle; 0 = none */
-    uint32_t resource;      /* host resource id */
-    uint32_t view;          /* sampler view object */
-    uint32_t width;         /* allocated size */
+    uint32_t bo;
+    uint32_t resource;
+    uint32_t view;
+    uint32_t width;
     uint32_t height;
     uint32_t bytes;
-    uint32_t *pixels;       /* CPU mapping of the backing store */
+    uint32_t *pixels;
 } gpu_texture_t;
 
 typedef struct {
-    const wm_window_t *window;  /* identity check against id reuse */
+    const wm_window_t *window;
     gpu_texture_t texture;
-    uint64_t signature;     /* decoration inputs at the last full raster */
-    bool valid;             /* texture holds this window as of `signature` */
+    uint64_t signature;
+    bool valid;
     uint32_t seen_frame;
 } gpu_window_t;
 
 typedef struct {
-    float x0, y0, x1, y1;   /* screen pixels, before NDC */
+    float x0, y0, x1, y1;
     float u0, v0, u1, v1;
     float c0[4];
     float c1[4];
@@ -154,7 +144,7 @@ typedef struct {
 static struct {
     bool active;
     int32_t fd;
-    uint32_t width;         /* desktop / render target size */
+    uint32_t width;
     uint32_t height;
     uint32_t next_handle;
     uint32_t frame;
@@ -162,19 +152,18 @@ static struct {
     wm_virgl_stream_t cmd;
     uint32_t *cmd_words;
 
-    gpu_texture_t target;   /* render target on scanout */
+    gpu_texture_t target;
     uint32_t target_surface;
     gpu_texture_t vertices;
     gpu_texture_t background;
     bool background_dirty;
-    /* The background texture holds the desktop icons alone, the wallpaper
-     * being the spatial planes under it. */
+
     bool background_icons_only;
     gpu_texture_t planes[WM_SPATIAL_MAX_LAYERS];
     uint32_t plane_count;
     uint32_t plane_generation;
     gpu_texture_t overlay;
-    uint8_t *overlay_tiles; /* 1 = tile may hold non-transparent pixels */
+    uint8_t *overlay_tiles;
     uint32_t tiles_x, tiles_y;
     gpu_texture_t cursor;
     wm_cursor_style_t cursor_style;
@@ -188,8 +177,6 @@ static struct {
     uint32_t bos[WM_GPU_MAX_BOS];
     uint32_t bo_count;
 } g = { .fd = -1 };
-
-/* ---- small helpers ---- */
 
 static uint64_t fnv(uint64_t hash, const void *data, size_t bytes)
 {
@@ -211,8 +198,6 @@ static int64_t gpu_ioctl(uint32_t nr, void *arg, uint32_t size)
     return file_ioctl(g.fd, WM_IOWR(nr, size), arg);
 }
 
-/* ---- textures ---- */
-
 static bool texture_wait_idle(const gpu_texture_t *t)
 {
     if (!t->bo) return true;
@@ -232,8 +217,7 @@ static void texture_release(gpu_texture_t *t)
         memset(t, 0, sizeof(*t));
         return;
     }
-    /* The host's sampler view goes first, in a stream of its own: the
-     * GEM close below detaches and destroys the resource it refers to. */
+
     if (t->view && g.fd >= 0) {
         uint32_t words[4];
         wm_virgl_stream_t s;
@@ -295,8 +279,6 @@ static bool resource_create(gpu_texture_t *t, uint32_t target,
     return true;
 }
 
-/* A sampled B8G8R8A8 texture with a CPU mapping. Its sampler view is created
- * in the frame's command stream, ahead of any draw that uses it. */
 static bool texture_create(gpu_texture_t *t, uint32_t width, uint32_t height)
 {
     if (width == 0u || height == 0u ||
@@ -344,8 +326,6 @@ static void canvas_for(wm_canvas_t *canvas, const gpu_texture_t *t)
 {
     wm_canvas_init(canvas, t->pixels, t->width, t->height, t->width);
 }
-
-/* ---- device ---- */
 
 static bool submit(void)
 {
@@ -401,8 +381,6 @@ static void release_planes(void)
     g.plane_count = 0u;
 }
 
-/* The size-dependent objects: render target, background and overlay (and
- * the wallpaper's planes, fitted to the screen). */
 static void release_surfaces(void)
 {
     if (g.target_surface) {
@@ -425,8 +403,7 @@ static bool create_surfaces(uint32_t width, uint32_t height)
 {
     g.width = width;
     g.height = height;
-    /* The render target is only ever drawn and scanned out, never
-     * transferred, so its guest backing is a token page. */
+
     if (!resource_create(&g.target, WM_VIRGL_TARGET_TEXTURE_2D,
                          WM_VIRGL_FORMAT_B8G8R8A8_UNORM,
                          WM_VIRGL_BIND_RENDER_TARGET |
@@ -480,7 +457,7 @@ bool wm_gpu_init(wm_state_t *state)
         return false;
     }
 
-    g.fd = file_open(WM_DRM_RENDER_NODE, 2u /* O_RDWR */);
+    g.fd = file_open(WM_DRM_RENDER_NODE, 2u  );
     if (g.fd < 0) {
         g.fd = -1;
         return false;
@@ -579,8 +556,6 @@ void wm_gpu_resize(wm_state_t *state)
     g.scanout_lost = false;
 }
 
-/* ---- layers ---- */
-
 static uint64_t theme_signature(const wm_state_t *state)
 {
     uint64_t h = fnv(1469598103934665603ull, &state->theme,
@@ -621,9 +596,6 @@ static uint32_t window_title(const wm_state_t *state, const wm_window_t *w)
     return w->is_system ? 0u : state->theme.title_height;
 }
 
-/* Rasterizes the window, at rest, into `region` of its layer: frame at the
- * margin, scale 1, opacity 1. The live position and animation state are
- * what the GPU applies when it draws the layer. */
 static void raster_window(wm_state_t *state, wm_window_t *w,
                           gpu_texture_t *t, wm_rect_t region)
 {
@@ -678,15 +650,14 @@ static bool update_window_layer(wm_state_t *state, wm_window_t *w,
     uint32_t need_h = w->frame.h + window_title(state, w) + margin * 2u;
     if (need_w == 0u || need_h == 0u ||
         need_w > WM_GPU_TEX_MAX || need_h > WM_GPU_TEX_MAX) {
-        /* Larger than any texture: not drawn, but not a GPU failure. */
+
         texture_release(&e->texture);
         e->valid = false;
         return true;
     }
 
     gpu_texture_t *t = &e->texture;
-    /* Rounded up so an interactive resize reallocates every 64 pixels, not
-     * every pointer frame; shrunk again once well oversized. */
+
     if (!t->bo || t->width < need_w || t->height < need_h ||
         (uint64_t)t->width * t->height >
             (uint64_t)align_up(need_w, WM_GPU_TEX_ALIGN) *
@@ -703,8 +674,7 @@ static bool update_window_layer(wm_state_t *state, wm_window_t *w,
     uint64_t signature = window_signature(w, theme);
     if (!e->valid || e->signature != signature) {
         if (!texture_wait_idle(t)) return false;
-        /* One texel past the window is cleared too: a scaled draw samples
-         * bilinearly across the layer's edge. */
+
         wm_rect_t all = {0, 0, need_w + 1u, need_h + 1u};
         raster_window(state, w, t, all);
         if (!texture_upload(t, all)) return false;
@@ -747,11 +717,6 @@ static bool update_overlay(wm_state_t *state, const wm_rect_t *rects,
         wm_notification_draw(state, &canvas, now_ms);
         wm_wifi_panel_draw(state, &canvas);
 
-        /* Most damage -- a window dragged across the desktop -- never
-         * touches the shell. Uploading it anyway would put back the
-         * bandwidth this module exists to save, so a coarse tile map
-         * remembers where the overlay can be non-transparent and the
-         * rectangle is only sent when it was or is so somewhere. */
         bool upload = false;
         uint32_t tx0 = (uint32_t)r.x / WM_GPU_TILE;
         uint32_t ty0 = (uint32_t)r.y / WM_GPU_TILE;
@@ -802,8 +767,6 @@ static bool update_cursor(wm_state_t *state, uint64_t theme)
     return true;
 }
 
-/* ---- drawing ---- */
-
 static void add_quad(const gpu_texture_t *t, float x0, float y0,
                      float x1, float y1, uint32_t tex_w, uint32_t tex_h,
                      float alpha, bool force_opaque)
@@ -836,7 +799,7 @@ static void add_window_quad(const wm_state_t *state, const wm_window_t *w)
     float scale = w->visual_scale > 0.0f ? w->visual_scale : 1.0f;
     float alpha = w->visual_alpha;
     if (alpha > 1.0f) alpha = 1.0f;
-    /* Scaled about the centre of the window body, as the CPU path does. */
+
     float cx = (float)w->frame.x + (float)w->frame.w * 0.5f;
     float cy = (float)w->frame.y + total_h * 0.5f + w->visual_offset_y;
     float x0 = (float)w->frame.x - m;
@@ -846,7 +809,7 @@ static void add_window_quad(const wm_state_t *state, const wm_window_t *w)
     float qx1 = cx + (x0 + tex_w - cx) * scale;
     float qy1 = cy + (y0 + tex_h - cy) * scale;
     if (scale > 0.999f && scale < 1.001f) {
-        /* At rest, keep texels on pixels exactly. */
+
         qx0 = x0; qy0 = y0; qx1 = x0 + tex_w; qy1 = y0 + tex_h;
     }
     add_quad(&e->texture, qx0, qy0, qx1, qy1,
@@ -860,10 +823,7 @@ static void encode_frame(void)
     float sy = 2.0f / (float)g.height;
     for (uint32_t i = 0u; i < g.quad_count; ++i) {
         const gpu_quad_t *q = &g.quads[i];
-        /* Screen pixels to clip space. Clip y = -1 lands on the render
-         * target's row 0, and the scanout shows row 0 at the top (as
-         * verified on QEMU's virgl scanout), so screen y maps straight
-         * through, like the texture rows the layers were uploaded with. */
+
         float l = q->x0 * sx - 1.0f, r = q->x1 * sx - 1.0f;
         float t = q->y0 * sy - 1.0f, b = q->y1 * sy - 1.0f;
         float *v = &vertices[i * 16u];
@@ -905,9 +865,7 @@ static bool present(wm_rect_t r)
 {
     int64_t rc = scanout(IMPLUS_SCANOUT_FLUSH, r);
     if (rc >= 0 && !g.scanout_lost) return true;
-    /* A layout or mode change put the driver's own resources back on the
-     * monitors. Same size: take them again. Otherwise the WM's display
-     * reconfiguration resizes the layers and wm_gpu_resize() does it. */
+
     if (scanout(IMPLUS_SCANOUT_SET, (wm_rect_t){0, 0, 0u, 0u}) >= 0) {
         g.scanout_lost = false;
         return scanout(IMPLUS_SCANOUT_FLUSH,
@@ -917,9 +875,6 @@ static bool present(wm_rect_t r)
     return true;
 }
 
-/* Every plane fits in a texture: the back one is the screen plus its
- * overscan, which a screen near the size limit can push past it. Then the
- * background texture shows the CPU's stack of the layers, at rest. */
 static bool planes_fit(void)
 {
     for (uint32_t i = 0u; i < wm_spatial_plane_count(); ++i) {
@@ -930,8 +885,6 @@ static bool planes_fit(void)
     return true;
 }
 
-/* The wallpaper's planes, one texture each, rebuilt when the planes were
- * (a new screen size). */
 static bool update_planes(void)
 {
     uint32_t generation = wm_spatial_generation();
@@ -973,8 +926,6 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     g.bos[g.bo_count++] = g.target.bo;
     g.bos[g.bo_count++] = g.vertices.bo;
 
-    /* A spatial wallpaper: its layers, each where the pointer has moved
-     * it, and the desktop icons over them in the background texture. */
     bool spatial = wm_spatial_ready(state) && planes_fit();
     if (spatial) {
         if (!update_planes()) return false;
@@ -1032,7 +983,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
             add_window_quad(state, w);
         }
     }
-    /* Layers of windows that are gone, hidden or minimized. */
+
     for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
         gpu_window_t *e = &g.windows[id];
         if (e->texture.bo && e->seen_frame != g.frame) {
@@ -1040,7 +991,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
             memset(e, 0, sizeof(*e));
         }
     }
-    /* Their damage was consumed on the CPU path's behalf as well. */
+
     for (uint32_t layer = WM_LAYER_DESKTOP; layer < WM_LAYER_COUNT; ++layer)
         for (wm_window_t *w = state->scene.layer_bottom[layer]; w; w = w->z_prev)
             if (w->id == 0u || w->id > WM_MAX_WINDOWS ||
@@ -1068,8 +1019,6 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     encode_frame();
     if (!submit()) return false;
 
-    /* The whole scene is redrawn each frame -- a few dozen quads are
-     * nothing to a GPU -- but only the damaged part is announced. */
     wm_rect_t shown = {0, 0, 0u, 0u};
     if (full || present_all) {
         shown = screen;

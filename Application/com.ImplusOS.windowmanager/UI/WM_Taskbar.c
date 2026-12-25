@@ -18,28 +18,17 @@
 
 #define NTP_TIMEOUT_MS   5000u
 
-/*
- * The taskbar is the shell's Material Design 3 navigation bar: a
- * surface-container plate holding a row of 40px destinations, each of which
- * is an icon button with an M3 state layer, and each of which shows it is
- * the active one by wearing a secondary-container "active indicator" pill
- * rather than by changing colour.
- */
-
-/* --- navigation bar geometry (px) --- */
-#define TB_PAD           3                 /* plate inset -> 34px buttons */
-#define TB_BTN_GAP       4                 /* Start->task and task->task gap */
+#define TB_PAD           3
+#define TB_BTN_GAP       4
 #define TB_TRAY_ICON_W   34u
 #define TB_NOTIF_W       34u
-#define TB_CLOCK_W       96u               /* fallback before the font loads */
-#define TB_CLOCK_PAD     8                 /* clock text <-> slot edge, each side */
-#define TB_CLOCK_MARGIN  6                 /* slot <-> screen edge */
+#define TB_CLOCK_W       96u
+#define TB_CLOCK_PAD     8
+#define TB_CLOCK_MARGIN  6
 #define TB_CLOCK_FONT    (THEME_FONT_SMALL - 1.0f)
 #define TB_SEP_GAP       8
 #define TB_ICON_SZ       18u
 
-/* Simple day-of-week -- kept only for potential callers; unused in the
- * YYYY/MM/DD HH:MM:SS clock format. */
 static uint32_t day_of_week(uint32_t y, uint32_t m, uint32_t d)
 {
     static const uint32_t t[] = {0,3,2,5,0,3,5,1,4,6,2,4};
@@ -47,8 +36,6 @@ static uint32_t day_of_week(uint32_t y, uint32_t m, uint32_t d)
     return (y + y/4u - y/100u + y/400u + t[m-1u] + d) % 7u;
 }
 
-/* clock_text is "YYYY/MM/DD HH:MM:SS": the date before the space, the time
- * after it. */
 static void split_clock(const char *text, char *date, size_t date_size,
                         const char **time_part)
 {
@@ -63,9 +50,6 @@ static void split_clock(const char *text, char *date, size_t date_size,
     *time_part = space + 1;
 }
 
-/* The clock slot is as wide as its wider row plus TB_CLOCK_PAD each side,
- * so the gap to the tray icon beside it follows the text instead of a
- * fixed width. */
 static uint32_t measure_clock_width(wm_state_t *state)
 {
     if (!state->font.loaded || !state->clock_text[0]) return TB_CLOCK_W;
@@ -113,7 +97,6 @@ bool wm_taskbar_update_clock(wm_state_t *state)
     if (strcmp(state->clock_text, next_clock) == 0) return false;
     memcpy(state->clock_text, next_clock, sizeof(state->clock_text));
 
-    /* A different width moves the whole tray: repaint all of the bar. */
     uint32_t width = measure_clock_width(state);
     if (width != state->clock_width) {
         state->clock_width = width;
@@ -125,10 +108,6 @@ bool wm_taskbar_update_clock(wm_state_t *state)
     return true;
 }
 
-/* ---------------------------------------------------------------- NTP */
-
-/* IPv4 address of <host> in host byte order through the POSIX resolver,
- * 0 when it does not resolve. */
 static uint32_t wm_taskbar_resolve_ipv4(const char *host)
 {
     struct addrinfo hints;
@@ -232,25 +211,22 @@ void wm_taskbar_poll_ntp(wm_state_t *state)
     state->ntp.ntp_local_port = 0u;
 }
 
-/* ---------------------------------------------------------------- layout */
-
 wm_rect_t wm_taskbar_rect(const wm_state_t *state)
 {
     if (!state || state->compositor.framebuffer_width == 0u)
         return (wm_rect_t){0, 0, 0, 0};
     uint32_t height = state->theme.dock_height;
-    if (height < 34u) height = 34u;             /* room for the icon row */
+    if (height < 34u) height = 34u;
     if (height > state->compositor.framebuffer_height)
         height = state->compositor.framebuffer_height;
     return (wm_rect_t){
         0,
-        (int32_t)(state->compositor.framebuffer_height - height),   /* bottom */
+        (int32_t)(state->compositor.framebuffer_height - height),
         state->compositor.framebuffer_width,
         height
     };
 }
 
-/* x of the leftmost tray icon (IME); everything right of this is the tray */
 static int32_t tray_left_x(const wm_state_t *state, wm_rect_t dock)
 {
     int32_t clock_x = (int32_t)dock.w - (int32_t)clock_slot_width(state) -
@@ -273,17 +249,11 @@ wm_rect_t wm_taskbar_clock_rect(const wm_state_t *state)
     return (wm_rect_t){x, dock.y, w, dock.h};
 }
 
-/* Only running windows sit on the taskbar -- the Start button, then the
- * open-window buttons. (No pinned apps.list shortcuts.) */
-/* Start and task buttons are square: as wide as the bar's button row is
- * tall. */
 static uint32_t square_button_size(wm_rect_t dock)
 {
     return dock.h > (uint32_t)TB_PAD * 2u ? dock.h - (uint32_t)TB_PAD * 2u : 0u;
 }
 
-/* The first task button sits one TB_BTN_GAP right of the Start button --
- * the same gap that separates the task buttons from each other. */
 static int32_t tasks_left_x(wm_rect_t dock)
 {
     return TB_PAD + (int32_t)square_button_size(dock) + TB_BTN_GAP;
@@ -297,8 +267,6 @@ static bool cursor_in(const wm_state_t *state, wm_rect_t r)
            cy >= r.y && cy < r.y + (int32_t)r.h;
 }
 
-/* A window gets a button unless it is shell chrome or a dialog: a dialog
- * is reached through the window it belongs to. */
 static bool on_taskbar(const wm_window_t *w)
 {
     return w && w->visible && !w->is_system && !w->close_requested &&
@@ -327,24 +295,17 @@ static void task_layout(const wm_state_t *state, wm_rect_t dock,
     uint32_t slots = count;
     if (count != 0u && width == 0u) { width = 1u; slots = available; }
     uint32_t pitch = square_button_size(dock) + (uint32_t)TB_BTN_GAP;
-    if (width > pitch) width = pitch;           /* square button + gap */
+    if (width > pitch) width = pitch;
     *button_width = width;
     *slot_count   = slots;
     *start_x      = left;
 }
 
-/* ---------------------------------------------------------------- draw */
-
-/* Corner radius of a taskbar button's container: the same radius as the
- * window corners, so the bar's hover/active shapes match the windows. */
 static uint32_t destination_radius(const wm_state_t *state, wm_rect_t box)
 {
     return wm_min_u32(state->theme.corner_radius, wm_pill_radius(box.w, box.h));
 }
 
-/* One destination's container: the active indicator when it is the current
- * one, a state layer while it is merely hovered, and nothing at all
- * otherwise -- a navigation bar's plate shows through the rest of the time. */
 static void draw_destination(wm_state_t *state, wm_canvas_t *canvas,
                              wm_rect_t box, uint32_t plate, bool active,
                              bool hovered)
@@ -385,15 +346,13 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
     if (!wm_rect_intersects(dock, canvas->clip)) return;
 
     const theme_t *th = &state->theme.color;
-    /* M3 puts a navigation bar on surface-container, and marks its edge
-     * with an outline-variant divider rather than a shadow. */
+
     uint32_t plate = th->surface;
     wm_canvas_fill(canvas, dock, plate);
     wm_canvas_fill(canvas, (wm_rect_t){0, dock.y, dock.w, 1u}, th->border);
 
     int32_t pad = TB_PAD;
 
-    /* --- Start button: the ImplusOS logo (Resource/Icons/Logo.png) --- */
     uint32_t square = square_button_size(dock);
     wm_rect_t start = {pad, dock.y + pad, square, square};
     bool start_hover = cursor_in(state, start);
@@ -414,7 +373,6 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         }
     }
 
-    /* --- running windows --- */
     uint32_t btn_w = 0u, slots = 0u;
     int32_t btn_x = 0;
     task_layout(state, dock, &btn_w, &slots, &btn_x);
@@ -423,24 +381,21 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         wm_window_t *win = state->scene.id_table[id];
         if (!on_taskbar(win)) continue;
         if (drawn >= slots) break;
-        /* Each slot is a square button followed by TB_BTN_GAP; only when
-         * the bar is crowded do the buttons narrow. */
+
         uint32_t gap = btn_w > (uint32_t)TB_BTN_GAP * 2u ? (uint32_t)TB_BTN_GAP : 0u;
         wm_rect_t btn = {btn_x, dock.y + pad, btn_w - gap, square};
         bool hover = cursor_in(state, btn);
         uint32_t radius = destination_radius(state, btn);
-        /* Active while it or one of its dialogs has the focus. */
+
         bool active = wm_scene_group_has_focus(state, win);
         draw_destination(state, canvas, btn, plate, active, hover);
-        /* A minimised window is still running, so it keeps its place on the
-         * bar; M3's way of saying "present but not active" is an outline
-         * rather than a filled container. */
+
         if (win->minimized && !active)
             wm_canvas_stroke_rounded(canvas, btn, radius, 1u, th->border);
 
         uint32_t on_container = active ? th->text
                                        : th->text_dim;
-        /* Icon only -- no title text on the bar. */
+
         if (btn.w >= TB_ICON_SZ) {
             uint32_t isz = TB_ICON_SZ;
             int32_t ix = btn.x + (int32_t)(btn.w - isz) / 2;
@@ -452,7 +407,6 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         ++drawn;
     }
 
-    /* --- notification bell, with its M3 badge --- */
     {
         wm_rect_t nbtn = {notif_x(state, dock), dock.y + pad, TB_NOTIF_W,
                           dock.h - (uint32_t)pad * 2u};
@@ -466,8 +420,7 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
             WM_ICON_NOTIFICATIONS,
             nactive ? th->text : th->text_dim);
         if (state->notification_unread_count) {
-            /* A small badge: 6px of error, ringed in the plate colour so it
-             * reads against the glyph it sits on. */
+
             wm_rect_t badge = {nbtn.x + (int32_t)nbtn.w - 15, nbtn.y + 7, 10u, 10u};
             wm_canvas_fill_rounded(canvas, badge, 5u, plate);
             wm_canvas_fill_rounded(canvas,
@@ -475,13 +428,11 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         }
     }
 
-    /* --- divider between the task list and the tray --- */
     wm_canvas_fill(canvas,
         (wm_rect_t){tray_left_x(state, dock) - TB_SEP_GAP / 2, dock.y + pad + 8,
                     1u, dock.h - (uint32_t)pad * 2u - 16u},
         th->border);
 
-    /* --- tray: IME, Wi-Fi, Audio (left -> right toward the clock) --- */
     {
         int32_t tx = tray_left_x(state, dock);
         bool wifi_connected = state->wifi_panel.status.state == WIFI_STATE_ASSOCIATED;
@@ -493,7 +444,6 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
                   WM_ICON_VOLUME, false, false);
     }
 
-    /* --- clock, far right: HH:MM:SS on top, YYYY/MM/DD below --- */
     if (state->clock_text[0]) {
         wm_rect_t cr = wm_taskbar_clock_rect(state);
         wm_rect_t hit = {cr.x, dock.y + pad, cr.w, dock.h - (uint32_t)pad * 2u};
@@ -503,12 +453,11 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         const char *time_part;
         split_clock(state->clock_text, date, sizeof(date), &time_part);
 
-        /* Both rows right-aligned, same colour. */
         float size = TB_CLOCK_FONT;
-        int32_t line_h = (int32_t)size + 4;   /* room between the two rows */
+        int32_t line_h = (int32_t)size + 4;
         int32_t lines = date[0] ? 2 : 1;
         int32_t block = line_h * (lines - 1) + (int32_t)size;
-        /* Centre in the plate below its 1px top divider. */
+
         int32_t ty = dock.y + 1 + ((int32_t)dock.h - 1 - block) / 2;
         int32_t right = cr.x + (int32_t)cr.w - TB_CLOCK_PAD;
         const char *rows[2] = { time_part, date };
@@ -521,8 +470,6 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         }
     }
 }
-
-/* ---------------------------------------------------------------- hit test */
 
 wm_taskbar_hit_t wm_taskbar_hit_test(wm_state_t *state, int32_t x, int32_t y)
 {

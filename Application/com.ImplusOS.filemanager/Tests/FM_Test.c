@@ -1,14 +1,3 @@
-/*
- * Host tests for the file manager's model and its copy / move / delete
- * engine (FM_Model.c, FM_Jobs.c), built against the host libc with the
- * native file API mapped onto a scratch directory -- `make test`.
- *
- * The stubs keep the two kernel behaviours the engine is written around:
- * a directory cannot be renamed (vfs_rename handles files only), and
- * unlinking a directory that still has entries fails (the real tmpfs would
- * orphan them; the engine must never ask).
- */
-
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,8 +19,6 @@ static int  g_failures;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
 static void real(const char *path, char *out, size_t cap) { snprintf(out, cap, "%s%s", g_root, path); }
-
-/* ---------------------------------------------------------------- stubs */
 
 uint64_t get_uptime_ms(void)
 {
@@ -83,7 +70,7 @@ int32_t file_unlink(const char *path)
     char r[1024]; real(path, r, sizeof(r));
     struct stat st;
     if (lstat(r, &st) != 0) return -2;
-    if (S_ISDIR(st.st_mode)) return rmdir(r) == 0 ? 0 : -5;   /* fails when not empty */
+    if (S_ISDIR(st.st_mode)) return rmdir(r) == 0 ? 0 : -5;
     return unlink(r) == 0 ? 0 : -5;
 }
 
@@ -91,7 +78,7 @@ int32_t file_rename(const char *a, const char *b)
 {
     char ra[1024], rb[1024]; real(a, ra, sizeof(ra)); real(b, rb, sizeof(rb));
     struct stat st;
-    if (stat(ra, &st) != 0 || S_ISDIR(st.st_mode)) return -5;   /* files only, like vfs_rename */
+    if (stat(ra, &st) != 0 || S_ISDIR(st.st_mode)) return -5;
     return rename(ra, rb) == 0 ? 0 : -5;
 }
 
@@ -116,7 +103,7 @@ int32_t file_readdir(int32_t h, file_dirent_t *out)
     char r[1024];
     snprintf(r, sizeof(r), "%s", e->d_name);
     struct stat st;
-    /* the directory's own path is not kept; stat through /proc-less fstatat */
+
     if (fstatat(dirfd(g_dirs[h]), e->d_name, &st, 0) == 0) {
         out->is_dir = S_ISDIR(st.st_mode) ? 1u : 0u;
         out->size = (uint32_t)st.st_size;
@@ -150,8 +137,6 @@ int32_t file_get_info(const char *path, file_info_t *out, uint32_t want)
     if ((want & FILE_INFO_WANT_WRITABLE) && S_ISDIR(st.st_mode)) out->flags |= FILE_INFO_WRITABLE;
     return 0;
 }
-
-/* ---------------------------------------------------------------- helpers */
 
 static void put_file(const char *path, const char *text)
 {
@@ -206,8 +191,6 @@ static void select_names(const char *a, const char *b)
     }
 }
 
-/* ---------------------------------------------------------------- tests */
-
 static void test_paths(void)
 {
     char out[FM_PATH_MAX];
@@ -246,7 +229,7 @@ static void test_kinds_and_format(void)
     CHECK(strcmp(s, "1 KB") == 0);
     fm_format_size_exact(2380800u, s, sizeof(s));
     CHECK(strcmp(s, "2.27 MB (2,380,800 バイト)") == 0);
-    fm_format_time(1764318000, s, sizeof(s));      /* 2025-11-28 08:20:00 UTC */
+    fm_format_time(1764318000, s, sizeof(s));
     CHECK(strcmp(s, "2025/11/28 08:20") == 0);
 }
 
@@ -259,7 +242,7 @@ static void test_listing_and_sort(void)
     put_file("/list/.hidden", "h");
     file_mkdir("/list/zdir");
     CHECK(fm_load("/list"));
-    /* folders first, natural order, hidden files hidden */
+
     CHECK(g.view_count == 4);
     CHECK(strcmp(fm_view_entry(0)->name, "zdir") == 0);
     CHECK(strcmp(fm_view_entry(1)->name, "File1.txt") == 0);
@@ -268,13 +251,13 @@ static void test_listing_and_sort(void)
     g.sort = SORT_SIZE; g.sort_desc = true;
     fm_rebuild_view();
     CHECK(strcmp(fm_view_entry(0)->name, "zdir") == 0);
-    CHECK(strcmp(fm_view_entry(1)->name, "File1.txt") == 0);   /* 3 bytes */
+    CHECK(strcmp(fm_view_entry(1)->name, "File1.txt") == 0);
     g.sort = SORT_NAME; g.sort_desc = false;
     g.show_hidden = true;
     fm_rebuild_view();
     CHECK(g.view_count == 5);
     g.show_hidden = false;
-    fm_edit_set(&g.search, "FILE1");          /* File1.txt and file10.txt */
+    fm_edit_set(&g.search, "FILE1");
     fm_rebuild_view();
     CHECK(g.view_count == 2);
     fm_edit_set(&g.search, "le2");
@@ -282,7 +265,7 @@ static void test_listing_and_sort(void)
     CHECK(g.view_count == 1 && strcmp(fm_view_entry(0)->name, "file2.txt") == 0);
     fm_edit_set(&g.search, "");
     fm_rebuild_view();
-    /* a re-listing notices a new file and keeps the selection */
+
     select_names("file2.txt", NULL);
     CHECK(!fm_relist(false));
     put_file("/list/new.txt", "n");
@@ -310,7 +293,7 @@ static void test_unique_names(void)
 
 static void test_copy_move_delete(void)
 {
-    /* a tree with a file bigger than one chunk */
+
     file_mkdir("/src");
     file_mkdir("/src/tree");
     file_mkdir("/src/tree/sub");
@@ -319,7 +302,6 @@ static void test_copy_move_delete(void)
     put_file("/src/one.txt", "one");
     file_mkdir("/dst");
 
-    /* copy tree + one.txt into /dst */
     CHECK(fm_load("/src"));
     g.cwd_writable = true;
     select_names("tree", "one.txt");
@@ -334,13 +316,11 @@ static void test_copy_move_delete(void)
     CHECK(same_bytes("/src/one.txt", "/dst/one.txt"));
     CHECK(fm_find_view_index("tree") >= 0 && fm_view_entry(fm_find_view_index("tree"))->selected);
 
-    /* pasting the same again: unique names, not overwrites */
     fm_paste();
     run_job();
     CHECK(exists("/dst/tree (2)/sub/big.bin"));
     CHECK(exists("/dst/one (2).txt"));
 
-    /* copying into the folder it came from */
     CHECK(fm_load("/dst"));
     select_names("one.txt", NULL);
     fm_clipboard_set(false);
@@ -348,7 +328,6 @@ static void test_copy_move_delete(void)
     run_job();
     CHECK(exists("/dst/one - コピー.txt"));
 
-    /* cut + paste moves a folder (no directory rename: piece by piece) */
     CHECK(fm_load("/dst"));
     select_names("tree (2)", NULL);
     fm_clipboard_set(true);
@@ -360,9 +339,8 @@ static void test_copy_move_delete(void)
     CHECK(!exists("/dst/tree (2)"));
     CHECK(same_bytes("/src/tree/sub/big.bin", "/moved/tree (2)/sub/big.bin"));
     fm_clipboard_refresh(true);
-    CHECK(g.clip_count == 0);   /* a finished move empties the clipboard */
+    CHECK(g.clip_count == 0);
 
-    /* a folder cannot be pasted into itself */
     CHECK(fm_load("/moved"));
     select_names("tree (2)", NULL);
     fm_clipboard_set(false);
@@ -372,14 +350,12 @@ static void test_copy_move_delete(void)
     CHECK(!fm_job_active());
     CHECK(!exists("/moved/tree (2)/sub/tree (2)"));
 
-    /* renaming a folder */
     CHECK(fm_load("/moved"));
     CHECK(fm_move_one("/moved/tree (2)", "/moved/renamed", true));
     run_job();
     CHECK(!exists("/moved/tree (2)"));
     CHECK(exists("/moved/renamed/sub/big.bin"));
 
-    /* delete, recursively */
     CHECK(fm_load("/dst"));
     g.cwd_writable = true;
     fm_select_all(true);
@@ -399,7 +375,7 @@ int main(void)
     g.focus_index = -1;
     g.anchor_index = -1;
     snprintf(g.cwd, sizeof(g.cwd), "\x01");
-    file_mkdir("/run");          /* where the clipboard lives */
+    file_mkdir("/run");
 
     test_paths();
     test_kinds_and_format();
@@ -410,7 +386,7 @@ int main(void)
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", g_root);
     if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", g_root);
-    /* the clipboard path is absolute, under the fake root */
+
     if (g_failures) { fprintf(stderr, "FM_Test: %d failure(s)\n", g_failures); return 1; }
     printf("FM_Test: all passed\n");
     return 0;

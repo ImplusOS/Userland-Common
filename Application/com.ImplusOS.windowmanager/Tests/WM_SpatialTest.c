@@ -1,7 +1,3 @@
-/* Host checks for the spatial wallpaper's pure parts (WM_SpatialScene.c):
- * the manifest, the overscan geometry, the offsets a tilt gives, and that
- * the layers resampled and stacked at rest give back the picture. Also
- * checks the scene shipped in Resource/Spatial against the wallpaper. */
 #include "../Compositor/WM_Raster.h"
 #include "../Compositor/WM_SpatialScene.h"
 
@@ -44,27 +40,25 @@ static void test_parse(void)
     assert(m.layers[1].y == 582 && m.layers[2].y == 795);
     assert(fabsf(m.layers[2].depth - 0.8163f) < 1e-6f);
 
-    /* Without a trailing newline, and cut short by a NUL. */
     assert(parse("spatial 1\nsize 4 4\nlayer a.png 0 0 0", &m));
     assert(m.layer_count == 1u);
     const char nul[] = "spatial 1\nsize 4 4\nlayer a.png 0 0 0\0garbage";
     assert(wm_spatial_parse(nul, sizeof(nul) - 1u, &m));
 
-    /* Not drawable. */
-    assert(!parse("size 4 4\nlayer a.png 0 0 0\n", &m));            /* no version */
+    assert(!parse("size 4 4\nlayer a.png 0 0 0\n", &m));
     assert(!parse("spatial 2\nsize 4 4\nlayer a.png 0 0 0\n", &m));
-    assert(!parse("spatial 1\nlayer a.png 0 0 0\n", &m));           /* no size */
-    assert(!parse("spatial 1\nsize 4 4\n", &m));                    /* no layer */
+    assert(!parse("spatial 1\nlayer a.png 0 0 0\n", &m));
+    assert(!parse("spatial 1\nsize 4 4\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer ../a.png 0 0 0\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer d/a.png 0 0 0\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer a.png 1.5 0 0\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer a.png nan 0 0\n", &m));
-    assert(!parse("spatial 1\nsize 4 4\nlayer a.png 0 1 0\n", &m)); /* back not at 0,0 */
+    assert(!parse("spatial 1\nsize 4 4\nlayer a.png 0 1 0\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer a.png 0 0 0\n"
-                  "layer b.png 0.5 0 4\n", &m));                    /* off the picture */
+                  "layer b.png 0.5 0 4\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nlayer a.png 0 0 0\n"
                   "layer b.png 0.1 0 0\nlayer c.png 0.2 0 0\n"
-                  "layer d.png 0.3 0 0\nlayer e.png 0.4 0 0\n", &m)); /* 5 layers */
+                  "layer d.png 0.3 0 0\nlayer e.png 0.4 0 0\n", &m));
     assert(!parse("spatial 1\nsize 4 4\nstrength 0.9 0\n"
                   "layer a.png 0 0 0\n", &m));
     assert(!parse("spatial 1\nsize 4 x4\nlayer a.png 0 0 0\n", &m));
@@ -76,20 +70,18 @@ static void test_geometry(void)
     assert(parse(SCENE, &m));
     wm_spatial_geometry_t g;
     wm_spatial_geometry(&m, 1920u, 1080u, &g);
-    /* Farthest from the focus: the back layer, 0.5015 away. */
+
     assert(fabsf(g.travel_x - 48.0f) < 1e-3f);
     assert(fabsf(g.travel_y - 16.2f) < 1e-3f);
     assert(g.margin_x == 25 && g.margin_y == 9);
     wm_rect_t over = wm_spatial_overscan(&g);
     assert(over.x == -25 && over.y == -9 && over.w == 1970u && over.h == 1098u);
-    /* The picture covers the overscan, centred. */
+
     assert(g.origin_x <= -25.0f + 1e-3f && g.origin_y <= -9.0f + 1e-3f);
     assert(g.origin_x + 1920.0f * g.scale >= 1945.0f - 1e-3f);
     assert(g.origin_y + 1080.0f * g.scale >= 1089.0f - 1e-3f);
     assert(fabsf((g.origin_x + 1920.0f * g.scale * 0.5f) - 960.0f) < 1e-2f);
 
-    /* Full tilt never pulls an edge into view; nearer than the focus goes
-     * against the pointer, farther goes with it. */
     for (uint32_t i = 0u; i < m.layer_count; ++i) {
         for (int corner = 0; corner < 4; ++corner) {
             float tx = (corner & 1) ? 1.0f : -1.0f;
@@ -108,13 +100,11 @@ static void test_geometry(void)
     wm_spatial_offset(&g, m.focus, 1.0f, 1.0f, &dx, &dy);
     assert(dx == 0.0f && dy == 0.0f);
 
-    /* A layer's plane covers its part of the picture. */
     wm_rect_t r = wm_spatial_plane_rect(&g, 0, 795, 1920u, 285u);
     assert(r.x == -25 && r.y <= (int32_t)(g.origin_y + 795.0f * g.scale));
-    assert(r.y + (int32_t)r.h == 1089);   /* clipped to the overscan */
+    assert(r.y + (int32_t)r.h == 1089);
 }
 
-/* Premultiplied "over", the long way. */
 static uint32_t over_ref(uint32_t dst, uint32_t src)
 {
     uint32_t a = src >> 24, out = 0u;
@@ -126,7 +116,6 @@ static uint32_t over_ref(uint32_t dst, uint32_t src)
     return out;
 }
 
-/* A picture whose screen is the picture: no travel, scale 1. */
 static void unit_geometry(wm_spatial_manifest_t *m, wm_spatial_geometry_t *g,
                           uint32_t w, uint32_t h)
 {
@@ -151,7 +140,7 @@ static void test_rest_is_the_picture(void)
     for (uint32_t i = 0u; i < W * H; ++i)
         back[i] = 0xFF000000u | (i * 0x010203u & 0x00FFFFFFu);
     for (uint32_t i = 0u; i < FW * FH; ++i)
-        front[i] = (i & 1u) ? 0x80402010u : 0xFF00FF00u;  /* premultiplied */
+        front[i] = (i & 1u) ? 0x80402010u : 0xFF00FF00u;
 
     wm_spatial_plane_t planes[2];
     planes[0].rect = wm_spatial_overscan(&g);
@@ -167,7 +156,7 @@ static void test_rest_is_the_picture(void)
                         planes[0].rect);
     wm_spatial_resample(&g, front, FW, FH, 2, 3, false, planes[1].pixels,
                         planes[1].rect);
-    /* At scale 1 the samples land on texel centres: copies. */
+
     assert(memcmp(planes[0].pixels, back, sizeof(back)) == 0);
     assert(memcmp(planes[1].pixels, front, sizeof(front)) == 0);
 
@@ -190,8 +179,6 @@ static void test_rest_is_the_picture(void)
         }
     }
 
-    /* Moved, the front layer uncovers the back one and clips at the
-     * canvas: nothing is written outside the clip. */
     wm_canvas_set_clip(&canvas, (wm_rect_t){0, 0, W, 2});
     dx[1] = 7; dy[1] = -2;
     uint32_t before = screen[5 * W + 5];
@@ -203,8 +190,7 @@ static void test_rest_is_the_picture(void)
 
 static void test_resample_edges(void)
 {
-    /* Upscaled 2x: a transparent layer fades out past its edge instead of
-     * smearing, the clamped back layer does not. */
+
     wm_spatial_manifest_t m;
     assert(parse("spatial 1\nsize 4 4\nstrength 0 0\nfocus 0\n"
                  "layer back.png 0 0 0\nlayer front.png 1 1 1\n", &m));
@@ -217,8 +203,8 @@ static void test_resample_edges(void)
     assert(r.x == 2 && r.y == 2 && r.w == 4u && r.h == 4u);
     uint32_t out[16];
     wm_spatial_resample(&g, front, 2u, 2u, 1, 1, false, out, r);
-    assert((out[0] >> 24) < 255u && (out[0] >> 24) > 0u);   /* edge: partial */
-    assert(out[5] == 0xFFFFFFFFu);                           /* inside */
+    assert((out[0] >> 24) < 255u && (out[0] >> 24) > 0u);
+    assert(out[5] == 0xFFFFFFFFu);
     wm_spatial_resample(&g, front, 2u, 2u, 1, 1, true, out, r);
     for (uint32_t i = 0u; i < 16u; ++i) assert(out[i] == 0xFFFFFFFFu);
 }
@@ -231,7 +217,6 @@ static void test_premultiply_and_ease(void)
     assert(px[1] == 0u);
     assert(px[2] == 0xFF123456u);
 
-    /* Time-step independent: two 10 ms steps land where one 20 ms does. */
     float a = wm_spatial_ease(wm_spatial_ease(0.0f, 1.0f, 10.0f, 160.0f),
                               1.0f, 10.0f, 160.0f);
     float b = wm_spatial_ease(0.0f, 1.0f, 20.0f, 160.0f);
@@ -241,8 +226,6 @@ static void test_premultiply_and_ease(void)
     assert(wm_spatial_ease(0.0f, 1.0f, 5000.0f, 160.0f) > 0.999f);
 }
 
-/* The scene shipped with the window manager parses and was cut from the
- * wallpaper shipped next to it. */
 static void test_shipped_scene(void)
 {
     FILE *f = fopen("Resource/Spatial/scene.conf", "rb");

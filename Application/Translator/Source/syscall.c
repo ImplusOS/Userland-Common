@@ -1,16 +1,3 @@
-/*
- * The guest-independent system call layer.
- *
- * Guest front ends hand calls here in the canonical ABI: Linux x86_64
- * numbers and structure layouts (Kernel/Source/Compat/Linux makes the same
- * choice). What this layer handles itself is what depends on the guest CPU
- * or on the translator: signal dispositions, masks and frames, thread and
- * process creation, thread exit, the thread pointer, /proc/self/exe (which
- * names the translator to the host kernel), and calls that would hand the
- * host kernel guest code or guest system call numbers (seccomp, rseq).
- * Everything else goes to the host through hostsys_<abi>.c.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -38,7 +25,6 @@ enum {
 #define PROT_EXEC 4ULL
 #define PROT_READ 1ULL
 
-/* Calls Linux never re-runs after a handler, SA_RESTART or not. */
 static bool never_restarted(long nr)
 {
     switch (nr) {
@@ -52,15 +38,6 @@ static bool never_restarted(long nr)
     }
 }
 
-/* ---- read-only code ----------------------------------------------------------
- *
- * Which address ranges hold code the guest cannot write without a system
- * call first: mapped executable and not writable. A guest CPU's translation
- * cache can trust a block decoded from such a range until the next change
- * to the address space (g_xl_code_epoch), instead of comparing it against
- * guest memory on every entry. Everything else is compared every time.
- */
-
 #define CODE_RANGES_MAX 1024
 static struct { uint64_t start, end; } g_ro_code[CODE_RANGES_MAX];
 static int g_ro_n;
@@ -73,7 +50,6 @@ void xl_code_fork_locks(int acquire)
     else xl_unlock(&g_ro_lock);
 }
 
-/* invalidation log (xl.h) */
 #define INVAL_LOG 256u
 static struct { uint64_t start, end; } g_inval[INVAL_LOG];
 volatile uint64_t g_xl_inval_seq;
@@ -95,7 +71,6 @@ bool xl_code_inval_since(uint64_t *seen, void (*fn)(uint64_t, uint64_t, void *),
     return ok;
 }
 
-/* Returns whether [s, e) overlapped read-only code. */
 static bool ro_remove(uint64_t s, uint64_t e)
 {
     bool hit = false;
@@ -103,7 +78,7 @@ static bool ro_remove(uint64_t s, uint64_t e)
         uint64_t rs = g_ro_code[i].start, re = g_ro_code[i].end;
         if (re <= s || rs >= e) { ++i; continue; }
         hit = true;
-        if (rs < s && re > e) {                 /* split */
+        if (rs < s && re > e) {
             if (g_ro_n < CODE_RANGES_MAX) {
                 g_ro_code[g_ro_n].start = e;
                 g_ro_code[g_ro_n].end = re;
@@ -173,7 +148,7 @@ static void track_mapping(long nr, const uint64_t in[6], long r)
         xl_code_map_update((uint64_t)r, in[2], -1);
         break;
     case C_madvise:
-        if (in[2] == 4u /* MADV_DONTNEED */ || in[2] == 9u /* MADV_REMOVE */) {
+        if (in[2] == 4u   || in[2] == 9u  ) {
             xl_code_map_update(in[0], in[1], -1);
         }
         break;
@@ -185,7 +160,6 @@ static void track_mapping(long nr, const uint64_t in[6], long r)
     }
 }
 
-/* An ELF file for the guest CPU? */
 static bool is_guest_elf(const char *path)
 {
     if (path == NULL) {
@@ -202,10 +176,6 @@ static bool is_guest_elf(const char *path)
            (uint16_t)(h[18] | (h[19] << 8)) == g_xl_guest.elf_machine;
 }
 
-/* The host kernel cannot run a guest program itself (a plain Linux host,
- * no binfmt_misc entry for it; ImplusOS dispatches such programs to the
- * translator on its own): run it through this translator, with the
- * command line the kernel would have given it. */
 static long exec_through_self(gthread_t *t, uint64_t a[6])
 {
     char **gargv = (char **)(uintptr_t)a[1];
@@ -242,7 +212,6 @@ static bool is_proc_self_exe(uint64_t p)
     return strcmp(s, own) == 0;
 }
 
-/* /proc/self/maps, /proc/thread-self/maps or /proc/<own pid>/maps. */
 static bool is_proc_self_maps(uint64_t p)
 {
     const char *s = (const char *)(uintptr_t)p;
@@ -272,17 +241,6 @@ static uint64_t maps_line_start(const char *line)
     return v;
 }
 
-/*
- * The host kernel's maps file lists the regions it lays out for a process
- * itself -- for this translator its own code, heap and stack -- but not the
- * guest stack build_stack() mmaps. glibc's pthread_getattr_np() finds the
- * main thread's stack by looking for the line that holds __libc_stack_end
- * and fails when there is none, and Firefox's JS engine then dies on a
- * MOZ_RELEASE_ASSERT for the missing stack base before it opens a window.
- * So the guest reads the host's lines with its own stack added (in address
- * order, which glibc relies on for the size), from a memfd. The host
- * stack's "[stack]" name goes to the guest's, the one it is asking about.
- */
 static long open_proc_maps(void)
 {
     static char in[16384];
@@ -324,7 +282,7 @@ static long open_proc_maps(void)
         }
         if (o + len >= sizeof(out) - (size_t)sizeof(guest)) break;
         memcpy(out + o, line, len);
-        /* The host's own stack is not the guest's [stack]. */
+
         if (glen > 0 && len > 8u && memcmp(out + o + len - 8u, "[stack]\n", 8u) == 0) {
             memcpy(out + o + len - 8u, "[xlstk]\n", 8u);
         }
@@ -336,7 +294,7 @@ static long open_proc_maps(void)
         o += (size_t)glen;
     }
 
-    long mfd = host_memfd_create("maps", 1u /* MFD_CLOEXEC */);
+    long mfd = host_memfd_create("maps", 1u  );
     if (mfd < 0) {
         return mfd;
     }
@@ -348,7 +306,7 @@ static long open_proc_maps(void)
         }
         w += (size_t)r;
     }
-    (void)host_lseek((int)mfd, 0, 0 /* SEEK_SET */);
+    (void)host_lseek((int)mfd, 0, 0  );
     return mfd;
 }
 
@@ -387,14 +345,12 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
     case C_vfork:
         return xl_sys_clone(t, CLONE_VM | CLONE_VFORK | XL_SIGCHLD, 0, 0, 0, 0);
     case C_clone3:
-        /* glibc falls back to clone() */
+
         return -XL_ENOSYS;
     case C_exit:
         xl_thread_exit(t, (int)a[0]);
     case C_exit_group:
-        /* XL_DUMP: who ended the process, and from where -- a Windows
-         * program's ExitProcess() reaches here with its 32-bit stack still
-         * recorded in the calling thread. */
+
         if (xl_dump_active()) {
             xl_log("[dump] exit_group(%d) from tid %d", (int)a[0], t->tid);
             guest_dump_thread(t);
@@ -443,28 +399,15 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
         break;
 
     case C_mmap:
-        /* Wine's top reserved area, [0x7ffffe000000, 0x7fffffff0000), is kept
-         * from the guest when the kernel has the 4 GiB window (main.c). Wine
-         * serves ordinary memory from its reserved areas first, and for a
-         * 64-bit program built for high-entropy ASLR it gives up the low
-         * ones at start: that program's heap, stacks and file views then
-         * came from 128 TiB. Windows hands out such memory bottom-up, low,
-         * and programs pack pointers on that assumption -- the 64-bit Steam
-         * client keeps lock-free list nodes as (pointer << 21) | counter, 43
-         * bits of address, and crashed on its first one. Without the area
-         * Wine's overflow goes to mmap(NULL), the kernel's arena from 1 TiB,
-         * and what it must place above 4 GiB (kernel stacks, a 64-bit image
-         * whose preferred base is taken) to the 4 GiB window. A probe is
-         * refused as taken (EEXIST), so a top-down search steps past the
-         * range instead of giving up its whole gap. */
+
         if (g_xl_keep_wine_top_area &&
-            (a[3] & (0x10u /* MAP_FIXED */ | 0x100000u /* MAP_FIXED_NOREPLACE */)) != 0u &&
+            (a[3] & (0x10u   | 0x100000u  )) != 0u &&
             a[0] < 0x7fffffff0000ULL && a[0] + a[1] > 0x7ffffe000000ULL && a[0] + a[1] > a[0]) {
             return (a[3] & 0x100000u) != 0u ? -XL_EEXIST : -XL_ENOMEM;
         }
-        /* fall through */
+
     case C_mprotect:
-        /* x86 has no execute-only pages; the interpreter reads code. */
+
         if ((a[2] & PROT_EXEC) != 0u) {
             a[2] |= PROT_READ;
         }
@@ -494,8 +437,7 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
     case C_ptrace:
         return -XL_EPERM;
     case C_seccomp:
-        /* A filter would judge the translator's host calls by guest
-         * numbers. */
+
         return -XL_EINVAL;
     case C_prctl:
         if ((int)a[0] == PR_SET_SECCOMP) {
@@ -515,8 +457,7 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
     case C_mmap: case C_mprotect: case C_munmap: case C_mremap: case C_madvise:
     case C_shmat: case C_shmdt:
         track_mapping(nr, in, r);
-        /* XL_TRACE_MMAP: refused MAP_FIXED_NOREPLACE probes, which is how
-         * Wine searches for free address space -- counted, not listed */
+
         if (XL_UNLIKELY(g_xl_trace_mmap) && nr == C_mmap && (in[3] & 0x100000u) != 0u &&
             r == -17) {
             static unsigned long refused;
@@ -526,9 +467,7 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
                        (unsigned long)in[0], (unsigned long)in[1]);
             }
         }
-        /* XL_TRACE_MMAP=2: fixed mappings of 1 MiB and more below 4 GiB --
-         * Wine's reservations of its low areas -- with their result, the
-         * first 200 per process */
+
         if (XL_UNLIKELY(g_xl_trace_mmap >= 2) && nr == C_mmap && in[0] < 0x100000000ULL &&
             in[1] >= 0x100000u && (in[3] & (0x10u | 0x100000u)) != 0u) {
             static int shown;
@@ -537,9 +476,7 @@ static long sys_inner(gthread_t *t, long nr, uint64_t a[6])
                        (unsigned long)in[1], (unsigned long)in[2], (unsigned long)in[3], r);
             }
         }
-        /* XL_TRACE_MMAP=2: every mapping that lands in Wine's top reserved
-         * area [0x7ffffe000000, 0x7fffffff0000), with the guest code that
-         * asked -- what of a Windows program's memory ends up above 8 TiB */
+
         if (XL_UNLIKELY(g_xl_trace_mmap >= 2) && (nr == C_mmap || nr == C_mremap) &&
             (uint64_t)r >= 0x7ffffe000000ULL && (uint64_t)r < 0x7fffffff0000ULL) {
             int m32 = 0;
@@ -568,7 +505,7 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
     if (XL_LIKELY(!g_xl_strace)) {
         return sys_inner(t, nr, a);
     }
-    /* XL_STRACE_ONLY=<name,name,...>: only those calls */
+
     if (g_xl_strace_only[0] | g_xl_strace_only[1] | g_xl_strace_only[2] | g_xl_strace_only[3] |
         g_xl_strace_only[4] | g_xl_strace_only[5] | g_xl_strace_only[6] | g_xl_strace_only[7]) {
         if (nr < 0 || nr >= 512 || (g_xl_strace_only[nr >> 6] & (1ull << (nr & 63))) == 0u) {
@@ -577,7 +514,7 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
     }
     uint64_t in[6];
     memcpy(in, a, sizeof(in));
-    /* the argument that is a path, for the calls that take one */
+
     int pi = -1;
     switch (nr) {
     case 2: case 4: case 6: case 21: case 59: case 80: case 83: case 84:
@@ -591,12 +528,12 @@ long xl_syscall(gthread_t *t, long nr, uint64_t a[6])
     default:
         break;
     }
-    /* the second path of rename, link, symlink and their *at forms */
+
     int pj = -1;
     switch (nr) {
-    case 82: case 86: case 88: pj = 1; break;      /* rename link symlink */
-    case 264: case 265: case 316: pj = 3; break;   /* renameat linkat renameat2 */
-    case 266: pj = 2; break;                       /* symlinkat */
+    case 82: case 86: case 88: pj = 1; break;
+    case 264: case 265: case 316: pj = 3; break;
+    case 266: pj = 2; break;
     default: break;
     }
     char path2[96];

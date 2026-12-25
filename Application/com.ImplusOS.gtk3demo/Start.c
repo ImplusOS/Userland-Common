@@ -6,31 +6,10 @@
 #include "Socket.h"
 #include "Window.h"
 
-/*
- * GTK3 / Wayland launcher.
- *
- * The Wayland session it starts does not need com.ImplusOS.windowmanager:
- * com.ImplusOS.waylandcompositor is a display server in its own right and
- * takes the panel when no WM is running (see its Compositor.c). So this
- * launcher only has to make sure a compositor is listening, then run the
- * stock Debian binary against it.
- *
- * With a launch argument:
- *   an absolute path  -- run that client instead of gtk3-demo
- *                        (e.g. /usr/bin/gtk3-widget-factory)
- *   "panel"           -- force the compositor onto the panel even if a
- *                        window manager is running
- * Both may be given, separated by a space.
- *
- * See Docs/Others/TODO_GTK3_Wayland_LinuxABI.md.
- */
 #define COMPOSITOR_PATH "/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.ELF"
 #define GTK3_DEMO_PATH  "/usr/bin/gtk3-demo"
 #define WL_SOCKET_PATH  "/tmp/wayland-0"
 
-/* The compositor binds its socket almost immediately, but it is started
- * from cold and the scheduler may not run it for a while. Wait for the
- * socket rather than for a guessed interval. */
 #define COMPOSITOR_READY_TIMEOUT_MS 10000u
 #define COMPOSITOR_POLL_MS            25u
 
@@ -39,8 +18,8 @@ static int32_t wait_for_exit(int32_t pid)
     int32_t status = 0;
     for (;;) {
         int32_t reaped = process_waitpid(pid, &status, 0);
-        if (reaped == pid) break;   /* exited, status valid */
-        if (reaped < 0) break;      /* no such child */
+        if (reaped == pid) break;
+        if (reaped < 0) break;
         sleep_ms(100);
     }
     return status;
@@ -58,8 +37,6 @@ void _start(void)
 
     const char *compositor_arg = (strstr(arg, "panel") != NULL) ? "panel" : "";
 
-    /* Reuse a compositor that is already up -- a second one could not bind
-     * the socket anyway, and two of them would fight over the panel. */
     int32_t compositor = -1;
     if (unix_socket_is_listening(WL_SOCKET_PATH) <= 0) {
         compositor = process_spawn_with_arg(COMPOSITOR_PATH, compositor_arg);
@@ -79,14 +56,6 @@ void _start(void)
         }
     }
 
-    /* The client's environment comes from data (API/Source/LinuxEnv.h): the
-     * signed-in user's HOME and XDG folders, its own program profile if it
-     * ships one, then the x11-client role profile,
-     * which includes the desktop profile -- GDK_BACKEND and the GSettings/
-     * fontconfig/gdk-pixbuf/D-Bus variables gtk_init() reads. The x11 part
-     * comes along because GDK_BACKEND is "wayland,x11": if the compositor is
-     * not the backend that answers, the fallback display still has to be
-     * named. */
     linux_env_t env;
     linux_env_init(&env);
     (void)linux_env_add_session(&env);
@@ -102,8 +71,6 @@ void _start(void)
 
     int32_t status = wait_for_exit(pid);
 
-    /* Only tear down a compositor this launcher started; one that was
-     * already running belongs to somebody else's session. */
     if (compositor > 0) (void)process_kill(compositor);
     process_exit(status);
 }

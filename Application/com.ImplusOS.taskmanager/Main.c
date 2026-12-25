@@ -1,59 +1,3 @@
-/*
- * ImplusOS Task Manager.
- *
- * A task manager in the shape people already know from Windows: a
- * navigation rail on the left with プロセス / パフォーマンス / 起動の記録 /
- * 詳細, a search box across the top, a process table with column totals,
- * heat-shaded cells, click-to-sort headers and apps that fold their child
- * processes under one row, a performance page with scrolling 60-second
- * graphs for every device, and right-click to end a task or change its
- * priority.
- *
- * Everything shown is something the kernel actually measures:
- *
- *   - CPU      os_get_cpu_usage() (cumulative idle per core) for the
- *              machine, process_perf_info_t.runtime_ns for each process.
- *   - Memory   os_get_memory_info() and each process's memory_usage.
- *   - Disk     os_get_disk_stats(): per-disk operations, bytes, latency and
- *              busy time, counted by the block layer for every request that
- *              reaches the device. "Active time" is busy time over wall
- *              time, as in Windows. Each process's disk rate comes from the
- *              bytes its own requests moved (disk_read/write_bytes).
- *   - GPU      os_get_gpu_usage(): per-engine busy time (3D, copy), timed on
- *              the device by its driver -- or, on a display with no engine,
- *              the kernel's timing of the CPU copies that stand in for one.
- *              The GPU is as busy as its busiest engine. Each process gets
- *              its share of each engine: the kernel charges it the 3D time
- *              of the fences it submitted and the time its presents took
- *              (gpu_3d_ns / gpu_copy_ns), and those shares divide the busy
- *              time the device measured.
- *   - Boot     the kernel's own boot profile (the 19 instrumented phases).
- *
- * Every counter is cumulative, so every rate here is the difference between
- * two samples over the time between them.
- *
- * Threads take process slots in this kernel; a thread's numbers are added
- * to the process it belongs to (process_perf_info_t.owner_pid), so a row is
- * a process, never a thread.
- *
- * The first disk listing makes the kernel probe the transports it did not
- * boot from (~15 s on a fresh boot under QEMU), so the disk list is fetched
- * only when the Performance page is opened -- after it has drawn a
- * "loading" tile -- and then every 30 s. Totals that need no list (the
- * Processes page's disk column header) read SYSTEM_DISK_STATS_ALL, which
- * never waits.
- *
- * The whole window is one UI canvas drawn immediate-mode: every paint lays
- * the page out again and records the clickable rectangles ("hot" regions)
- * it drew, and the pointer handler looks clicks up in that list. Colours
- * come from the desktop theme (Theme.h) turned into the window manager's
- * greys (theme_make_grey), so the window follows light/dark mode and looks
- * like the shell rather than carrying the accent colour.
- *
- * The numbers update once a second (SAMPLE_MS); unlike Windows, the speed
- * is fixed.
- */
-
 #include "UI.h"
 #include "Process.h"
 #include "SystemInfo.h"
@@ -67,17 +11,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ------------------------------------------------------------ constants */
-
-#define PID_SCAN_MAX     1024       /* OS_CONFIG_PROCESS_MAX_COUNT's ceiling; pids index it */
+#define PID_SCAN_MAX     1024
 #define MAX_PROCS        512u
-#define HISTORY          60u        /* samples a graph spans */
+#define HISTORY          60u
 #define MAX_CORES        OS_CPU_USAGE_MAX_CORES
 #define MAX_DISKS        8u
 #define MAX_BOOT         32u
 #define MAX_HOT          400u
-#define GPU_ENGINES      2u         /* SYSTEM_GPU_ENGINE_3D, _COPY */
-#define FOLD_DEPTH_MAX   32         /* parent chain walked to find an app */
+#define GPU_ENGINES      2u
+#define FOLD_DEPTH_MAX   32
 
 #define TITLE_H          48
 #define NAV_W            196
@@ -86,29 +28,27 @@
 #define GROUP_H          34
 #define SCROLLBAR_W      10
 #define TILE_H           64
-#define SAMPLE_MS        1000u      /* fixed update interval; not user-adjustable */
+#define SAMPLE_MS        1000u
 
 typedef enum { PAGE_PROCESSES = 0, PAGE_PERFORMANCE, PAGE_BOOT, PAGE_DETAILS, PAGE_COUNT } page_t;
 typedef enum { TBL_PROC = 0, TBL_DETAIL, TBL_BOOT, TBL_COUNT } table_id_t;
 
-/* Performance devices in sidebar order, as Windows lists them: CPU,
- * memory, each disk, then the GPU. */
 enum { PERF_CPU = 0, PERF_MEMORY, PERF_DISK0 };
 
 typedef enum {
     HOT_NONE = 0,
-    HOT_NAV,            /* a = page                         */
+    HOT_NAV,
     HOT_SEARCH,
-    HOT_HEADER,         /* a = table, b = column            */
-    HOT_ROW,            /* a = pid (boot: index), b = table */
-    HOT_GROUP,          /* a = group                        */
-    HOT_EXPAND,         /* a = pid of an app row            */
-    HOT_THUMB,          /* a = table                        */
-    HOT_TRACK,          /* a = table, b = +1 / -1           */
+    HOT_HEADER,
+    HOT_ROW,
+    HOT_GROUP,
+    HOT_EXPAND,
+    HOT_THUMB,
+    HOT_TRACK,
     HOT_END_TASK,
     HOT_CPU_MODE,
-    HOT_PERF_TILE,      /* a = device index                 */
-    HOT_MENU_ITEM,      /* a = menu action                  */
+    HOT_PERF_TILE,
+    HOT_MENU_ITEM,
     HOT_SCRIM,
 } hot_kind_t;
 
@@ -120,11 +60,6 @@ typedef enum {
     MENU_COUNT
 } menu_action_t;
 
-/* Process table groups, Windows-style: the session's own machinery (init,
- * the window manager, login, notifications) is "ImplusOS プロセス"; what the
- * window manager launched -- the Start menu, the desktop icons -- or anything
- * that has pushed pixels to the display is an app, with every process it
- * started folded under it; the rest works in the background. */
 enum { GROUP_APPS = 0, GROUP_BACKGROUND, GROUP_SYSTEM, GROUP_COUNT };
 
 static const char *const k_system_names[] = {
@@ -132,50 +67,43 @@ static const char *const k_system_names[] = {
     "com.ImplusOS.sysnotif",
 };
 
-/* ------------------------------------------------------------ data */
-
-/* One task (process or thread) as read this sample. */
 typedef struct {
     int32_t  pid, owner, parent;
     uint8_t  state, priority, abi, is_thread;
     char     name[64];
     uint64_t memory, page_faults, runtime_ns;
     uint64_t disk_read, disk_write, gpu_3d, gpu_copy, presents;
-    /* since the previous sample */
+
     uint64_t d_run, d_read, d_write, d_3d, d_copy, d_sys;
 } task_t;
 
-/* What the previous sample saw in a pid slot. `tag` tells a slot that was
- * reused in between from the task that held it before. */
 typedef struct {
     bool     valid;
     uint32_t tag;
     uint64_t runtime_ns, disk_read, disk_write, gpu_3d, gpu_copy, syscalls;
 } prev_t;
 
-/* One process: a task and all of its threads. */
 typedef struct {
     int32_t  pid, parent;
     uint8_t  state, priority, abi, group;
     uint16_t threads;
-    char     name[64];      /* what the kernel calls it, minus path and .ELF */
-    char     label[64];     /* what the Processes page calls it              */
+    char     name[64];
+    char     label[64];
     uint64_t runtime_ns, memory, page_faults, presents;
-    uint64_t disk_read, disk_write, gpu_ns;     /* cumulative */
-    /* rates over the last interval */
-    uint32_t cpu_pm;        /* share of the whole machine, per mille */
-    uint32_t gpu_pm;        /* busiest engine's share, per mille     */
-    uint8_t  gpu_engine;    /* ... and which engine that was         */
-    uint64_t disk_rate, disk_read_rate, disk_write_rate;   /* bytes/s */
+    uint64_t disk_read, disk_write, gpu_ns;
+
+    uint32_t cpu_pm;
+    uint32_t gpu_pm;
+    uint8_t  gpu_engine;
+    uint64_t disk_rate, disk_read_rate, disk_write_rate;
     uint64_t syscall_rate;
-    /* app folding on the Processes page */
-    int32_t  root;          /* index of the app row it folds into, or -1 */
-    uint16_t members;       /* an app row: processes in it, itself too   */
+
+    int32_t  root;
+    uint16_t members;
     uint32_t sum_cpu_pm, sum_gpu_pm;
     uint64_t sum_memory, sum_disk_rate;
 } proc_t;
 
-/* A row of the Processes table. */
 enum { VR_GROUP = 0, VR_PROC };
 typedef struct { uint8_t kind, depth; int32_t index; } vrow_t;
 
@@ -228,10 +156,6 @@ static const ui_icon_t k_page_icon[PAGE_COUNT] = {
 
 static const char *const k_engine_name[GPU_ENGINES] = { "3D", "コピー" };
 
-
-/* First-party processes by their reverse-domain names, so the Processes
- * page can say "ウィンドウ マネージャー" where Details says
- * com.ImplusOS.windowmanager. */
 static const struct { const char *name, *label; } k_friendly[] = {
     { "Userland",                       "ImplusOS 初期化プロセス" },
     { "com.ImplusOS.windowmanager",     "ウィンドウ マネージャー" },
@@ -244,8 +168,6 @@ static const struct { const char *name, *label; } k_friendly[] = {
     { "XdgOpen",                        "xdg-open" },
 };
 
-/* ------------------------------------------------------------ state */
-
 static ui_app_t    *g_app;
 
 static task_t   g_tasks[PID_SCAN_MAX];
@@ -256,10 +178,10 @@ static int32_t  g_self_pid;
 
 static proc_t   g_procs[MAX_PROCS];
 static uint32_t g_proc_count;
-static int16_t  g_index_of[PID_SCAN_MAX];   /* pid -> g_procs index, -1 */
-static uint32_t g_live_procs;               /* g_proc_count minus zombies */
+static int16_t  g_index_of[PID_SCAN_MAX];
+static uint32_t g_live_procs;
 static uint32_t g_thread_total;
-static bool     g_expanded[PID_SCAN_MAX];   /* app rows opened, by pid */
+static bool     g_expanded[PID_SCAN_MAX];
 
 static vrow_t   g_proc_view[MAX_PROCS + GROUP_COUNT];
 static uint32_t g_proc_view_count;
@@ -268,7 +190,6 @@ static bool     g_group_collapsed[GROUP_COUNT];
 static int32_t  g_detail_view[MAX_PROCS];
 static uint32_t g_detail_view_count;
 
-/* machine */
 static system_cpu_info_t      g_cpu;
 static system_graphics_info_t g_gfx;
 static bool                   g_have_cpu, g_have_gfx;
@@ -279,11 +200,10 @@ static system_memory_info_t   g_mem;
 static system_vmem_info_t     g_vmem;
 static bool                   g_have_vmem;
 
-/* disks: the list, and the rates of each from its counters */
 typedef struct {
     uint32_t active_pm;
-    uint64_t read_rate, write_rate;     /* bytes/s */
-    uint64_t response_ns;               /* mean per request this interval */
+    uint64_t read_rate, write_rate;
+    uint64_t response_ns;
     uint64_t iops;
 } disk_rate_t;
 
@@ -299,33 +219,30 @@ static system_disk_stats_t    g_disk_all_prev;
 static bool                   g_disk_all_have_prev;
 static disk_rate_t            g_disk_all;
 
-/* GPU */
 static system_gpu_usage_t     g_gpu_usage, g_gpu_prev;
 static bool                   g_have_gpu_usage, g_gpu_have_prev;
 static uint32_t               g_gpu_now_pm, g_engine_now_pm[GPU_ENGINES];
 static uint64_t               g_present_rate, g_present_bytes_rate;
 static uint64_t               g_cmd_rate, g_fence_rate;
 
-static uint32_t               g_frames;      /* paints so far */
+static uint32_t               g_frames;
 static boot_profile_entry_t   g_boot[MAX_BOOT];
 static uint32_t               g_boot_count;
 static int32_t                g_boot_view[MAX_BOOT];
 
-/* histories, oldest first; per mille of the graph's scale except where noted */
 static uint32_t g_hist_n;
 static uint64_t g_samples_taken;
 static uint32_t g_h_cpu[HISTORY];
 static uint32_t g_h_core[MAX_CORES][HISTORY];
 static uint32_t g_h_mem[HISTORY];
 static uint32_t g_h_disk_active[MAX_DISKS][HISTORY];
-static uint64_t g_h_disk_read[MAX_DISKS][HISTORY];    /* bytes/s */
-static uint64_t g_h_disk_write[MAX_DISKS][HISTORY];   /* bytes/s */
+static uint64_t g_h_disk_read[MAX_DISKS][HISTORY];
+static uint64_t g_h_disk_write[MAX_DISKS][HISTORY];
 static uint32_t g_h_gpu[HISTORY];
 static uint32_t g_h_engine[GPU_ENGINES][HISTORY];
-static uint64_t g_h_gpu_mem[HISTORY];                 /* bytes */
+static uint64_t g_h_gpu_mem[HISTORY];
 static uint32_t g_cpu_now_pm, g_core_now_pm[MAX_CORES];
 
-/* UI */
 static page_t   g_page = PAGE_PROCESSES;
 static uint32_t g_perf_sel = PERF_CPU;
 static bool     g_cpu_per_core;
@@ -340,32 +257,28 @@ static bool     g_sort_desc[TBL_COUNT];
 static int32_t  g_scroll[TBL_COUNT];
 static int32_t  g_visible_rows[TBL_COUNT] = { 10, 10, 10 };
 
-/* scrollbar geometry from the last paint, for dragging */
 static struct { int32_t track_y, track_h, thumb_h, max_scroll; } g_tbl_geo[TBL_COUNT];
 static int32_t g_drag_table = -1, g_drag_start_y, g_drag_start_scroll;
 
 static hot_t    g_hot[MAX_HOT];
 static uint32_t g_hot_count;
-static hot_t    g_press;              /* what the left button went down on */
+static hot_t    g_press;
 static int32_t  g_px = -1, g_py = -1;
 static bool     g_pin;
 
 static bool     g_menu_open;
 static int32_t  g_menu_x, g_menu_y, g_menu_pid;
-/* The end-task confirmation, a window of its own (ask_end) that is modal
- * to the task manager's, and the pointer over it. */
+
 static bool     g_dialog_open;
 static ui_dialog_t *g_dialog_window;
 static int32_t  g_dialog_pid;
-static bool     g_dialog_tree;        /* end the app with everything under it */
+static bool     g_dialog_tree;
 static uint32_t g_dialog_members;
 static char     g_dialog_name[64];
 static int32_t  g_dlg_px = -1, g_dlg_py = -1;
 static bool     g_dlg_pin;
-static int32_t  g_dlg_press = -1;     /* button the left button went down on */
-static int32_t  g_dlg_btn[2][4];      /* end, cancel: x, y, w, h as painted */
-
-/* ------------------------------------------------------------ format */
+static int32_t  g_dlg_press = -1;
+static int32_t  g_dlg_btn[2][4];
 
 static void fmt_bytes(uint64_t bytes, char *out, size_t cap)
 {
@@ -397,7 +310,6 @@ static void fmt_pm(uint32_t pm, char *out, size_t cap)
     else snprintf(out, cap, "%u.%u%%", pm / 10u, pm % 10u);
 }
 
-/* Whole percent, the way the big numbers and tiles show it. */
 static void fmt_pct(uint32_t pm, char *out, size_t cap)
 {
     snprintf(out, cap, "%u%%", (pm + 5u) / 10u > 100u ? 100u : (pm + 5u) / 10u);
@@ -438,7 +350,6 @@ static void fmt_ms(uint64_t ns, char *out, size_t cap)
                  (unsigned long long)(hundredths % 100u));
 }
 
-/* Mirrors PROCESS_STATE_* in Kernel/Source/Core/process/ProcessScheduler.h. */
 static const char *state_name(uint8_t state)
 {
     static const char *const names[] = {
@@ -464,7 +375,6 @@ static const char *abi_name(uint8_t abi)
     }
 }
 
-/* Mirrors io_protocol_type_t in Kernel/Source/Platform/io/IO_Main.h. */
 static const char *disk_protocol_name(uint32_t protocol)
 {
     switch (protocol) {
@@ -476,8 +386,6 @@ static const char *disk_protocol_name(uint32_t protocol)
     default: return "不明";
     }
 }
-
-/* ------------------------------------------------------------ sampling */
 
 static uint32_t name_tag(const char *s, int32_t parent)
 {
@@ -524,7 +432,7 @@ static uint64_t delta(uint64_t now, uint64_t before) { return now >= before ? no
 static uint64_t per_second(uint64_t amount, uint64_t elapsed_ns)
 {
     if (elapsed_ns == 0u) return 0u;
-    /* amount * 1e9 / elapsed without overflowing for large amounts */
+
     if (amount < (UINT64_MAX / 1000000000ull)) return (amount * 1000000000ull) / elapsed_ns;
     return amount / (elapsed_ns / 1000000000ull + 1u);
 }
@@ -536,7 +444,6 @@ static uint32_t per_mille(uint64_t part, uint64_t whole)
     return pm > 1000u ? 1000u : (uint32_t)pm;
 }
 
-/* From two samples of a disk's counters, what it did in between. */
 static void disk_rates(const system_disk_stats_t *now, const system_disk_stats_t *before,
                        disk_rate_t *out)
 {
@@ -606,8 +513,6 @@ static bool is_system_name(const char *name)
     return false;
 }
 
-/* Nearest ancestor of g_procs[i] that is an app row (root == -2 marks
- * one while folding), or -1. */
 static int32_t app_ancestor(uint32_t i)
 {
     int32_t parent = g_procs[i].parent;
@@ -632,7 +537,7 @@ static void read_tasks(uint64_t elapsed_ns)
     for (int32_t pid = 1; pid < PID_SCAN_MAX; ++pid) {
         process_perf_info_t perf;
         if (get_process_perf_info(pid, &perf) < 0) continue;
-        if (perf.state == 0u || perf.state == 3u) continue;   /* free / dead */
+        if (perf.state == 0u || perf.state == 3u) continue;
 
         task_t *t = &g_tasks[g_task_count++];
         memset(t, 0, sizeof(*t));
@@ -674,8 +579,7 @@ static void read_tasks(uint64_t elapsed_ns)
         pv->syscalls = perf.syscalls;
         seen[pid] = true;
     }
-    /* A pid that went away must not lend its counters to the next process
-     * that gets the slot. */
+
     for (int32_t pid = 0; pid < PID_SCAN_MAX; ++pid) {
         if (!seen[pid]) {
             g_prev[pid].valid = false;
@@ -696,7 +600,7 @@ static void add_task(proc_t *p, const task_t *t)
 
 static void build_procs(uint64_t elapsed_ns)
 {
-    /* Per-process interval deltas, summed over its threads. */
+
     static uint64_t d_run[MAX_PROCS], d_read[MAX_PROCS], d_write[MAX_PROCS];
     static uint64_t d_3d[MAX_PROCS], d_copy[MAX_PROCS], d_sys[MAX_PROCS];
 
@@ -706,7 +610,6 @@ static void build_procs(uint64_t elapsed_ns)
     for (uint32_t k = 0; k < g_task_count; ++k)
         if (g_tasks[k].state != 5u) ++g_thread_total;
 
-    /* processes first, then their threads */
     for (int pass = 0; pass < 2; ++pass) {
         for (uint32_t k = 0; k < g_task_count; ++k) {
             const task_t *t = &g_tasks[k];
@@ -727,7 +630,7 @@ static void build_procs(uint64_t elapsed_ns)
                 p->state = t->state;
                 p->priority = t->priority;
                 p->abi = t->abi;
-                p->memory = t->memory;      /* the address space's, once */
+                p->memory = t->memory;
                 p->root = -1;
                 derive_names(p, t->name);
                 g_index_of[t->pid] = (int16_t)into;
@@ -746,11 +649,6 @@ static void build_procs(uint64_t elapsed_ns)
         }
     }
 
-    /* The kernel charges a process's GPU time per fence as it retires and
-     * per present, which is only as fine as the timer tick: good for who
-     * used the engine, coarse for how long. So the per-process figures are
-     * used as shares of the engine time the device itself measured, and an
-     * app can never be busier than the GPU it ran on. */
     uint64_t sum3d = 0u, sumcopy = 0u;
     for (uint32_t i = 0; i < g_proc_count; ++i) { sum3d += d_3d[i]; sumcopy += d_copy[i]; }
     bool scale3d = g_have_gpu_usage && g_gpu_have_prev &&
@@ -777,8 +675,6 @@ static void build_procs(uint64_t elapsed_ns)
         p->syscall_rate = per_second(d_sys[i], elapsed_ns);
     }
 
-    /* Groups. An app is a process the window manager started, or one that
-     * draws without one above it; everything it started folds under it. */
     int32_t wm_pid = -1;
     for (uint32_t i = 0; i < g_proc_count; ++i)
         if (strcmp(g_procs[i].name, "com.ImplusOS.windowmanager") == 0) wm_pid = g_procs[i].pid;
@@ -795,7 +691,7 @@ static void build_procs(uint64_t elapsed_ns)
             if (a >= 0) { p->root = a; p->group = GROUP_APPS; }
         }
         if (round == 1) break;
-        /* the second round folds under apps that only drawing revealed */
+
         for (uint32_t i = 0; i < g_proc_count; ++i) {
             proc_t *p = &g_procs[i];
             if (p->group != GROUP_SYSTEM && p->root == -1 &&
@@ -814,7 +710,7 @@ static void build_procs(uint64_t elapsed_ns)
     }
     for (uint32_t i = 0; i < g_proc_count; ++i) {
         proc_t *p = &g_procs[i];
-        if (p->root < 0 || p->state == 5u) continue;   /* zombies are not listed */
+        if (p->root < 0 || p->state == 5u) continue;
         proc_t *r = &g_procs[p->root];
         r->members++;
         r->sum_cpu_pm += p->cpu_pm;
@@ -832,8 +728,7 @@ static void build_procs(uint64_t elapsed_ns)
 
 static void sample(void)
 {
-    /* Machine CPU: busy = wall - idle, per core. Its clock is the one
-     * runtime_ns is kept on, so the per-process shares use it too. */
+
     system_cpu_usage_t usage;
     bool have_cpu_delta = false;
     uint64_t now_ns = get_uptime_ms() * 1000000ull;
@@ -866,15 +761,11 @@ static void sample(void)
     uint64_t elapsed_ns = g_prev_sample_ns && now_ns > g_prev_sample_ns
                               ? now_ns - g_prev_sample_ns : 0u;
     sample_disks();
-    sample_gpu();           /* first: the process GPU shares scale to it */
+    sample_gpu();
     read_tasks(elapsed_ns);
     build_procs(elapsed_ns);
     g_prev_sample_ns = now_ns;
 
-    /* Histories, one point per SAMPLE_MS. The first sample has no delta yet,
-     * so it only seeds; a refresh an action forces in between (ending a
-     * task, F5) updates the numbers but adds no point, so a graph always
-     * spans the same 60 seconds. */
     uint64_t now_ms = get_uptime_ms();
     if (have_cpu_delta &&
         (g_hist_n == 0u || now_ms - g_last_hist_ms >= SAMPLE_MS * 9u / 10u)) {
@@ -901,8 +792,6 @@ static void sample(void)
     ui_redraw();
 }
 
-/* Disks change rarely, but a USB stick can arrive. See the header comment
- * for why this is kept off the sampling path. */
 static void refresh_disks(void)
 {
     bool was_gpu = g_perf_sel == PERF_DISK0 + g_disk_count;
@@ -913,7 +802,7 @@ static void refresh_disks(void)
         for (uint32_t i = 0; i < disks && n < MAX_DISKS; ++i)
             if (os_get_disk_info(i, &list[n]) >= 0) ++n;
     }
-    /* A different set of disks: the old histories describe other devices. */
+
     bool changed = n != old_count || g_disk_state != DISKS_LOADED;
     for (uint32_t i = 0; !changed && i < n; ++i)
         changed = strcmp(list[i].disk_name, g_disks[i].disk_name) != 0 ||
@@ -931,7 +820,7 @@ static void refresh_disks(void)
     else if (g_perf_sel >= PERF_DISK0 + g_disk_count) g_perf_sel = PERF_CPU;
     g_disk_ms = get_uptime_ms();
     g_disk_state = DISKS_LOADED;
-    sample_disks();     /* seed, so the next sample has a rate */
+    sample_disks();
     ui_redraw();
 }
 
@@ -944,8 +833,6 @@ static void load_static_info(void)
     for (int32_t i = 0; i < count && g_boot_count < MAX_BOOT; ++i)
         if (get_boot_profile_entry(i, &g_boot[g_boot_count]) >= 0) ++g_boot_count;
 }
-
-/* ------------------------------------------------------------ views */
 
 static bool icontains(const char *hay, const char *needle)
 {
@@ -973,7 +860,7 @@ static bool matches_search(const proc_t *p)
 }
 
 static int  g_cmp_table;
-static bool g_cmp_sums;     /* Processes: compare app rows by their totals */
+static bool g_cmp_sums;
 
 static int cmp_u64(uint64_t a, uint64_t b) { return a < b ? -1 : (a > b ? 1 : 0); }
 
@@ -1037,7 +924,6 @@ static void build_views(void)
     memset(child_hit, 0, sizeof(child_hit));
     g_detail_view_count = 0u;
 
-    /* A search that matches a process inside an app shows the app, opened. */
     for (uint32_t i = 0; i < g_proc_count; ++i) {
         const proc_t *p = &g_procs[i];
         if (p->root >= 0 && g_search[0] && matches_search(p)) child_hit[p->root] = true;
@@ -1046,8 +932,7 @@ static void build_views(void)
         const proc_t *p = &g_procs[i];
         bool hit = matches_search(p);
         if (hit) g_detail_view[g_detail_view_count++] = (int32_t)i;
-        /* a zombie is a pid waiting to be reaped, not a task: Details lists
-         * it, the Processes page does not */
+
         if (p->state == 5u || p->root >= 0) continue;
         if (!hit && !child_hit[i]) continue;
         group_items[p->group][g_group_count[p->group]++] = (int32_t)i;
@@ -1090,8 +975,6 @@ static const proc_t *find_proc(int32_t pid)
     return &g_procs[g_index_of[pid]];
 }
 
-/* ------------------------------------------------------------ drawing kit */
-
 static const theme_t *TH(void) { return &g_app->theme; }
 
 static void hot_add(int32_t x, int32_t y, int32_t w, int32_t h, hot_kind_t kind,
@@ -1111,16 +994,12 @@ static const hot_t *hot_at(int32_t x, int32_t y)
     return NULL;
 }
 
-/* Hovering only counts for what is on top: the topmost hot region drawn so
- * far is not known until the paint ends, so a modal suppresses hover below
- * it by being open rather than by geometry. */
 static bool hovered(int32_t x, int32_t y, int32_t w, int32_t h)
 {
     if (!g_pin || g_menu_open || g_dialog_open) return false;
     return g_px >= x && g_py >= y && g_px < x + w && g_py < y + h;
 }
 
-/* Text vertically centred in a band of height h. */
 static void text_mid(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char *s,
                      float px, uint32_t col, int32_t clip)
 {
@@ -1133,7 +1012,6 @@ static void text_right(ui_canvas_t *c, int32_t right, int32_t y, int32_t h,
     text_mid(c, right - ui_text_width(s, px), y, h, s, px, col, 0);
 }
 
-/* A small chevron, pointing up or down, for sort order and groups. */
 static void chevron(ui_canvas_t *c, int32_t cx, int32_t cy, bool up, uint32_t col)
 {
     int32_t d = up ? -1 : 1;
@@ -1141,17 +1019,14 @@ static void chevron(ui_canvas_t *c, int32_t cx, int32_t cy, bool up, uint32_t co
     ui_draw_line(c, cx + 4, cy - 2 * d, cx, cy + 2 * d, 1, col);
 }
 
-/* ... and one pointing right, for a closed app row. */
 static void chevron_right(ui_canvas_t *c, int32_t cx, int32_t cy, uint32_t col)
 {
     ui_draw_line(c, cx - 2, cy - 4, cx + 2, cy, 1, col);
     ui_draw_line(c, cx - 2, cy + 4, cx + 2, cy, 1, col);
 }
 
-/* Button styles, lowest emphasis first. */
 typedef enum { BTN_TEXT = 0, BTN_FILLED, BTN_TONAL, BTN_OUTLINED } btn_style_t;
 
-/* A pill button. Returns its width. */
 static int32_t button(ui_canvas_t *c, int32_t x, int32_t y, const char *label,
                       ui_icon_t icon, btn_style_t v, bool enabled, hot_kind_t kind,
                       int32_t a)
@@ -1180,9 +1055,6 @@ static int32_t button(ui_canvas_t *c, int32_t x, int32_t y, const char *label,
     return w;
 }
 
-/* The fill tint of a heat-mapped cell. Amber, as Windows does, at an
- * opacity that rises with the value -- legible over the light and the dark
- * surface alike because it is translucent. */
 static uint32_t heat_color(uint32_t pm)
 {
     if (pm > 1000u) pm = 1000u;
@@ -1190,9 +1062,6 @@ static uint32_t heat_color(uint32_t pm)
     return color_alpha(0xFFFFB300u, percent);
 }
 
-/* ------------------------------------------------------------ graph */
-
-/* The background and grid of a 60-second graph. */
 static void graph_box(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
                       uint32_t color, bool grid)
 {
@@ -1201,7 +1070,7 @@ static void graph_box(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h
     uint32_t line = color_alpha(color, 14u);
     for (int32_t i = 1; i < 10; ++i)
         ui_draw_fill(c, x, y + h * i / 10, w, 1, line);
-    /* vertical lines scroll left with time, one step per sample */
+
     int32_t step = w / 10;
     int32_t shift = (int32_t)(g_samples_taken % 6u) * w / 60;
     if (step > 0)
@@ -1209,9 +1078,6 @@ static void graph_box(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h
             ui_draw_fill(c, gx, y, 1, h, line);
 }
 
-/* One series: `values` are per mille of the graph's full scale, oldest
- * first; only the newest `valid` are real. `fill`: shade the area under
- * the line (the main series); otherwise the line alone, lighter. */
 static void graph_series(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
                          const uint32_t *values, uint32_t valid, uint32_t color, bool fill)
 {
@@ -1222,7 +1088,7 @@ static void graph_series(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_
     uint32_t first = HISTORY - valid;
     int32_t prev_x = -1, prev_y = 0;
     for (int32_t px = 0; px < w; ++px) {
-        /* position along the 60 samples, fixed point 16.16 */
+
         uint32_t pos = (uint32_t)(((uint64_t)px * (HISTORY - 1u) << 16) /
                                   (uint64_t)(w > 1 ? w - 1 : 1));
         uint32_t i = pos >> 16, frac = pos & 0xFFFFu;
@@ -1248,9 +1114,6 @@ static void graph(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
     ui_draw_frame(c, x, y, w, h, color);
 }
 
-/* The smallest full scale (`floor` doubled as often as needed) that holds
- * every value of `a` and `b` (either may be NULL); both rescaled to per
- * mille of it. */
 static uint64_t scale_series(const uint64_t *a, const uint64_t *b, uint64_t floor,
                              uint32_t *out_a, uint32_t *out_b)
 {
@@ -1268,8 +1131,6 @@ static uint64_t scale_series(const uint64_t *a, const uint64_t *b, uint64_t floo
     return scale;
 }
 
-/* ------------------------------------------------------------ table */
-
 static const column_t *table_cols(int32_t t, uint32_t *n)
 {
     switch (t) {
@@ -1286,9 +1147,6 @@ static uint32_t table_rows(int32_t t)
     return g_boot_count;
 }
 
-/* What row r of table t shows: a group header (kind VR_GROUP, index =
- * group), a process (index into g_procs) or a boot phase (index into
- * g_boot). */
 static vrow_t row_at(int32_t t, uint32_t r)
 {
     if (t == TBL_PROC) return g_proc_view[r];
@@ -1296,7 +1154,6 @@ static vrow_t row_at(int32_t t, uint32_t r)
     return (vrow_t){ VR_PROC, 0, g_boot_view[r] };
 }
 
-/* The selection key of a row: a pid, or a boot index; -1 for a header. */
 static int32_t row_key(int32_t t, vrow_t v)
 {
     if (v.kind == VR_GROUP) return -1;
@@ -1326,7 +1183,7 @@ static void cell_text(int32_t t, int32_t col, vrow_t v, char *out, size_t cap)
     }
     const proc_t *p = &g_procs[v.index];
     if (t == TBL_PROC) {
-        /* an app row shows everything folded under it */
+
         bool top = v.depth == 0;
         switch (col) {
         case PC_NAME:
@@ -1384,14 +1241,12 @@ static uint32_t cell_heat(int32_t t, int32_t col, vrow_t v)
     case HEAT_MEM:  return g_mem.total_bytes
                         ? per_mille((top ? p->sum_memory : p->memory) * 4u, g_mem.total_bytes) : 0u;
     case HEAT_DISK: return per_mille(top ? p->sum_disk_rate : p->disk_rate,
-                                     20u * 1024u * 1024u);     /* 20 MB/s = full */
+                                     20u * 1024u * 1024u);
     case HEAT_GPU:  return (top ? p->sum_gpu_pm : p->gpu_pm) * 2u;
     default:        return 0u;
     }
 }
 
-/* Column x positions for a table `w` wide; the flexible column (width 0)
- * takes what the fixed ones leave, but never less than 80px. */
 static void column_layout(int32_t t, int32_t w, int32_t *xs, int32_t *ws)
 {
     uint32_t n;
@@ -1457,8 +1312,6 @@ static void paint_boot_bar(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int3
     ui_draw_round(c, bx, y + 8, bw, h - 16, 3, strong ? th->accent : color_alpha(th->accent, 70u));
 }
 
-/* The name cell of a Processes row: the fold chevron of an app, an icon
- * and the label, indented one step for a process inside an app. */
 static void paint_proc_name(ui_canvas_t *c, int32_t cx, int32_t ry, int32_t cw, int32_t rh,
                             vrow_t v, const char *text)
 {
@@ -1488,7 +1341,6 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
     int32_t body_w = w - SCROLLBAR_W - 4;
     column_layout(t, body_w, xs, ws);
 
-    /* header */
     int32_t head_h = t == TBL_PROC ? 52 : 36;
     for (uint32_t i = 0; i < ncols; ++i) {
         int32_t cx = x + xs[i], cw = ws[i];
@@ -1520,7 +1372,6 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
     }
     ui_draw_fill(c, x, y + head_h - 1, w, 1, th->border);
 
-    /* body */
     int32_t by = y + head_h, bh = h - head_h;
     uint32_t rows = table_rows(t);
     int32_t rh = t == TBL_PROC ? ROW_H : ROW_H - 2;
@@ -1582,7 +1433,6 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
         text_mid(c, x + 16, by + 12, 32, msg, THEME_FONT_BODY, th->text_dim, 0);
     }
 
-    /* scrollbar */
     int32_t max_scroll = (int32_t)rows - g_visible_rows[t];
     g_tbl_geo[t].max_scroll = max_scroll > 0 ? max_scroll : 0;
     if (max_scroll > 0) {
@@ -1600,13 +1450,10 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
     }
 }
 
-/* ------------------------------------------------------------ chrome */
-
 static void paint_title_bar(ui_canvas_t *c, int32_t w)
 {
     const theme_t *th = TH();
 
-    /* search, centred like Windows 11's */
     int32_t sw = w < 900 ? 280 : 360, sh = 34;
     int32_t sx = (w - sw) / 2, sy = (TITLE_H - sh) / 2;
     if (sx < 16) sx = 16;
@@ -1616,17 +1463,16 @@ static void paint_title_bar(ui_canvas_t *c, int32_t w)
                   g_search_focus ? th->surface : th->surface_alt);
 
     float px = THEME_FONT_BODY;
-    /* text_mid() leaves a 14 px line's ink about 1.5 px above the middle of
-     * the band; this puts it on the line the 18 px icon is centred on. */
+
     int32_t ty = sy + 2;
     int32_t text_x;
     if (g_search[0]) {
-        /* typing: an ordinary left-aligned field */
+
         ui_draw_icon(c, sx + 12, sy + (sh - 18) / 2, 18, UI_ICON_SEARCH, th->text_dim);
         text_x = sx + 40;
         text_mid(c, text_x, ty, sh, g_search, px, th->text, sw - 80);
     } else {
-        /* empty: the icon and the hint centred together in the field */
+
         const char *hint = "名前または PID で検索";
         int32_t group = 18 + 10 + ui_text_width(hint, px);
         int32_t gx = sx + (sw - group) / 2;
@@ -1660,7 +1506,6 @@ static void paint_nav(ui_canvas_t *c, int32_t h)
         y += ih + 4;
     }
 
-    /* uptime at the foot of the rail */
     char up[32], line[64];
     fmt_clock(get_uptime_ms() / 1000u, true, up, sizeof(up));
     snprintf(line, sizeof(line), "稼働時間 %s", up);
@@ -1671,8 +1516,6 @@ static void page_header(ui_canvas_t *c, int32_t x, int32_t y, const char *title)
 {
     text_mid(c, x + 24, y, PAGE_HEAD_H, title, THEME_FONT_TITLE, TH()->text, 0);
 }
-
-/* ------------------------------------------------------------ pages */
 
 static bool can_end(int32_t pid)
 {
@@ -1718,8 +1561,6 @@ static void paint_boot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t 
     paint_table(c, TBL_BOOT, x + 12, y + PAGE_HEAD_H, w - 24, h - PAGE_HEAD_H - 8);
 }
 
-/* --- performance */
-
 static uint32_t perf_gpu_index(void) { return PERF_DISK0 + g_disk_count; }
 static uint32_t perf_device_count(void) { return perf_gpu_index() + 1u; }
 static bool     perf_is_disk(uint32_t dev) { return dev >= PERF_DISK0 && dev < perf_gpu_index(); }
@@ -1729,7 +1570,7 @@ static uint32_t perf_color(uint32_t dev)
     if (dev == PERF_CPU) return TH()->accent;
     if (dev == PERF_MEMORY) return TH()->accent;
     if (perf_is_disk(dev)) return 0xFF4CAF50u;
-    return 0xFF00897Bu;      /* GPU */
+    return 0xFF00897Bu;
 }
 
 static void disk_title(uint32_t i, char *out, size_t cap)
@@ -1806,8 +1647,6 @@ static void stat_kv(ui_canvas_t *c, int32_t x, int32_t y, int32_t key_w, const c
     ui_draw_text(c, x + key_w, y, value, THEME_FONT_SMALL, TH()->text, clip - key_w);
 }
 
-/* Captions above a graph: what it shows on the left, its full scale on the
- * right. */
 static void graph_caption(ui_canvas_t *c, int32_t x, int32_t y, int32_t w,
                           const char *left, const char *right)
 {
@@ -1816,7 +1655,6 @@ static void graph_caption(ui_canvas_t *c, int32_t x, int32_t y, int32_t w,
     ui_draw_text(c, x + w - ui_text_width(right, cap), y, right, cap, TH()->text_dim, 0);
 }
 
-/* "60 秒 ... 0" below a graph. */
 static void graph_foot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w)
 {
     float cap = THEME_FONT_SMALL;
@@ -1826,7 +1664,6 @@ static void graph_foot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w)
     ui_draw_text(c, x + w - ui_text_width("0", cap), y, "0", cap, TH()->text_dim, 0);
 }
 
-/* The heading of a device panel: its name, and the model on the right. */
 static void panel_title(ui_canvas_t *c, int32_t x, int32_t y, int32_t w,
                         const char *title, const char *model)
 {
@@ -1840,8 +1677,6 @@ static void panel_title(ui_canvas_t *c, int32_t x, int32_t y, int32_t w,
 
 #define STATS_H 176
 
-/* Left edge of the key/value list beside a panel's big numbers: the middle
- * of the panel, but never over the big numbers (which take ~300 px). */
 static int32_t stats_kx(int32_t x, int32_t w)
 {
     int32_t kx = x + w / 2 + 20;
@@ -1853,7 +1688,6 @@ static void paint_cpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     uint32_t color = perf_color(PERF_CPU);
     panel_title(c, x, y, w, "CPU", g_have_cpu ? g_cpu.brand : "");
 
-    /* switch between the whole and one graph per logical processor */
     int32_t gy = y + 48;
     if (g_cores > 1u) {
         const char *mode = g_cpu_per_core ? "グラフ: 論理プロセッサ" : "グラフ: 全体";
@@ -1957,7 +1791,6 @@ static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     stat_big(c, x, sy + 56, "キャッシュ済み", v3);
     stat_big(c, x + 140, sy + 56, "GPU バッファ", v4);
 
-    /* composition bar: in use / GPU buffers (part of in use) / free */
     int32_t bx = x, bw = kx - x - 40, by = sy + 116, bh = 18;
     if (bw > 40 && g_mem.total_bytes) {
         ui_draw_text(c, bx, by - 2, "メモリ構成", THEME_FONT_SMALL, th->text_dim, 0);
@@ -2001,7 +1834,6 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     snprintf(model, sizeof(model), "%s", d->model[0] ? d->model : d->disk_name);
     panel_title(c, x, y, w, title, model);
 
-    /* active time on top, transfer rate below, as in Windows */
     int32_t gy = y + 48;
     int32_t avail = h - (gy - y) - STATS_H - 40 - 44;
     if (avail < 120) avail = 120;
@@ -2078,7 +1910,6 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     if (avail < 120) avail = 120;
     int32_t eng_h = avail * 62 / 100, mem_h = avail - eng_h;
 
-    /* one graph per engine, side by side */
     int32_t gap = 12;
     int32_t ew = (w - gap * (int32_t)(GPU_ENGINES - 1u)) / (int32_t)GPU_ENGINES;
     for (uint32_t e = 0; e < GPU_ENGINES; ++e) {
@@ -2101,7 +1932,6 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     }
     graph_foot(c, x, gy + 20 + eng_h + 4, w);
 
-    /* Shared GPU memory, against half of RAM as Windows scales it. */
     int32_t my = gy + 20 + eng_h + 26;
     uint32_t mem_pm[HISTORY];
     uint64_t full = g_mem.total_bytes / 2u;
@@ -2169,7 +1999,7 @@ static void paint_performance(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
     uint32_t n = perf_device_count();
     int32_t slot = 0;
     for (uint32_t i = 0; i < n; ++i) {
-        /* while the disks load, their place in the list says so */
+
         if (i == perf_gpu_index() && g_disk_state != DISKS_LOADED) {
             int32_t tile_y = ty + slot * (TILE_H + 4);
             ui_draw_text(c, x + 28, tile_y + 20, "ディスク情報を読み込み中…",
@@ -2193,8 +2023,6 @@ static void paint_performance(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
     else if (perf_is_disk(g_perf_sel)) paint_disk_panel(c, px, ty, pw, ph, g_perf_sel - PERF_DISK0);
     else paint_gpu_panel(c, px, ty, pw, ph);
 }
-
-/* ------------------------------------------------------------ overlays */
 
 typedef struct { const char *label; menu_action_t action; bool check, enabled, rule; } menu_item_t;
 
@@ -2256,7 +2084,6 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
 #define DIALOG_W 460u
 #define DIALOG_H 196u
 
-/* All of the confirmation window's content area. */
 static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
 {
     (void)widget;
@@ -2276,8 +2103,6 @@ static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
     ui_draw_text(c, x + 24, y + 94, "保存されていない作業は失われます。", THEME_FONT_BODY,
                  th->text_dim, w - 48);
 
-    /* Actions right-aligned, the confirming one last. Ending takes the
-     * danger colour because it throws work away. */
     const char *ok = "終了する", *cancel = "キャンセル";
     float px = THEME_FONT_BODY;
     int32_t okw = ui_text_width(ok, px) + 48, bh = 40, by = y + h - 24 - bh;
@@ -2296,8 +2121,6 @@ static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
     memcpy(g_dlg_btn, buttons, sizeof(g_dlg_btn));
 }
 
-/* ------------------------------------------------------------ paint */
-
 static void on_paint(ui_widget_t *w, ui_canvas_t *c)
 {
     (void)w;
@@ -2310,7 +2133,6 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     paint_title_bar(c, cw);
     paint_nav(c, ch);
 
-    /* the page sits on a lighter sheet with a rounded top-left corner */
     int32_t px = NAV_W, py = TITLE_H, pw = cw - NAV_W, ph = ch - TITLE_H;
     ui_draw_round(c, px, py, pw + 16, ph + 16, 10, th->border);
     ui_draw_round(c, px + 1, py + 1, pw + 16, ph + 16, 10, th->surface);
@@ -2326,8 +2148,6 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     if (g_menu_open) paint_menu(c, cw, ch);
 }
 
-/* ------------------------------------------------------------ actions */
-
 static int32_t active_table(void)
 {
     if (g_page == PAGE_PROCESSES) return TBL_PROC;
@@ -2342,7 +2162,7 @@ static void set_page(page_t page)
     g_menu_open = false;
 }
 
-static void toggle_app(int32_t pid, int open)   /* open: 1, close: 0, flip: -1 */
+static void toggle_app(int32_t pid, int open)
 {
     const proc_t *p = find_proc(pid);
     if (!p || p->root >= 0 || p->members <= 1u) return;
@@ -2367,7 +2187,7 @@ static void do_end(void)
     int32_t root_index = g_index_of[g_dialog_pid];
     bool failed = false;
     if (g_dialog_tree && root_index >= 0) {
-        /* what it started first, so nothing is left to respawn it */
+
         for (uint32_t i = 0; i < g_proc_count; ++i) {
             const proc_t *p = &g_procs[i];
             if (p->root == root_index && p->pid != g_self_pid && p->pid > 1)
@@ -2421,7 +2241,6 @@ static bool dialog_on_key(ui_dialog_t *d, const input_keyboard_event_t *ev)
     return true;
 }
 
-/* The title bar's close button. */
 static void dialog_on_cancel(ui_dialog_t *d)
 {
     (void)d;
@@ -2433,13 +2252,11 @@ static void ask_end(int32_t pid)
     const proc_t *p = find_proc(pid);
     if (!p || !can_end(pid) || g_dialog_open) return;
     g_dialog_pid = pid;
-    /* On the Processes page an app goes with everything it started, as
-     * "End task" does in Windows; Details ends exactly the one process. */
+
     g_dialog_tree = is_app_row(p);
     g_dialog_members = p->members;
     snprintf(g_dialog_name, sizeof(g_dialog_name), "%s", p->label);
-    /* Its own window, modal to this one: the window manager centres it
-     * over the task manager and sends this window's clicks to it. */
+
     ui_dialog_t *d = ui_dialog_open(DIALOG_W, DIALOG_H, "タスクの終了");
     if (!d) return;
     d->on_key = dialog_on_key;
@@ -2485,7 +2302,7 @@ static void header_click(int32_t t, int32_t col)
     const column_t *cols = table_cols(t, &n);
     if (t == TBL_BOOT && col == BC_BAR) col = BC_START;
     if (g_sort_col[t] == col) {
-        /* name: asc -> desc -> unsorted; numbers: desc -> asc -> unsorted */
+
         bool first_desc = cols[col].right;
         if (g_sort_desc[t] == first_desc) g_sort_desc[t] = !first_desc;
         else g_sort_col[t] = t == TBL_DETAIL ? DC_PID : -1;
@@ -2502,8 +2319,6 @@ static void select_row_key(int32_t t, int32_t key)
     else g_sel_pid = key;
 }
 
-/* Move the selection by `delta` rows in the current table (group headers
- * are skipped), and bring it into view. */
 static void move_selection(int32_t delta_rows, bool absolute)
 {
     int32_t t = active_table();
@@ -2553,7 +2368,6 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
     (void)w;
     g_px = p->x; g_py = p->y; g_pin = p->inside;
 
-    /* dragging a scrollbar thumb */
     if (g_drag_table >= 0) {
         int32_t t = g_drag_table;
         if (p->buttons & INPUT_MOUSE_BTN_LEFT) {
@@ -2594,7 +2408,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 clamp_scroll(h->a);
                 break;
             case HOT_SCRIM:
-                /* a click outside an open menu closes it */
+
                 g_menu_open = false;
                 break;
             case HOT_EXPAND:
@@ -2659,7 +2473,6 @@ static bool on_key(const input_keyboard_event_t *ev)
     bool shift = (ev->modifiers & INPUT_KBD_MOD_SHIFT) != 0u;
     ui_redraw();
 
-    /* Keys for the confirmation reach its own window (dialog_on_key). */
     if (g_dialog_open) return true;
     if (g_menu_open) {
         if (ev->keycode == KEY_ESC) g_menu_open = false;
@@ -2687,7 +2500,7 @@ static bool on_key(const input_keyboard_event_t *ev)
             return true;
         }
         if (ev->ascii == 8 || ev->keycode == 0x0E) {
-            /* drop one whole UTF-8 sequence */
+
             while (n > 0u && ((unsigned char)g_search[n - 1u] & 0xC0u) == 0x80u) --n;
             if (n > 0u) --n;
             g_search[n] = '\0';
@@ -2698,7 +2511,7 @@ static bool on_key(const input_keyboard_event_t *ev)
             search_type(ev);
             return true;
         }
-        /* arrows fall through to the table, so typing then moving works */
+
     }
 
     if (g_page == PAGE_PERFORMANCE) {
@@ -2726,7 +2539,7 @@ static bool on_key(const input_keyboard_event_t *ev)
         return true;
     default: break;
     }
-    /* typing anywhere starts a search, as in Windows 11 */
+
     if (t != TBL_BOOT && ev->ascii > 32u && ev->ascii < 127u && !ctrl) {
         g_search_focus = true;
         search_type(ev);
@@ -2742,21 +2555,18 @@ static void on_tick(void)
         g_last_sample_ms = now;
         sample();
     }
-    /* The loading tile is on screen once a frame has passed since it was
-     * first drawn; only then is it worth blocking on the disk probe. */
+
     if ((g_disk_state == DISKS_PENDING && g_frames > g_disk_pending_frame) ||
         (g_disk_state == DISKS_LOADED && g_page == PAGE_PERFORMANCE &&
          now - g_disk_ms >= 30000u))
         refresh_disks();
 }
 
-/* ------------------------------------------------------------ entry */
-
 int _start(void);
 int _start(void)
 {
     serial_write_string("[taskmanager] start\n");
-    /* Sized to fit a 1280x800 desktop with its title bar and taskbar. */
+
     g_app = ui_create(1100, 680, "タスク マネージャー");
     if (!g_app) {
         serial_write_string("[taskmanager] no window\n");
@@ -2765,9 +2575,6 @@ int _start(void)
     }
     g_self_pid = process_get_current_pid();
 
-    /* The window manager's greys instead of the accent colour, so the window
-     * reads as part of the shell. The end-task confirmation keeps its red:
-     * it is the one warning colour here. */
     uint32_t danger = g_app->theme.danger, on_danger = g_app->theme.on_danger;
     theme_make_grey(&g_app->theme);
     g_app->theme.danger = danger;

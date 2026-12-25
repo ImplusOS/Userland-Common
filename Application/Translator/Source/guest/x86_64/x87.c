@@ -1,18 +1,4 @@
-/*
- * x87 floating point and FXSAVE/FXRSTOR.
- *
- * Registers hold x87_t (IEEE binary128 on an AArch64 host, which holds
- * every 80-bit value exactly). After each arithmetic operation the result
- * is rounded to the 64-bit significand of the extended format, so results
- * match the x87 in the default (64-bit) precision control; loads and stores
- * of the 80-bit format are bit-exact. Transcendental instructions (FSIN,
- * FPATAN, FYL2X, ...) are computed in double precision -- they are rare in
- * x86-64 code, whose libm uses SSE2.
- */
-
 #include "x86.h"
-
-/* ---- 80-bit format <-> x87_t ------------------------------------------------- */
 
 #if __LDBL_MANT_DIG__ == 113
 typedef struct { uint64_t lo, hi; } q128_t;
@@ -28,9 +14,9 @@ x87_t x87_from_80(const uint8_t *p)
     uint64_t m63 = mant & 0x7FFFFFFFFFFFFFFFULL;
     q128_t q;
     if (exp == 0u) {
-        m63 = mant;     /* denormal (or zero): no integer bit */
+        m63 = mant;
     } else if (exp != 0x7FFFu && (mant >> 63) == 0u) {
-        /* unnormal: invalid on the 387 and later; read as NaN */
+
         exp = 0x7FFFu;
         m63 = 0x4000000000000000ULL;
     }
@@ -47,27 +33,27 @@ void x87_to_80(x87_t v, uint8_t *p)
     memcpy(&q, &v, 16);
     uint64_t sign = q.hi >> 63;
     uint64_t exp = (q.hi >> 48) & 0x7FFFu;
-    uint64_t fhi = q.hi & 0xFFFFFFFFFFFFULL;    /* 48 bits */
-    uint64_t flo = q.lo;                         /* 64 bits */
-    /* the top 63 bits of the 112-bit fraction, and the 49 below them */
+    uint64_t fhi = q.hi & 0xFFFFFFFFFFFFULL;
+    uint64_t flo = q.lo;
+
     uint64_t m63 = (fhi << 15) | (flo >> 49);
     uint64_t rest = flo & ((1ULL << 49) - 1u);
     uint64_t mant;
     if (exp == 0x7FFFu) {
         mant = (1ULL << 63) | m63;
         if ((fhi | flo) != 0u && m63 == 0u) {
-            mant |= 1ULL << 62;     /* keep a NaN a NaN */
+            mant |= 1ULL << 62;
         }
     } else {
         mant = (exp != 0u ? (1ULL << 63) : 0u) | m63;
         const uint64_t half = 1ULL << 48;
         if (rest > half || (rest == half && (mant & 1u))) {
             ++mant;
-            if (exp != 0u && mant == 0u) {          /* carried out of the integer bit */
+            if (exp != 0u && mant == 0u) {
                 mant = 1ULL << 63;
                 ++exp;
             } else if (exp == 0u && (mant >> 63) != 0u) {
-                exp = 1;                             /* denormal rounded up to normal */
+                exp = 1;
             }
         }
         if (exp >= 0x7FFFu) {
@@ -82,7 +68,7 @@ void x87_to_80(x87_t v, uint8_t *p)
 #elif __LDBL_MANT_DIG__ == 64
 x87_t x87_from_80(const uint8_t *p) { x87_t v = 0; memcpy(&v, p, 10); return v; }
 void x87_to_80(x87_t v, uint8_t *p) { memcpy(p, &v, 10); }
-#else   /* long double is double: precision is lost beyond 53 bits */
+#else
 x87_t x87_from_80(const uint8_t *p)
 {
     uint64_t mant;
@@ -111,7 +97,7 @@ void x87_to_80(x87_t v, uint8_t *p)
     int e80;
     if (exp == 0x7FF) { e80 = 0x7FFF; mant = (1ULL << 63) | (frac << 11); }
     else if (exp == 0 && frac == 0u) { e80 = 0; mant = 0; }
-    else if (exp == 0) {   /* subnormal double: frac * 2^-1074 */
+    else if (exp == 0) {
         int sh = __builtin_clzll(frac);
         mant = frac << sh;
         e80 = 16383 + 63 - 1074 - sh;
@@ -122,7 +108,6 @@ void x87_to_80(x87_t v, uint8_t *p)
 }
 #endif
 
-/* Round to the extended format's 64-bit significand. */
 static inline x87_t ext(x87_t v)
 {
 #if __LDBL_MANT_DIG__ == 113
@@ -133,8 +118,6 @@ static inline x87_t ext(x87_t v)
     return v;
 #endif
 }
-
-/* ---- the register stack -------------------------------------------------------- */
 
 #define ST(c, n) ((c)->st[((c)->ftop + (n)) & 7u])
 #define C0 0x0100u
@@ -217,13 +200,11 @@ static void compare_eflags(x86cpu_t *c, x87_t a, x87_t b)
     x86_set_flags(c, f);
 }
 
-/* ---- rounding and integer conversion --------------------------------------------- */
-
 static x87_t trunc_x(x87_t v)
 {
     if (v != v || v - v != 0) return v;
     const x87_t big = (x87_t)9223372036854775808.0;
-    if (v >= big || v <= -big) return v;   /* already integral */
+    if (v >= big || v <= -big) return v;
     return (x87_t)(int64_t)v;
 }
 
@@ -232,9 +213,9 @@ static x87_t round_x(x87_t v, unsigned rc)
     x87_t t = trunc_x(v);
     if (t == v || v != v) return v;
     switch (rc & 3u) {
-    case 1: return v < 0 ? t - 1 : t;          /* down */
-    case 2: return v > 0 ? t + 1 : t;          /* up */
-    case 3: return t;                          /* toward zero */
+    case 1: return v < 0 ? t - 1 : t;
+    case 2: return v > 0 ? t + 1 : t;
+    case 3: return t;
     default: {
         x87_t d = v - t;
         if (d < 0) d = -d;
@@ -263,8 +244,6 @@ static int64_t to_int(x87_t v, unsigned rc, int bytes)
     return (int64_t)r;
 }
 
-/* ---- double-precision transcendental helpers ---------------------------------------- */
-
 static const double k_pi = 3.14159265358979323846;
 static const double k_ln2 = 0.69314718055994530942;
 
@@ -284,7 +263,7 @@ static double d_exp2(double x)
     if (x > 1024) return __builtin_inf();
     if (x < -1080) return 0.0;
     double n = __builtin_floor(x + 0.5);
-    double f = (x - n) * k_ln2;        /* |f| <= ln2/2 */
+    double f = (x - n) * k_ln2;
     double term = 1.0, sum = 1.0;
     for (int k = 1; k < 20; ++k) {
         term *= f / k;
@@ -293,7 +272,7 @@ static double d_exp2(double x)
     return d_scale(sum, (int)n);
 }
 
-static double d_expm1_2(double x)  /* 2^x - 1 for |x| <= 1 */
+static double d_expm1_2(double x)
 {
     if (x > -0.5 && x < 0.5) {
         double f = x * k_ln2, term = f, sum = f;
@@ -314,7 +293,7 @@ static double d_ln(double x)
     uint64_t u;
     memcpy(&u, &x, 8);
     int e = (int)((u >> 52) & 0x7FFu);
-    if (e == 0) {           /* subnormal */
+    if (e == 0) {
         x *= 0x1p64;
         memcpy(&u, &x, 8);
         e = (int)((u >> 52) & 0x7FFu) - 64;
@@ -338,7 +317,7 @@ static double d_ln(double x)
 static double d_ln1p(double x)
 {
     if (x > -0.25 && x < 0.25) {
-        /* atanh form: ln(1+x) = 2 atanh(x / (2 + x)) */
+
         double s = x / (2.0 + x), s2 = s * s, t = s, sum = 0;
         for (int k = 1; k < 60; k += 2) {
             sum += t / k;
@@ -356,7 +335,7 @@ static double d_atan(double x)
     if (neg) x = -x;
     bool inv = x > 1.0;
     if (inv) x = 1.0 / x;
-    /* two argument halvings: atan(x) = 2 atan(x / (1 + sqrt(1 + x^2))) */
+
     double y = x / (1.0 + __builtin_sqrt(1.0 + x * x));
     y = y / (1.0 + __builtin_sqrt(1.0 + y * y));
     double y2 = y * y, t = y, sum = 0;
@@ -381,12 +360,11 @@ static double d_atan2(double y, double x)
     return r;
 }
 
-/* sin and cos of x; false if |x| is too large (the FPU's 2^63 limit) */
 static bool d_sincos(double x, double *s, double *co)
 {
     if (x != x || x - x != 0 || x > 9.2e18 || x < -9.2e18) return false;
     double n = __builtin_floor(x / (k_pi / 2) + 0.5);
-    /* Cody-Waite reduction with pi/2 in three parts */
+
     double r = ((x - n * 1.57079632673412561417) - n * 6.07710050650619224932e-11)
                - n * 2.02226624879595063154e-21;
     double r2 = r * r, ts = r, tc = 1, ss = 0, cc = 0;
@@ -416,21 +394,19 @@ static x87_t sqrt_x(x87_t v)
     if (v < 0) return indefinite();
     x87_t s = (x87_t)__builtin_sqrt((double)v);
     if (s == 0 || s - s != 0) return s;
-    /* Newton: 53 -> 106 -> 212 bits */
+
     s = (s + v / s) / 2;
     s = (s + v / s) / 2;
     return s;
 }
 
-/* Exact partial remainder: a - q*b with q = a/b truncated (FPREM) or rounded
- * to nearest even (FPREM1). Low quotient bits go to *qbits. */
 static x87_t rem_x(x87_t a, x87_t b, bool nearest, uint64_t *qbits)
 {
     *qbits = 0;
     if (a != a || b != b || b == 0 || a - a != 0) return (a - a) / (b - b + 0);
     if (b - b != 0 || a == 0) return a;
     x87_t ab = a < 0 ? -a : a, bb = b < 0 ? -b : b;
-    /* long division by repeated doubling; exact in binary floating point */
+
     x87_t r = ab;
     uint64_t q = 0;
     if (r >= bb) {
@@ -460,8 +436,6 @@ static x87_t rem_x(x87_t a, x87_t b, bool nearest, uint64_t *qbits)
     return a < 0 ? -r : r;
 }
 
-/* ---- memory operands ---------------------------------------------------------------- */
-
 static x87_t ld_f32(uint64_t a) { uint32_t u = (uint32_t)mrd(a, 4); float f; memcpy(&f, &u, 4); return (x87_t)f; }
 static x87_t ld_f64(uint64_t a) { uint64_t u = mrd(a, 8); double d; memcpy(&d, &u, 8); return (x87_t)d; }
 static void st_f32(uint64_t a, x87_t v) { float f = (float)v; uint32_t u; memcpy(&u, &f, 4); mwr(a, 4, u); }
@@ -469,9 +443,6 @@ static void st_f64(uint64_t a, x87_t v) { double d = (double)v; uint64_t u; memc
 static x87_t ld_f80(uint64_t a) { uint8_t b[10]; mrd_n(a, b, 10); return x87_from_80(b); }
 static void st_f80(uint64_t a, x87_t v) { uint8_t b[10]; x87_to_80(v, b); mwr_n(a, b, 10); }
 
-/* x87 NaN rules: an invalid operation without NaN operands gives the "real
- * indefinite" (negative QNaN, significand C000...); a NaN operand is
- * returned quietened, the larger significand of two. */
 static x87_t indefinite(void)
 {
     static const uint8_t b[10] = { 0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0xFF };
@@ -539,8 +510,6 @@ static void fldenv(x86cpu_t *c, uint64_t a)
     }
 }
 
-/* ---- the instructions ------------------------------------------------------------------- */
-
 int x86_x87(insn_t *i, uint8_t op)
 {
     x86cpu_t *c = i->c;
@@ -595,12 +564,12 @@ int x86_x87(insn_t *i, uint8_t op)
             case 1: mwr(a, 8, (uint64_t)to_int(ST(c, 0), 3, 8)); fpop(c); return 0;
             case 2: st_f64(a, ST(c, 0)); return 0;
             case 3: st_f64(a, ST(c, 0)); fpop(c); return 0;
-            case 4: { /* FRSTOR */
+            case 4: {
                 fldenv(c, a);
                 for (unsigned k = 0; k < 8u; ++k) ST(c, k) = ld_f80(a + 28u + 10u * k);
                 return 0;
             }
-            case 6: { /* FNSAVE */
+            case 6: {
                 fstenv(c, a);
                 for (unsigned k = 0; k < 8u; ++k) st_f80(a + 28u + 10u * k, ST(c, k));
                 x86_fpu_reset(c);
@@ -609,7 +578,7 @@ int x86_x87(insn_t *i, uint8_t op)
             case 7: mwr(a, 2, x86_fpu_status(c)); return 0;
             default: return X86_UD(i);
             }
-        default: /* 0xDF */
+        default:
             switch (sub) {
             case 0: fpush(c, (x87_t)(int16_t)mrd(a, 2)); return 0;
             case 1: mwr(a, 2, (uint64_t)to_int(ST(c, 0), 3, 2)); fpop(c); return 0;
@@ -617,7 +586,7 @@ int x86_x87(insn_t *i, uint8_t op)
             case 3: mwr(a, 2, (uint64_t)to_int(ST(c, 0), rc, 2)); fpop(c); return 0;
             case 5: fpush(c, (x87_t)(int64_t)mrd(a, 8)); return 0;
             case 7: mwr(a, 8, (uint64_t)to_int(ST(c, 0), rc, 8)); fpop(c); return 0;
-            case 4: { /* FBLD */
+            case 4: {
                 uint8_t b[10];
                 mrd_n(a, b, 10);
                 x87_t v = 0;
@@ -625,7 +594,7 @@ int x86_x87(insn_t *i, uint8_t op)
                 fpush(c, (b[9] & 0x80u) ? -v : v);
                 return 0;
             }
-            case 6: { /* FBSTP */
+            case 6: {
                 x87_t v = round_x(ST(c, 0), rc);
                 uint8_t b[10];
                 memset(b, 0, sizeof(b));
@@ -645,7 +614,6 @@ int x86_x87(insn_t *i, uint8_t op)
         }
     }
 
-    /* register forms */
     switch (op) {
     case 0xD8:
         if (sub == 2u || sub == 3u) {
@@ -656,7 +624,7 @@ int x86_x87(insn_t *i, uint8_t op)
         }
         return 0;
     case 0xDC: case 0xDE: {
-        if (op == 0xDE && i->modrm == 0xD9) {           /* FCOMPP */
+        if (op == 0xDE && i->modrm == 0xD9) {
             set_cc(c, compare_cc(ST(c, 0), ST(c, 1)));
             fpop(c);
             fpop(c);
@@ -667,16 +635,15 @@ int x86_x87(insn_t *i, uint8_t op)
             if (sub == 3u) fpop(c);
             return 0;
         }
-        /* ST(i) = ST(i) op ST(0): /4 FSUBR, /5 FSUB, /6 FDIVR, /7 FDIV
-         * (the reverse forms of D8's /4../7) */
+
         x87_t a = ST(c, sti), b = ST(c, 0);
         const unsigned o = sub;
         x87_t r;
         switch (o) {
-        case 4: r = ext(fixnan(b - a, a, b)); break;    /* FSUBR ST(i): ST(0) - ST(i) */
-        case 5: r = ext(fixnan(a - b, a, b)); break;    /* FSUB ST(i): ST(i) - ST(0) */
-        case 6: r = ext(fixnan(b / a, a, b)); break;    /* FDIVR ST(i): ST(0) / ST(i) */
-        case 7: r = ext(fixnan(a / b, a, b)); break;    /* FDIV ST(i): ST(i) / ST(0) */
+        case 4: r = ext(fixnan(b - a, a, b)); break;
+        case 5: r = ext(fixnan(a - b, a, b)); break;
+        case 6: r = ext(fixnan(b / a, a, b)); break;
+        case 7: r = ext(fixnan(a / b, a, b)); break;
         default: r = arith(o, a, b); break;
         }
         ST(c, sti) = r;
@@ -685,11 +652,11 @@ int x86_x87(insn_t *i, uint8_t op)
     }
     case 0xD9:
         switch (i->modrm) {
-        case 0xD0: return 0;                                        /* FNOP */
-        case 0xE0: ST(c, 0) = -ST(c, 0); return 0;                  /* FCHS */
+        case 0xD0: return 0;
+        case 0xE0: ST(c, 0) = -ST(c, 0); return 0;
         case 0xE1: if (ST(c, 0) < 0 || (ST(c, 0) == 0 && __builtin_signbit((double)ST(c, 0)))) ST(c, 0) = -ST(c, 0); return 0;
-        case 0xE4: set_cc(c, compare_cc(ST(c, 0), 0)); return 0;     /* FTST */
-        case 0xE5: { /* FXAM */
+        case 0xE4: set_cc(c, compare_cc(ST(c, 0), 0)); return 0;
+        case 0xE5: {
             uint16_t cc = 0;
             x87_t v = ST(c, 0);
             if (__builtin_signbit((double)v)) cc |= C1;
@@ -708,9 +675,9 @@ int x86_x87(insn_t *i, uint8_t op)
         case 0xEC: fpush(c, ext((x87_t)0.30102999566398119521373889472449L)); return 0;
         case 0xED: fpush(c, ext((x87_t)0.69314718055994530941723212145818L)); return 0;
         case 0xEE: fpush(c, 0); return 0;
-        case 0xF0: ST(c, 0) = (x87_t)d_expm1_2((double)ST(c, 0)); return 0;          /* F2XM1 */
+        case 0xF0: ST(c, 0) = (x87_t)d_expm1_2((double)ST(c, 0)); return 0;
         case 0xF1: ST(c, 1) = ext(ST(c, 1) * (x87_t)(d_ln((double)ST(c, 0)) / k_ln2)); fpop(c); return 0;
-        case 0xF2: { /* FPTAN */
+        case 0xF2: {
             double s, co;
             if (!d_sincos((double)ST(c, 0), &s, &co)) { set_cc(c, C2); return 0; }
             ST(c, 0) = (x87_t)(s / co);
@@ -719,7 +686,7 @@ int x86_x87(insn_t *i, uint8_t op)
             return 0;
         }
         case 0xF3: ST(c, 1) = (x87_t)d_atan2((double)ST(c, 1), (double)ST(c, 0)); fpop(c); return 0;
-        case 0xF4: { /* FXTRACT */
+        case 0xF4: {
             x87_t v = ST(c, 0);
             if (v == 0 || v != v || v - v != 0) {
                 fpush(c, v);
@@ -736,7 +703,7 @@ int x86_x87(insn_t *i, uint8_t op)
             fpush(c, x87_from_80(b));
             return 0;
         }
-        case 0xF5: case 0xF8: { /* FPREM1, FPREM */
+        case 0xF5: case 0xF8: {
             uint64_t q;
             ST(c, 0) = rem_x(ST(c, 0), ST(c, 1), i->modrm == 0xF5, &q);
             set_cc(c, (uint16_t)(((q & 1u) ? C1 : 0u) | ((q & 2u) ? C3 : 0u) | ((q & 4u) ? C0 : 0u)));
@@ -746,7 +713,7 @@ int x86_x87(insn_t *i, uint8_t op)
         case 0xF7: c->ftop = (uint8_t)((c->ftop + 1u) & 7u); return 0;
         case 0xF9: ST(c, 1) = ext(ST(c, 1) * (x87_t)(d_ln1p((double)ST(c, 0)) / k_ln2)); fpop(c); return 0;
         case 0xFA: ST(c, 0) = ext(sqrt_x(ST(c, 0))); return 0;
-        case 0xFB: { /* FSINCOS */
+        case 0xFB: {
             double s, co;
             if (!d_sincos((double)ST(c, 0), &s, &co)) { set_cc(c, C2); return 0; }
             ST(c, 0) = (x87_t)s;
@@ -755,7 +722,7 @@ int x86_x87(insn_t *i, uint8_t op)
             return 0;
         }
         case 0xFC: ST(c, 0) = round_x(ST(c, 0), rc); return 0;
-        case 0xFD: { /* FSCALE */
+        case 0xFD: {
             x87_t s = trunc_x(ST(c, 1));
             x87_t v = ST(c, 0);
             if (v != 0 && v == v && v - v == 0 && s == s) {
@@ -776,8 +743,8 @@ int x86_x87(insn_t *i, uint8_t op)
         default:
             break;
         }
-        if (sub == 0u) { fpush(c, ST(c, sti)); return 0; }          /* FLD ST(i) */
-        if (sub == 1u) {                                            /* FXCH */
+        if (sub == 0u) { fpush(c, ST(c, sti)); return 0; }
+        if (sub == 1u) {
             x87_t t = ST(c, 0);
             ST(c, 0) = ST(c, sti);
             ST(c, sti) = t;
@@ -785,26 +752,26 @@ int x86_x87(insn_t *i, uint8_t op)
         }
         return X86_UD(i);
     case 0xDA: case 0xDB:
-        if (op == 0xDA && i->modrm == 0xE9) {       /* FUCOMPP */
+        if (op == 0xDA && i->modrm == 0xE9) {
             set_cc(c, compare_cc(ST(c, 0), ST(c, 1)));
             fpop(c);
             fpop(c);
             return 0;
         }
-        if (op == 0xDB && i->modrm == 0xE2) {       /* FNCLEX */
+        if (op == 0xDB && i->modrm == 0xE2) {
             c->fsw &= 0x7F00u;
             return 0;
         }
-        if (op == 0xDB && i->modrm == 0xE3) {       /* FNINIT */
+        if (op == 0xDB && i->modrm == 0xE3) {
             x86_fpu_reset(c);
             return 0;
         }
-        if (op == 0xDB && (sub == 5u || sub == 6u)) { /* FUCOMI, FCOMI */
+        if (op == 0xDB && (sub == 5u || sub == 6u)) {
             compare_eflags(c, ST(c, 0), ST(c, sti));
             return 0;
         }
-        if (sub <= 3u) {                            /* FCMOVcc */
-            static const uint8_t cc[4] = { 2, 4, 6, 10 };   /* B, E, BE, U (x86 cond codes) */
+        if (sub <= 3u) {
+            static const uint8_t cc[4] = { 2, 4, 6, 10 };
             uint64_t f = x86_get_flags(c);
             bool t;
             switch (cc[sub]) {
@@ -820,24 +787,24 @@ int x86_x87(insn_t *i, uint8_t op)
         return X86_UD(i);
     case 0xDD:
         switch (sub) {
-        case 0: c->fempty |= (uint8_t)(1u << ((c->ftop + sti) & 7u)); return 0;  /* FFREE */
+        case 0: c->fempty |= (uint8_t)(1u << ((c->ftop + sti) & 7u)); return 0;
         case 2: ST(c, sti) = ST(c, 0); return 0;
         case 3: ST(c, sti) = ST(c, 0); fpop(c); return 0;
         case 4: set_cc(c, compare_cc(ST(c, 0), ST(c, sti))); return 0;
         case 5: set_cc(c, compare_cc(ST(c, 0), ST(c, sti))); fpop(c); return 0;
         default: return X86_UD(i);
         }
-    default: /* 0xDF */
-        if (i->modrm == 0xE0) {                     /* FNSTSW AX */
+    default:
+        if (i->modrm == 0xE0) {
             c->r[RAX] = (c->r[RAX] & ~0xFFFFULL) | x86_fpu_status(c);
             return 0;
         }
-        if (sub == 5u || sub == 6u) {               /* FUCOMIP, FCOMIP */
+        if (sub == 5u || sub == 6u) {
             compare_eflags(c, ST(c, 0), ST(c, sti));
             fpop(c);
             return 0;
         }
-        if (sub == 0u) {                            /* FFREEP */
+        if (sub == 0u) {
             c->fempty |= (uint8_t)(1u << ((c->ftop + sti) & 7u));
             fpop(c);
             return 0;
@@ -845,8 +812,6 @@ int x86_x87(insn_t *i, uint8_t op)
         return X86_UD(i);
     }
 }
-
-/* ---- FXSAVE / FXRSTOR (64-bit layout) -------------------------------------------------- */
 
 int x86_fxsave(insn_t *i, uint64_t a)
 {
@@ -888,7 +853,7 @@ int x86_fxrstor(insn_t *i, uint64_t a)
     }
     c->fsw = (uint16_t)(fsw & ~0x3800u);
     c->ftop = (uint8_t)((fsw >> 11) & 7u);
-    /* abridged tag: bit set = physical register in use */
+
     c->fempty = (uint8_t)~b[4];
     memcpy(&c->fop, b + 6, 2);
     memcpy(&c->fip, b + 8, 8);

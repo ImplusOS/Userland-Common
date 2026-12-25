@@ -23,9 +23,6 @@ LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 
 RESOURCE_DIR := Resource
 
-# Resource/chrome is an unmodified upstream Chromium binary (~500 MiB,
-# ELFOSABI_LINUX): not built here, only staged. Not committed to git (see
-# .gitignore) -- placed by hand, same as Doom/Resource/linuxxdoom-x86_64.
 all: $(ELF) copy_resources
 
 copy_resources:

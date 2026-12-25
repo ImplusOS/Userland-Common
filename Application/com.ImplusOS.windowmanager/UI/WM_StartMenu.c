@@ -13,7 +13,6 @@
 #include <string.h>
 #include <stdio.h>
 
-/* Logged-in user, read once from the session file the login screen writes. */
 static const char *sm_session_user(void)
 {
     static char name[64];
@@ -53,10 +52,6 @@ static bool str_icontains(const char *haystack, const char *needle)
     return false;
 }
 
-/* What a search matches against. The command line is in there on purpose:
- * typing "xterm" or "chrome" finds the entry whose display name is
- * "ターミナル" or "Chromium", which is how a Linux program is usually
- * remembered. */
 static bool app_matches(const wm_launcher_app_t *app, const char *query)
 {
     if (!query || !query[0]) return true;
@@ -67,7 +62,6 @@ static bool app_matches(const wm_launcher_app_t *app, const char *query)
            str_icontains(wm_app_category_label(app->category), query);
 }
 
-
 bool wm_start_menu_input_char(wm_state_t *state, char ch)
 {
     if (!state || !state->launcher_open) return false;
@@ -75,8 +69,7 @@ bool wm_start_menu_input_char(wm_state_t *state, char ch)
     state->search_text[state->search_len++] = ch;
     state->search_text[state->search_len] = '\0';
     wm_scroll_reset(&state->launcher_scroll);
-    /* A new query means new results: whatever was selected is about to be a
-     * different program, or gone. */
+
     state->launcher_selected_index = -1;
     return true;
 }
@@ -116,41 +109,33 @@ wm_rect_t wm_start_menu_rect(const wm_state_t *state)
 #define SM_HEADER_PAD_TOP   12u
 #define SM_SEARCH_H         44u
 #define SM_LABEL_PAD        14u
-#define SM_CARD_PAD_X       4u   /* 36px icon + 4px each side = 44px rows */
+#define SM_CARD_PAD_X       4u
 #define SM_CARD_PAD_Y       9u
 #define SM_CARD_GAP         2u
 #define SM_FOOTER_H         56u
 #define SM_FOOTER_PAD       12u
 #define SM_SESSION_BTN      40u
 
-/* There is no header any more -- the signed-in user is shown in the
- * footer -- so this is only the space above the search bar (which is drawn
- * SM_SEARCH_GAP below it): 12px from the menu's top edge. */
 static uint32_t sm_header_height(void)
 {
-    return SM_HEADER_PAD_TOP - 5u;   /* minus SM_SEARCH_GAP */
+    return SM_HEADER_PAD_TOP - 5u;
 }
 
 static uint32_t sm_label_height(void)
 {
-    /* 10px above the overline text (it would otherwise sit against the
-     * search bar), 8px below it. */
+
     return (uint32_t)(THEME_FONT_SMALL + 0.5f) + 18u;
 }
 
 static uint32_t sm_card_height(void)
 {
-    /* One line per app: just its name, no description under it. */
+
     uint32_t name_h = (uint32_t)(THEME_FONT_BODY + 0.5f) + 4u;
     uint32_t content = SM_CARD_PAD_Y + name_h + SM_CARD_PAD_Y;
     uint32_t icon_area = SM_CARD_PAD_X + 36u + SM_CARD_PAD_X;
     return content > icon_area ? content : icon_area;
 }
 
-/* Vertical offset of the application list inside the menu. The 5px is the
- * gap under the header divider that the search bar is drawn in; keeping it
- * here means the list, the list's overline and the search bar all measure
- * from the same place. */
 #define SM_SEARCH_GAP 5u
 
 static uint32_t sm_content_top(void)
@@ -174,8 +159,6 @@ static wm_rect_t app_viewport_rect(const wm_state_t *state)
     return (wm_rect_t){menu.x + 12, (int32_t)(menu.y + (int32_t)top), width, height};
 }
 
-/* Every row is one app card, so the list is a fixed pitch and the scroll
- * position is a plain pixel offset into it. */
 static uint32_t row_pitch(void)
 {
     return sm_card_height() + SM_CARD_GAP;
@@ -187,9 +170,6 @@ static uint32_t content_height(const wm_state_t *state)
         state->filter_count * row_pitch() - SM_CARD_GAP;
 }
 
-/* Rows for the current search: every matching app, in the order
- * wm_assets_init_metadata() sorted them (by name -- symbols, letters,
- * digits). There are no category headings any more. */
 static void rebuild_filter_cache(wm_state_t *state)
 {
     const uint32_t capacity =
@@ -204,11 +184,6 @@ static void rebuild_filter_cache(wm_state_t *state)
     }
 }
 
-/* The cache is keyed on both the query length and how many apps there are:
- * the launcher list keeps growing after startup as deferred work adds
- * entries, and a rebuild keyed on the query alone would keep serving rows
- * that predate them. Neither field can make this equal the UINT32_MAX
- * sentinel wm_service_init() starts from. */
 static uint32_t filter_key(const wm_state_t *state)
 {
     return (state->search_len << 16) | state->assets.app_count;
@@ -248,15 +223,13 @@ bool wm_start_menu_scroll(wm_state_t *state, int32_t delta_px)
 bool wm_start_menu_scroll_page(wm_state_t *state, int32_t pages)
 {
     if (!state) return false;
-    /* A page keeps one card of overlap, so the eye has something to
-     * follow across the jump. */
+
     wm_rect_t vp = app_viewport_rect(state);
     int32_t page = (int32_t)vp.h - (int32_t)row_pitch();
     if (page < (int32_t)row_pitch()) page = (int32_t)row_pitch();
     return wm_start_menu_scroll(state, pages * page);
 }
 
-/* Card for `row` at the current scroll position. */
 static wm_rect_t card_rect(const wm_state_t *state, uint32_t row)
 {
     wm_rect_t vp = app_viewport_rect(state);
@@ -269,7 +242,6 @@ static wm_rect_t card_rect(const wm_state_t *state, uint32_t row)
     };
 }
 
-/* Rows [*first, *last) that are at least partly inside the viewport. */
 static void visible_rows(const wm_state_t *state, uint32_t *first, uint32_t *last)
 {
     wm_rect_t vp = app_viewport_rect(state);
@@ -281,8 +253,6 @@ static void visible_rows(const wm_state_t *state, uint32_t *first, uint32_t *las
     if (*first > *last) *first = *last;
 }
 
-/* The two session buttons in the footer. Shared by the drawing code and
- * the hit test so one cannot drift from the other. */
 static wm_rect_t sm_footer_rect(wm_rect_t menu)
 {
     uint32_t footer_top = menu.h > SM_FOOTER_H ? menu.h - SM_FOOTER_H : 0u;
@@ -299,12 +269,6 @@ static wm_rect_t sm_session_button_rect(wm_rect_t menu, bool shutdown)
     return (wm_rect_t){x, footer.y + 8, SM_SESSION_BTN, SM_SESSION_BTN};
 }
 
-/*
- * The Start menu is an M3 surface at elevation 3: an extra-large shape on
- * surface-container, a search bar, and a list whose rows are navigation
- * drawer items -- a full-shape container that the pointer tints with a
- * state layer and the keyboard fills with secondary-container.
- */
 static void draw_menu(wm_state_t *state, wm_canvas_t *canvas);
 
 void wm_start_menu_draw(wm_state_t *state, wm_canvas_t *canvas)
@@ -322,8 +286,7 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
         !wm_panel_visible(&state->launcher_anim, state->launcher_open)) return;
     wm_rect_t menu = wm_start_menu_rect(state);
     if (menu.w == 0u || menu.h == 0u) return;
-    /* The shadow reaches past the menu, so a damage rectangle that only
-     * touches the shadow still has to repaint it. */
+
     wm_rect_t halo = {menu.x - 12, menu.y - 6, menu.w + 24u, menu.h + 24u};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
     ensure_filter_cache(state);
@@ -339,13 +302,11 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
 
     uint32_t sep_y = sm_header_height();
 
-    /* --- M3 search bar: a full-shape container on surface-container-high,
-     * outlined in primary while it has the keyboard --- */
     {
         int32_t sb_y = menu.y + (int32_t)sep_y + (int32_t)SM_SEARCH_GAP;
         wm_rect_t sb = {menu.x + 12, sb_y, menu.w - 24u, SM_SEARCH_H};
         uint32_t sb_radius = wm_pill_radius(sb.w, sb.h);
-        /* The bar's container is the menu's own surface: nothing to fill. */
+
         if (state->search_active)
             wm_canvas_stroke_rounded(canvas, sb, sb_radius, 2u, th->accent);
         uint32_t isz = 20u;
@@ -371,7 +332,6 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
         }
     }
 
-    /* --- list overline --- */
     {
         int32_t label_y = menu.y + (int32_t)sep_y + (int32_t)SM_SEARCH_GAP +
                           (int32_t)SM_SEARCH_H + 10;
@@ -387,7 +347,6 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                      menu.w > 28u ? menu.w - 28u : 0u);
     }
 
-    /* --- the application list --- */
     {
         wm_rect_t vp = app_viewport_rect(state);
         wm_rect_t old_clip = canvas->clip;
@@ -403,11 +362,6 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
             uint32_t app_index = state->menu_rows[row];
             wm_launcher_app_t *app = &state->assets.apps[app_index];
 
-            /* The pointer wins while it is over a card; otherwise the
-             * keyboard selection is what is highlighted. M3 draws the two
-             * differently on purpose: a hover is a state layer that fades
-             * with the cursor, a selection is a filled container that
-             * stays put. */
             bool pointed = state->launcher_hover_index == (int32_t)app_index;
             bool selected = state->launcher_hover_index < 0 &&
                 state->launcher_selected_index == (int32_t)app_index;
@@ -455,11 +409,6 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                              THEME_FONT_BODY, 32u);
             }
 
-            /* An M3 assist chip on the entries that run a foreign binary.
-             * It is the one thing a user cannot tell from the name: whether
-             * picking this brings up an X server and a glibc process, which
-             * costs seconds on a cold start and behaves like a Linux
-             * program once it is up. */
             uint32_t text_limit = card.w > 72u ? card.w - 72u : 0u;
             if (app->linux_backed) {
                 const char *chip = "Linux";
@@ -513,7 +462,6 @@ list_done:
         canvas->clip = old_clip;
     }
 
-    /* --- footer: the session, and the two ways out of it --- */
     {
         wm_rect_t footer = sm_footer_rect(menu);
         wm_canvas_fill(canvas,
@@ -537,13 +485,10 @@ list_done:
                      sm_session_user(), th->text, THEME_FONT_BODY,
                      menu.w > 200u ? menu.w - 200u : 0u);
 
-        /* Restarting is an ordinary action; powering off is the one that
-         * ends the session, so it is the only control here wearing M3's
-         * error container. */
         wm_rect_t rb = sm_session_button_rect(menu, false);
         wm_rect_t sd = sm_session_button_rect(menu, true);
         uint32_t btn_radius = wm_pill_radius(sd.w, sd.h);
-        /* The restart button sits on the footer's own surface colour. */
+
         wm_canvas_fill_rounded(canvas, sd, btn_radius, th->danger);
         wm_icon_draw(canvas, (wm_rect_t){rb.x + 10, rb.y + 10, 20u, 20u},
                      WM_ICON_RESTART, th->text_dim);
@@ -606,9 +551,6 @@ bool wm_start_menu_app_rect(wm_state_t *state, int32_t app_index, wm_rect_t *out
     return true;
 }
 
-/* ------------------------------------------------- keyboard navigation ---*/
-
-/* Row holding `app_index`, or -1. */
 static int32_t row_of_app(const wm_state_t *state, int32_t app_index)
 {
     if (app_index < 0) return -1;
@@ -618,9 +560,6 @@ static int32_t row_of_app(const wm_state_t *state, int32_t app_index)
     return -1;
 }
 
-/* Glide the least distance that brings `row` fully into the viewport,
- * measured from where the list is heading rather than where it is now, so
- * holding an arrow key keeps a steady pace. */
 static void scroll_row_into_view(wm_state_t *state, uint32_t row)
 {
     wm_rect_t vp = app_viewport_rect(state);
@@ -639,7 +578,7 @@ bool wm_start_menu_move_selection(wm_state_t *state, int32_t delta)
     if (state->filter_count == 0u) return false;
 
     int32_t row = row_of_app(state, state->launcher_selected_index);
-    /* Nothing selected yet: Down takes the first app, Up the last. */
+
     if (row < 0) row = delta > 0 ? -1 : (int32_t)state->filter_count;
     row += delta;
     if (row < 0) row = 0;
@@ -647,17 +586,11 @@ bool wm_start_menu_move_selection(wm_state_t *state, int32_t delta)
 
     scroll_row_into_view(state, (uint32_t)row);
     state->launcher_selected_index = (int32_t)state->menu_rows[row];
-    /* Take the highlight off the pointer, which may be resting over some
-     * other card and would otherwise keep it. */
+
     state->launcher_hover_index = -1;
-    return true;   /* the selection or the scroll offset moved, or both */
+    return true;
 }
 
-/* Enter runs the selected entry, or the first result when the user has
- * typed a query and not moved off it. Both read the same row cache the
- * viewport draws from, so what runs is the row on screen -- the open-coded
- * scan this replaced matched on the name alone and could start a different
- * program from the one highlighted. */
 int32_t wm_start_menu_launch_selected(wm_state_t *state)
 {
     if (!state || !state->launcher_open) return -1;

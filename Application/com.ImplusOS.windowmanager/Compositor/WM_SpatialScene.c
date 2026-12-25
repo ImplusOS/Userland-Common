@@ -9,19 +9,14 @@
 #define WM_SPATIAL_LINE_MAX   256u
 #define WM_SPATIAL_TOKENS_MAX 6u
 #define WM_SPATIAL_SIZE_MAX   8192
-/* Travel beyond a fifth of the screen is no longer a depth cue but a
- * slide show, and would need as much overscan. */
-#define WM_SPATIAL_STRENGTH_MAX 0.2f
 
-/* ---- manifest ---- */
+#define WM_SPATIAL_STRENGTH_MAX 0.2f
 
 static bool is_blank(char c)
 {
     return c == ' ' || c == '\t' || c == '\r';
 }
 
-/* Splits `line` in place. Returns the token count, or more than `max` when
- * the line has too many. */
 static uint32_t split(char *line, char **tokens, uint32_t max)
 {
     uint32_t count = 0u;
@@ -43,7 +38,7 @@ static bool parse_float(const char *s, float lo, float hi, float *out)
     char *end = NULL;
     float value = strtof(s, &end);
     if (!end || end == s || *end != '\0') return false;
-    if (!(value >= lo && value <= hi)) return false;   /* NaN fails too */
+    if (!(value >= lo && value <= hi)) return false;
     *out = value;
     return true;
 }
@@ -58,7 +53,6 @@ static bool parse_int(const char *s, int64_t lo, int64_t hi, int64_t *out)
     return true;
 }
 
-/* A file next to the manifest: no directories, nothing hidden. */
 static bool copy_name(char *out, const char *name)
 {
     size_t length = strlen(name);
@@ -116,7 +110,7 @@ static bool parse_line(char *line, wm_spatial_manifest_t *m, bool *versioned)
         ++m->layer_count;
         return true;
     }
-    return true;   /* a later version's key: ignored */
+    return true;
 }
 
 bool wm_spatial_parse(const char *text, size_t length,
@@ -140,20 +134,18 @@ bool wm_spatial_parse(const char *text, size_t length,
         line[n] = '\0';
         if (!parse_line(line, out, &versioned)) return false;
         if (pos >= length || text[pos] == '\0') break;
-        ++pos;                                  /* the '\n' */
+        ++pos;
     }
 
     if (!versioned || out->width == 0u || out->height == 0u ||
         out->layer_count == 0u) return false;
-    /* The back layer is the whole picture. */
+
     if (out->layers[0].x != 0 || out->layers[0].y != 0) return false;
     for (uint32_t i = 0u; i < out->layer_count; ++i)
         if ((uint32_t)out->layers[i].x >= out->width ||
             (uint32_t)out->layers[i].y >= out->height) return false;
     return true;
 }
-
-/* ---- geometry ---- */
 
 void wm_spatial_geometry(const wm_spatial_manifest_t *m,
                          uint32_t screen_w, uint32_t screen_h,
@@ -207,8 +199,6 @@ wm_rect_t wm_spatial_plane_rect(const wm_spatial_geometry_t *g,
     return wm_rect_intersection(r, wm_spatial_overscan(g));
 }
 
-/* ---- pixels ---- */
-
 static uint32_t fetch(const uint32_t *image, uint32_t w, uint32_t h,
                       int32_t x, int32_t y, bool clamp)
 {
@@ -223,7 +213,6 @@ static uint32_t fetch(const uint32_t *image, uint32_t w, uint32_t h,
     return image[(uint32_t)y * w + (uint32_t)x];
 }
 
-/* Bilinear blend of four premultiplied pixels, weights in 1/256ths. */
 static uint32_t bilinear(uint32_t c00, uint32_t c10, uint32_t c01,
                          uint32_t c11, uint32_t fx, uint32_t fy)
 {
@@ -254,9 +243,7 @@ void wm_spatial_resample(const wm_spatial_geometry_t *g,
         memset(out, 0, (size_t)rect.w * rect.h * sizeof(uint32_t));
         return;
     }
-    /* The centre of screen pixel s is picture coordinate
-     * (s + 0.5 - origin) / scale, and image texel i is centred on
-     * picture coordinate x + i + 0.5. */
+
     float inv = 1.0f / g->scale;
     for (uint32_t i = 0u; i < rect.w; ++i) {
         float u = ((float)rect.x + (float)i + 0.5f - g->origin_x) * inv -
@@ -296,8 +283,7 @@ void wm_spatial_offset(const wm_spatial_geometry_t *g, float depth,
 {
     float ox = 0.0f, oy = 0.0f;
     if (g) {
-        /* The pointer is the viewer's eye: moved right, what is nearer
-         * than the focus slides left and what is farther slides right. */
+
         float d = depth - g->focus;
         ox = -tilt_x * d * g->travel_x;
         oy = -tilt_y * d * g->travel_y;
@@ -311,9 +297,6 @@ void wm_spatial_offset(const wm_spatial_geometry_t *g, float depth,
     if (dy) *dy = oy;
 }
 
-/* Premultiplied "over": dst = src + dst * (1 - src.a), two channels per
- * multiply. A premultiplied channel never exceeds its alpha, so no lane
- * overflows. */
 static inline uint32_t over(uint32_t dst, uint32_t src)
 {
     uint32_t a = src >> 24;

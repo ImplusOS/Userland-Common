@@ -1,24 +1,9 @@
-# ImplusOS Translator -- runs Linux programs built for the other CPU.
-#
-# Built for the host ARCH, with the guest it runs on that host:
-#   ARCH=arm64   -> Build/arm64/Userland/Translator/x86_64.ELF   (x86_64 guests)
-#   ARCH=x86_64  -> Build/x86_64/Userland/Translator/aarch64.ELF (AArch64 guests)
-# The image stages this directory as /Userland/Translator/, where the
-# kernel looks for <guest>.ELF (OS_CONFIG_TRANSLATOR_DIR).
-#
-# The output is a static Linux-ABI program (EI_OSABI = ELFOSABI_LINUX) linked
-# at the native code base, without a C library. Not built with -Wconversion:
-# an instruction interpreter is all deliberate truncation.
-
 .PHONY: all clean
 
 ifeq ($(strip $(ARCH)),)
 $(error ARCH must be supplied by the top-level Makefile)
 endif
 
-# GUEST can be overridden to build a same-CPU translator, which is only
-# useful for testing the interpreter (GUEST=aarch64 ARCH=arm64 runs AArch64
-# programs on an AArch64 host, natively checkable).
 ifeq ($(ARCH),arm64)
 CROSS_COMPILE ?= aarch64-elf-
 GUEST         ?= x86_64
@@ -39,8 +24,6 @@ BUILD_DIR := $(TOP_BUILD_DIR)/Userland/Translator
 OBJ_DIR   := $(TOP_BUILD_DIR)/Obj/Translator
 ELF       := $(BUILD_DIR)/$(GUEST).ELF
 
-# Where the translator itself is linked (USER_CODE_BASE); the programs it
-# runs are mapped wherever the host's mmap() puts them.
 LINK_BASE := 0x4000000000
 
 GUEST_DIR := Source/guest/$(GUEST)
@@ -75,7 +58,6 @@ $(OBJ_DIR)/%.o: %.S
 $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $^ $(LIBGCC) -o $@
-	@# EI_OSABI = ELFOSABI_LINUX: the kernel runs it under the Linux ABI.
 	@printf '\003' | dd of=$@ bs=1 seek=7 count=1 conv=notrunc status=none
 
 clean:

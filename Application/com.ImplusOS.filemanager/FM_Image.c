@@ -1,9 +1,3 @@
-/*
- * Picture decoding for the preview pane: stb_image, built here alone with
- * its warnings off for the whole file (several of the ones it trips are
- * reported at the end of the translation unit, past any pragma pop).
- */
-
 #include "FM.h"
 
 #include <stdlib.h>

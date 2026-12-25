@@ -1,17 +1,3 @@
-/*
- * Wayland wire protocol, by hand -- no libwayland.
- *
- * Interfaces served: wl_display, wl_registry, wl_callback, wl_compositor,
- * wl_region, wl_shm (+pool, +buffer), wl_surface, wl_seat (+pointer,
- * +keyboard), wl_output, wl_subcompositor (+subsurface),
- * wl_data_device_manager (+device, +source), xdg_wm_base, xdg_positioner,
- * xdg_surface, xdg_toplevel, xdg_popup.
- *
- * Object ids are client-allocated and always below WLC_MAX_ID, so each
- * client's object table is a flat array. Every client gets its own table:
- * more than one GTK application can be connected at a time.
- */
-
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -32,8 +18,6 @@ extern uint64_t syscall3(uint64_t, uint64_t, uint64_t, uint64_t);
 #define SYS_UNIX_RECVMSG    228
 #define SYS_UNIX_CLOSE      229
 
-/* struct msghdr / iovec / cmsghdr, x86-64 glibc layout -- the kernel reads
- * these fields directly (Kernel/IPC/UnixSocket.c). */
 struct msghdr_k {
     uint64_t name; uint32_t namelen; uint32_t _p0;
     uint64_t iov;  uint64_t iovlen;
@@ -49,7 +33,6 @@ static int32_t u_send(int32_t fd, const void *b, uint32_t n)
                              (uint64_t)(uintptr_t)b, n);
 }
 
-/* Send bytes plus one SCM_RIGHTS fd. Only wl_keyboard.keymap needs this. */
 static int32_t u_send_fd(int32_t fd, const void *b, uint32_t n, int32_t passfd)
 {
     struct iovec_k iov = { (uint64_t)(uintptr_t)b, n };
@@ -59,8 +42,8 @@ static int32_t u_send_fd(int32_t fd, const void *b, uint32_t n, int32_t passfd)
 
     c->len = (uint32_t)sizeof(cbuf);
     c->_pad = 0;
-    c->level = 1;          /* SOL_SOCKET */
-    c->type = 1;           /* SCM_RIGHTS */
+    c->level = 1;
+    c->type = 1;
     memcpy(cbuf + sizeof(*c), &passfd, sizeof(passfd));
 
     memset(&msg, 0, sizeof(msg));
@@ -71,10 +54,6 @@ static int32_t u_send_fd(int32_t fd, const void *b, uint32_t n, int32_t passfd)
     return (int32_t)syscall2(SYS_UNIX_SENDMSG, (uint64_t)fd,
                              (uint64_t)(uintptr_t)&msg);
 }
-
-/* ------------------------------------------------------------------ */
-/* message building                                                     */
-/* ------------------------------------------------------------------ */
 
 #define WLC_MSG_CAP 512u
 
@@ -101,7 +80,7 @@ static void m_begin(wlc_msg_t *m, uint32_t id, uint16_t op)
     m->n = 8;
     m->overflow = false;
     w_u32(m->b, id);
-    w_u32(m->b + 4, (uint32_t)op);      /* size patched in m_send */
+    w_u32(m->b + 4, (uint32_t)op);
 }
 
 static void m_u32(wlc_msg_t *m, uint32_t v)
@@ -113,7 +92,6 @@ static void m_u32(wlc_msg_t *m, uint32_t v)
 
 static void m_i32(wlc_msg_t *m, int32_t v) { m_u32(m, (uint32_t)v); }
 
-/* wl_fixed_t: 24.8 signed fixed point. */
 static void m_fixed(wlc_msg_t *m, int32_t whole) { m_i32(m, whole * 256); }
 
 static void m_str(wlc_msg_t *m, const char *s)
@@ -130,13 +108,6 @@ static void m_str(wlc_msg_t *m, const char *s)
 
 static void m_array_empty(wlc_msg_t *m) { m_u32(m, 0u); }
 
-/* A partial write would split an event in half and desynchronise the
- * client's parser for good, so keep pushing while the socket drains. The
- * wait is bounded in time rather than in iterations: a yield costs nothing
- * when nothing else is runnable, so a spin count is no protection at all.
- * If the budget does run out the stream is unusable, and the connection is
- * marked broken for the pump to close -- better than feeding the client
- * half an event. */
 #define WLC_SEND_BUDGET_MS 250u
 
 static void send_all(wlc_client_t *c, const uint8_t *b, uint32_t n)
@@ -148,7 +119,7 @@ static void send_all(wlc_client_t *c, const uint8_t *b, uint32_t n)
     while (off < n) {
         int32_t r = u_send(c->fd, b + off, n - off);
         if (r > 0) { off += (uint32_t)r; continue; }
-        if (r != -11) break;                         /* hard error */
+        if (r != -11) break;
         if (wlc_now_ms() - started > WLC_SEND_BUDGET_MS) break;
         if (++spins < 64u) process_yield(); else sleep_ms(1);
     }
@@ -171,16 +142,11 @@ static void m_send_fd(wlc_msg_t *m, wlc_client_t *c, int32_t passfd)
     (void)u_send_fd(c->fd, m->b, m->n, passfd);
 }
 
-/* ------------------------------------------------------------------ */
-/* object table                                                         */
-/* ------------------------------------------------------------------ */
-
 wlc_client_t g_clients[WLC_MAX_CLIENTS];
 
 static uint32_t g_serial = 1u;
 static uint32_t next_serial(void) { return g_serial++; }
 
-/* Which surface currently has pointer / keyboard focus, as a scene index. */
 static int32_t g_pointer_focus = -1;
 static int32_t g_keyboard_focus = -1;
 
@@ -205,12 +171,11 @@ static wlc_obj_t *obj_set(wlc_client_t *c, uint32_t id, uint8_t type)
 static void wl_delete_id(wlc_client_t *c, uint32_t id)
 {
     wlc_msg_t m;
-    m_begin(&m, 1u, 1u);            /* wl_display.delete_id */
+    m_begin(&m, 1u, 1u);
     m_u32(&m, id);
     m_send(&m, c);
 }
 
-/* Drop an object and tell the client its id is free again. */
 static void obj_destroy(wlc_client_t *c, uint32_t id)
 {
     wlc_obj_t *o = obj(c, id);
@@ -219,22 +184,10 @@ static void obj_destroy(wlc_client_t *c, uint32_t id)
     wl_delete_id(c, id);
 }
 
-/* ------------------------------------------------------------------ */
-/* wl_shm pool mappings                                                 */
-/* ------------------------------------------------------------------ */
-
-/*
- * A pool's shared-memory mapping is reference counted separately from the
- * wl_shm_pool object, because GTK destroys the pool object the moment it
- * has created a buffer from it -- the pixels must stay mapped for as long
- * as any buffer still points at them. Kernel shared-memory objects are a
- * scarce global resource (256 of them), so this has to be exact: the last
- * unref unmaps, which is what lets the kernel free the pages.
- */
 #define WLC_MAX_POOLS 64u
 
 typedef struct {
-    int32_t       handle;            /* kernel shm handle, -1 = free slot */
+    int32_t       handle;
     uint8_t      *base;
     uint32_t      size;
     uint32_t      refs;
@@ -251,7 +204,7 @@ static int32_t pool_alloc(wlc_client_t *c, int32_t handle, uint8_t *base,
         g_pools[i].handle = handle;
         g_pools[i].base = base;
         g_pools[i].size = size;
-        g_pools[i].refs = 1u;            /* the wl_shm_pool object */
+        g_pools[i].refs = 1u;
         g_pools[i].owner = c;
         return (int32_t)i;
     }
@@ -298,10 +251,6 @@ static void pool_init_table(void)
 {
     for (uint32_t i = 0; i < WLC_MAX_POOLS; i++) g_pools[i].handle = -1;
 }
-
-/* ------------------------------------------------------------------ */
-/* client lifecycle                                                     */
-/* ------------------------------------------------------------------ */
 
 void wlc_client_init_slots(void)
 {
@@ -361,16 +310,8 @@ void wlc_client_drop(wlc_client_t *c)
     wlc_damage_all();
 }
 
-/* ------------------------------------------------------------------ */
-/* registry                                                             */
-/* ------------------------------------------------------------------ */
-
 struct global { uint32_t name; const char *iface; uint32_t version; };
 
-/* wl_seat is advertised at 5 deliberately. From version 5 a client batches
- * pointer events until wl_pointer.frame closes the group, which this
- * compositor sends; going higher would promise the high-resolution
- * axis_value120 scrolling of version 8, which it does not do. */
 static const struct global G[] = {
     { 1, "wl_compositor",           4 },
     { 2, "wl_shm",                  1 },
@@ -385,46 +326,35 @@ static const struct global G[] = {
 static void send_shm_formats(wlc_client_t *c, uint32_t shm)
 {
     wlc_msg_t m;
-    m_begin(&m, shm, 0u); m_u32(&m, 0u); m_send(&m, c);   /* ARGB8888 */
-    m_begin(&m, shm, 0u); m_u32(&m, 1u); m_send(&m, c);   /* XRGB8888 */
+    m_begin(&m, shm, 0u); m_u32(&m, 0u); m_send(&m, c);
+    m_begin(&m, shm, 0u); m_u32(&m, 1u); m_send(&m, c);
 }
 
 static void send_output_info(wlc_client_t *c, uint32_t out)
 {
     wlc_msg_t m;
 
-    m_begin(&m, out, 0u);            /* geometry */
-    m_i32(&m, 0); m_i32(&m, 0);      /* x, y */
-    m_i32(&m, (int32_t)(g_out.w / 4u));  /* physical mm, ~96 dpi */
+    m_begin(&m, out, 0u);
+    m_i32(&m, 0); m_i32(&m, 0);
+    m_i32(&m, (int32_t)(g_out.w / 4u));
     m_i32(&m, (int32_t)(g_out.h / 4u));
-    m_i32(&m, 0);                    /* subpixel unknown */
+    m_i32(&m, 0);
     m_str(&m, "ImplusOS");
     m_str(&m, "Wayland");
-    m_i32(&m, 0);                    /* transform normal */
+    m_i32(&m, 0);
     m_send(&m, c);
 
-    m_begin(&m, out, 1u);            /* mode */
-    m_u32(&m, 0x3u);                 /* current | preferred */
+    m_begin(&m, out, 1u);
+    m_u32(&m, 0x3u);
     m_i32(&m, (int32_t)g_out.w);
     m_i32(&m, (int32_t)g_out.h);
     m_i32(&m, 60000);
     m_send(&m, c);
 
-    m_begin(&m, out, 3u); m_i32(&m, 1); m_send(&m, c);    /* scale */
-    m_begin(&m, out, 2u); m_send(&m, c);                  /* done */
+    m_begin(&m, out, 3u); m_i32(&m, 1); m_send(&m, c);
+    m_begin(&m, out, 2u); m_send(&m, c);
 }
 
-/*
- * wl_keyboard.keymap. The event carries an fd, so there is no way around
- * passing one: a client that gets none fails to demarshal and drops the
- * connection. Native processes have no memfd_create(), so the text goes into
- * a shared-memory object which SYSCALL_MEMFD_FROM_SHM wraps in a memfd for
- * SCM_RIGHTS.
- *
- * The map itself only names includes; libxkbcommon on the client resolves
- * them against /usr/share/X11/xkb, which Vendor/LinuxRuntime stages into the
- * image. That keeps a full US layout out of this binary.
- */
 static const char k_keymap[] =
     "xkb_keymap {\n"
     "  xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n"
@@ -437,7 +367,7 @@ static int32_t g_keymap_shm = -1;
 
 static void send_keymap(wlc_client_t *c, uint32_t kbd)
 {
-    uint32_t size = (uint32_t)sizeof(k_keymap);   /* includes the NUL */
+    uint32_t size = (uint32_t)sizeof(k_keymap);
 
     if (g_keymap_shm < 0) {
         int32_t h = os_shared_memory_create(size);
@@ -452,31 +382,25 @@ static void send_keymap(wlc_client_t *c, uint32_t kbd)
     if (fd < 0) return;
 
     wlc_msg_t m;
-    m_begin(&m, kbd, 0u);            /* keymap(format, fd, size) */
-    m_u32(&m, 1u);                   /* XKB_V1 */
+    m_begin(&m, kbd, 0u);
+    m_u32(&m, 1u);
     m_u32(&m, size);
     m_send_fd(&m, c, fd);
-    /* sendmsg took its own reference for the receiver, so this end of the
-     * fd is finished with. */
+
     (void)file_close(fd);
     c->keymap_sent = true;
 
-    /* repeat_info is version 4+; the seat is advertised at 5. */
     m_begin(&m, kbd, 5u);
-    m_i32(&m, 25);                   /* keys per second */
-    m_i32(&m, 400);                  /* delay ms */
+    m_i32(&m, 25);
+    m_i32(&m, 400);
     m_send(&m, c);
 }
-
-/* ------------------------------------------------------------------ */
-/* seat: focus + event delivery                                         */
-/* ------------------------------------------------------------------ */
 
 static void send_pointer_frame(wlc_client_t *c)
 {
     if (!c || !c->pointer || c->seat_version < 5u) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 5u);     /* wl_pointer.frame */
+    m_begin(&m, c->pointer, 5u);
     m_send(&m, c);
 }
 
@@ -486,7 +410,7 @@ static void pointer_leave(int32_t index)
     wlc_client_t *c = g_windows[index].client;
     if (!c || !c->pointer) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 1u);     /* leave(serial, surface) */
+    m_begin(&m, c->pointer, 1u);
     m_u32(&m, next_serial());
     m_u32(&m, g_windows[index].surface);
     m_send(&m, c);
@@ -499,7 +423,7 @@ static void pointer_enter(int32_t index, int32_t lx, int32_t ly)
     wlc_client_t *c = g_windows[index].client;
     if (!c || !c->pointer) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 0u);     /* enter(serial, surface, sx, sy) */
+    m_begin(&m, c->pointer, 0u);
     m_u32(&m, next_serial());
     m_u32(&m, g_windows[index].surface);
     m_fixed(&m, lx);
@@ -514,7 +438,7 @@ static void keyboard_leave(int32_t index)
     wlc_client_t *c = g_windows[index].client;
     if (!c || !c->keyboard) return;
     wlc_msg_t m;
-    m_begin(&m, c->keyboard, 2u);    /* leave(serial, surface) */
+    m_begin(&m, c->keyboard, 2u);
     m_u32(&m, next_serial());
     m_u32(&m, g_windows[index].surface);
     m_send(&m, c);
@@ -526,10 +450,10 @@ static void keyboard_enter(int32_t index)
     wlc_client_t *c = g_windows[index].client;
     if (!c || !c->keyboard) return;
     wlc_msg_t m;
-    m_begin(&m, c->keyboard, 1u);    /* enter(serial, surface, keys[]) */
+    m_begin(&m, c->keyboard, 1u);
     m_u32(&m, next_serial());
     m_u32(&m, g_windows[index].surface);
-    m_array_empty(&m);               /* nothing held down */
+    m_array_empty(&m);
     m_send(&m, c);
 }
 
@@ -550,9 +474,7 @@ void wlc_seat_pointer_leave_all(void)
 
 void wlc_seat_pointer_motion(int32_t x, int32_t y)
 {
-    /* A move or resize the client asked for owns the pointer until the
-     * button comes up; the client must not see these, or GTK goes on
-     * hovering and dragging inside a window that is itself moving. */
+
     if (wlc_grab_motion(x, y)) return;
 
     int32_t lx = 0, ly = 0;
@@ -562,14 +484,14 @@ void wlc_seat_pointer_motion(int32_t x, int32_t y)
         pointer_leave(g_pointer_focus);
         g_pointer_focus = index;
         pointer_enter(index, lx, ly);
-        return;                      /* enter already carries the position */
+        return;
     }
     if (index < 0) return;
 
     wlc_client_t *c = g_windows[index].client;
     if (!c || !c->pointer) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 2u);     /* motion(time, sx, sy) */
+    m_begin(&m, c->pointer, 2u);
     m_u32(&m, wlc_now_ms());
     m_fixed(&m, lx);
     m_fixed(&m, ly);
@@ -579,8 +501,7 @@ void wlc_seat_pointer_motion(int32_t x, int32_t y)
 
 void wlc_seat_pointer_button(uint32_t button, bool pressed)
 {
-    /* Releasing anything ends a grab -- it is the only way out of one, and
-     * the client never learns the grab happened. */
+
     if (!pressed && wlc_grab_active()) {
         wlc_grab_end();
         wlc_seat_refresh_focus();
@@ -590,8 +511,6 @@ void wlc_seat_pointer_button(uint32_t button, bool pressed)
 
     if (g_pointer_focus < 0 || !g_windows[g_pointer_focus].used) return;
 
-    /* A press on a window makes it the keyboard focus, the way any
-     * click-to-focus policy would. */
     if (pressed && !g_windows[g_pointer_focus].popup) {
         wlc_window_raise(g_pointer_focus);
         wlc_seat_refresh_focus();
@@ -600,7 +519,7 @@ void wlc_seat_pointer_button(uint32_t button, bool pressed)
     wlc_client_t *c = g_windows[g_pointer_focus].client;
     if (!c || !c->pointer) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 3u);     /* button(serial, time, button, state) */
+    m_begin(&m, c->pointer, 3u);
     m_u32(&m, next_serial());
     m_u32(&m, wlc_now_ms());
     m_u32(&m, button);
@@ -616,15 +535,14 @@ void wlc_seat_pointer_axis(int32_t steps)
     wlc_client_t *c = g_windows[g_pointer_focus].client;
     if (!c || !c->pointer) return;
     wlc_msg_t m;
-    m_begin(&m, c->pointer, 4u);     /* axis(time, axis, value) */
+    m_begin(&m, c->pointer, 4u);
     m_u32(&m, wlc_now_ms());
-    m_u32(&m, 0u);                   /* vertical scroll */
+    m_u32(&m, 0u);
     m_fixed(&m, steps * 10);
     m_send(&m, c);
     send_pointer_frame(c);
 }
 
-/* xkb modifier indices for the evdev/us keymap sent above. */
 #define XKB_MOD_SHIFT   (1u << 0)
 #define XKB_MOD_LOCK    (1u << 1)
 #define XKB_MOD_CONTROL (1u << 2)
@@ -643,7 +561,7 @@ void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers)
     uint32_t locked = (modifiers & INPUT_KBD_MOD_CAPS) ? XKB_MOD_LOCK : 0u;
 
     wlc_msg_t m;
-    m_begin(&m, c->keyboard, 4u);    /* modifiers(serial, dep, lat, lock, grp) */
+    m_begin(&m, c->keyboard, 4u);
     m_u32(&m, next_serial());
     m_u32(&m, depressed);
     m_u32(&m, 0u);
@@ -651,7 +569,7 @@ void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers)
     m_u32(&m, 0u);
     m_send(&m, c);
 
-    m_begin(&m, c->keyboard, 3u);    /* key(serial, time, key, state) */
+    m_begin(&m, c->keyboard, 3u);
     m_u32(&m, next_serial());
     m_u32(&m, wlc_now_ms());
     m_u32(&m, evdev_code);
@@ -659,13 +577,6 @@ void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers)
     m_send(&m, c);
 }
 
-/* ------------------------------------------------------------------ */
-/* surface presentation                                                 */
-/* ------------------------------------------------------------------ */
-
-/* Copy a committed wl_shm buffer into the window's own storage. Owning the
- * pixels means the buffer can be released immediately and the scene stays
- * recompositable even once the client has stopped drawing (or exited). */
 static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win,
                                   uint32_t bufid)
 {
@@ -703,27 +614,23 @@ static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win,
     return true;
 }
 
-/* ------------------------------------------------------------------ */
-/* request dispatch                                                     */
-/* ------------------------------------------------------------------ */
-
 static void req_display(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
 {
-    if (op == 0u) {                          /* sync(callback) */
+    if (op == 0u) {
         if (n < 4u) return;
         uint32_t cb = r_u32(a);
         wlc_msg_t m;
-        m_begin(&m, cb, 0u);                 /* wl_callback.done */
+        m_begin(&m, cb, 0u);
         m_u32(&m, next_serial());
         m_send(&m, c);
         wl_delete_id(c, cb);
-    } else if (op == 1u) {                   /* get_registry(registry) */
+    } else if (op == 1u) {
         if (n < 4u) return;
         uint32_t reg = r_u32(a);
         obj_set(c, reg, O_REGISTRY);
         for (uint32_t i = 0; i < NGLOBAL; i++) {
             wlc_msg_t m;
-            m_begin(&m, reg, 0u);            /* wl_registry.global */
+            m_begin(&m, reg, 0u);
             m_u32(&m, G[i].name);
             m_str(&m, G[i].iface);
             m_u32(&m, G[i].version);
@@ -734,7 +641,7 @@ static void req_display(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t
 
 static void req_registry(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
 {
-    if (op != 0u || n < 16u) return;         /* bind(name, iface, ver, new_id) */
+    if (op != 0u || n < 16u) return;
     uint32_t ilen = r_u32(a + 4);
     uint32_t ipad = (ilen + 3u) & ~3u;
     if (8u + ipad + 8u > n || ilen == 0u) return;
@@ -756,10 +663,10 @@ static void req_registry(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_
         obj_set(c, newid, O_SEAT);
         c->seat_version = version;
         wlc_msg_t m;
-        m_begin(&m, newid, 0u);              /* capabilities */
-        m_u32(&m, 1u | 2u);                  /* pointer | keyboard */
+        m_begin(&m, newid, 0u);
+        m_u32(&m, 1u | 2u);
         m_send(&m, c);
-        m_begin(&m, newid, 1u);              /* name */
+        m_begin(&m, newid, 1u);
         m_str(&m, "seat0");
         m_send(&m, c);
     } else if (!strcmp(iface, "wl_output")) {
@@ -783,11 +690,10 @@ static void req_compositor(wlc_client_t *c, uint16_t op, const uint8_t *a, uint3
 
 static void req_shm(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
 {
-    /* create_pool(new_id, fd, size): an fd argument occupies no bytes on
-     * the wire, so the payload is just the two u32s. */
+
     if (op != 0u || n < 8u) return;
     uint32_t nid = r_u32(a);
-    uint32_t size = r_u32(a + 4);            /* fd is out-of-band */
+    uint32_t size = r_u32(a + 4);
 
     int32_t fd = -1;
     if (c->fd_tail != c->fd_head) {
@@ -802,9 +708,6 @@ static void req_shm(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
     int32_t h = os_memfd_shm_handle(fd);
     uint8_t *base = (h >= 0) ? (uint8_t *)os_shared_memory_map(h) : NULL;
 
-    /* The mapping now holds its own reference, so the memfd has done its
-     * job. Closing it keeps the fd table (and the kernel's 256 shared
-     * objects) from filling up over a long session. */
     (void)file_close(fd);
 
     if (h < 0) return;
@@ -819,7 +722,7 @@ static void req_shm(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
 static void req_shm_pool(wlc_client_t *c, uint32_t id, uint16_t op,
                          const uint8_t *a, uint32_t n)
 {
-    if (op == 0u) {                          /* create_buffer */
+    if (op == 0u) {
         if (n < 24u) return;
         wlc_obj_t *pool = obj(c, id);
         uint32_t nid = r_u32(a);
@@ -832,17 +735,12 @@ static void req_shm_pool(wlc_client_t *c, uint32_t id, uint16_t op,
         b->b_stride = r_u32(a + 16);
         b->b_fmt    = r_u32(a + 20);
         pool_ref(b->b_pool);
-    } else if (op == 1u) {                   /* destroy */
+    } else if (op == 1u) {
         wlc_obj_t *o = obj(c, id);
         if (o) pool_unref(o->pool_index);
         obj_destroy(c, id);
-    } else if (op == 2u && n >= 4u) {        /* resize(size) */
-        /* A wl_shm pool grows with the surface: the client extends the
-         * memfd and then says so here. The kernel reserves the object in
-         * whole powers of two, so the existing mapping already covers the
-         * new size -- but only up to that reservation, which is what bounds
-         * the request. Buffers are still range-checked against this size at
-         * commit, so a client cannot talk its way past the mapping. */
+    } else if (op == 2u && n >= 4u) {
+
         wlc_obj_t *o = obj(c, id);
         wlc_pool_t *pool = o ? pool_get(o->pool_index) : NULL;
         uint32_t want = r_u32(a);
@@ -860,21 +758,19 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
     if (!s) return;
 
     switch (op) {
-    case 0:                                  /* destroy */
+    case 0:
         if (s->s_window >= 0) wlc_window_free(s->s_window);
         obj_destroy(c, id);
         break;
 
-    case 1:                                  /* attach(buffer, x, y) */
+    case 1:
         if (n >= 4u) s->s_pending_buf = r_u32(a);
         break;
 
-    case 3: {                                /* frame(callback) */
+    case 3: {
         if (n < 4u) return;
         uint32_t cb = r_u32(a);
-        /* Only one pending frame callback per surface; if the client asks
-         * again before a commit, answer the older one straight away so no
-         * id is left dangling. */
+
         if (s->s_frame_cb) {
             wlc_msg_t m;
             m_begin(&m, s->s_frame_cb, 0u);
@@ -886,7 +782,7 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
         break;
     }
 
-    case 6: {                                /* commit */
+    case 6: {
         int32_t index = s->s_window;
         if (s->s_pending_buf) {
             s->s_current_buf = s->s_pending_buf;
@@ -899,11 +795,10 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
                     wlc_window_place(index);
                     wlc_window_raise(index);
                     wlc_seat_refresh_focus();
-                    /* Tell the surface which output it landed on: GDK wants
-                     * this before it settles on a scale factor. */
+
                     if (c->output) {
                         wlc_msg_t em;
-                        m_begin(&em, id, 0u);        /* wl_surface.enter */
+                        m_begin(&em, id, 0u);
                         m_u32(&em, c->output);
                         m_send(&em, c);
                     }
@@ -912,18 +807,13 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
             }
 
             wlc_msg_t m;
-            m_begin(&m, s->s_current_buf, 0u);   /* wl_buffer.release */
+            m_begin(&m, s->s_current_buf, 0u);
             m_send(&m, c);
         }
-        /* A surface with a window has its frame callback answered once the
-         * scene has actually been recomposited (wlc_frames_done), which is
-         * what paces a client to the output instead of letting it redraw
-         * flat out. A surface with no window -- a cursor, a subsurface --
-         * would never be composited, so answer those straight away rather
-         * than stall the client. */
+
         if (s->s_frame_cb && (index < 0 || !g_windows[index].used)) {
             wlc_msg_t m;
-            m_begin(&m, s->s_frame_cb, 0u);      /* wl_callback.done */
+            m_begin(&m, s->s_frame_cb, 0u);
             m_u32(&m, wlc_now_ms());
             m_send(&m, c);
             wl_delete_id(c, s->s_frame_cb);
@@ -933,9 +823,7 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
     }
 
     default:
-        /* damage / set_opaque_region / set_input_region / transform /
-         * scale / damage_buffer / offset: the whole surface is recomposited
-         * every frame, so none of them change anything here. */
+
         break;
     }
 }
@@ -944,13 +832,13 @@ static void req_xdg_wm_base(wlc_client_t *c, uint32_t id, uint16_t op,
                             const uint8_t *a, uint32_t n)
 {
     switch (op) {
-    case 0:                                  /* destroy */
+    case 0:
         obj_destroy(c, id);
         break;
-    case 1:                                  /* create_positioner */
+    case 1:
         if (n >= 4u) obj_set(c, r_u32(a), O_POSITIONER);
         break;
-    case 2: {                                /* get_xdg_surface(id, surface) */
+    case 2: {
         if (n < 8u) return;
         uint32_t nid = r_u32(a), surf = r_u32(a + 4);
         wlc_obj_t *xs = obj_set(c, nid, O_XDG_SURFACE);
@@ -960,7 +848,7 @@ static void req_xdg_wm_base(wlc_client_t *c, uint32_t id, uint16_t op,
         s->s_xdg = nid;
         break;
     }
-    default:                                 /* pong */
+    default:
         break;
     }
 }
@@ -968,15 +856,11 @@ static void req_xdg_wm_base(wlc_client_t *c, uint32_t id, uint16_t op,
 static void send_xdg_configure(wlc_client_t *c, uint32_t xdg_surface)
 {
     wlc_msg_t m;
-    m_begin(&m, xdg_surface, 0u);            /* xdg_surface.configure */
+    m_begin(&m, xdg_surface, 0u);
     m_u32(&m, next_serial());
     m_send(&m, c);
 }
 
-/* Where a popup goes, from its xdg_positioner: the anchor rectangle is in
- * the parent's coordinates, and the popup hangs off its bottom-left. Anchor
- * and gravity flags are not honoured -- menus and combo lists land close
- * enough, and nothing here reads back a constrained position. */
 static void place_popup(wlc_client_t *c, int32_t index, uint32_t positioner)
 {
     wlc_obj_t *p = obj(c, positioner);
@@ -1006,7 +890,6 @@ static void place_popup(wlc_client_t *c, int32_t index, uint32_t positioner)
     if (rw) w->w = rw;
     if (rh) w->h = rh;
 
-    /* Keep it on the output. */
     if (w->w && w->x + (int32_t)w->w > (int32_t)g_out.w)
         w->x = (int32_t)g_out.w - (int32_t)w->w;
     if (w->h && w->y + (int32_t)w->h > (int32_t)g_out.h)
@@ -1015,7 +898,7 @@ static void place_popup(wlc_client_t *c, int32_t index, uint32_t positioner)
     if (w->y < 0) w->y = 0;
 
     wlc_msg_t m;
-    m_begin(&m, w->role, 0u);                /* xdg_popup.configure */
+    m_begin(&m, w->role, 0u);
     m_i32(&m, rx);
     m_i32(&m, ry);
     m_i32(&m, (int32_t)(rw ? rw : 1u));
@@ -1030,11 +913,11 @@ static void req_xdg_surface(wlc_client_t *c, uint32_t id, uint16_t op,
     if (!xs) return;
 
     switch (op) {
-    case 0:                                  /* destroy */
+    case 0:
         obj_destroy(c, id);
         break;
 
-    case 1: {                                /* get_toplevel(id) */
+    case 1: {
         if (n < 4u) return;
         uint32_t nid = r_u32(a);
         wlc_obj_t *t = obj_set(c, nid, O_XDG_TOPLEVEL);
@@ -1049,19 +932,17 @@ static void req_xdg_surface(wlc_client_t *c, uint32_t id, uint16_t op,
         wlc_obj_t *s = obj(c, xs->x_surface);
         if (s) s->s_window = index;
 
-        /* A zero size lets the client pick, which is what GTK wants for a
-         * first map; the committed buffer then defines the window size. */
         wlc_msg_t m;
-        m_begin(&m, nid, 0u);                /* xdg_toplevel.configure */
+        m_begin(&m, nid, 0u);
         m_i32(&m, 0);
         m_i32(&m, 0);
-        m_array_empty(&m);                   /* no states: not maximized */
+        m_array_empty(&m);
         m_send(&m, c);
         send_xdg_configure(c, id);
         break;
     }
 
-    case 2: {                                /* get_popup(id, parent, pos) */
+    case 2: {
         if (n < 12u) return;
         uint32_t nid = r_u32(a);
         uint32_t parent_xdg = r_u32(a + 4);
@@ -1086,7 +967,7 @@ static void req_xdg_surface(wlc_client_t *c, uint32_t id, uint16_t op,
         break;
     }
 
-    default:                                 /* set_window_geometry, ack */
+    default:
         break;
     }
 }
@@ -1098,7 +979,6 @@ static void req_xdg_toplevel(wlc_client_t *c, uint32_t id, uint16_t op,
     wlc_obj_t *t = obj(c, id);
     if (!t) return;
 
-    /* The window this toplevel drives, or -1. */
     int32_t index = -1;
     {
         wlc_obj_t *xs = obj(c, t->r_xdg);
@@ -1107,7 +987,7 @@ static void req_xdg_toplevel(wlc_client_t *c, uint32_t id, uint16_t op,
     }
 
     switch (op) {
-    case 0:                                  /* destroy */
+    case 0:
         if (index >= 0) {
             wlc_obj_t *xs = obj(c, t->r_xdg);
             wlc_obj_t *s = xs ? obj(c, xs->x_surface) : NULL;
@@ -1117,7 +997,7 @@ static void req_xdg_toplevel(wlc_client_t *c, uint32_t id, uint16_t op,
         obj_destroy(c, id);
         break;
 
-    case 2: {                                /* set_title(string) */
+    case 2: {
         if (index < 0 || n < 4u) break;
         uint32_t len = r_u32(a);
         if (len == 0u || len > n - 4u) break;
@@ -1128,36 +1008,22 @@ static void req_xdg_toplevel(wlc_client_t *c, uint32_t id, uint16_t op,
         break;
     }
 
-    /*
-     * move(seat, serial) and resize(seat, serial, edges). GTK3 draws its
-     * own title bar and borders inside the surface, so this is the only
-     * notice the compositor gets that a drag has started -- and ignoring
-     * it, which is what used to happen here, is exactly why a Wayland
-     * window could not be moved or resized.
-     */
-    case 5:                                  /* move */
+    case 5:
         if (index >= 0) wlc_grab_begin(WLC_GRAB_MOVE, index, 0u);
         break;
 
-    case 6: {                                /* resize */
+    case 6: {
         if (index < 0 || n < 12u) break;
         wlc_grab_begin(WLC_GRAB_RESIZE, index, r_u32(a + 8));
         break;
     }
 
     default:
-        /* set_parent / set_app_id / show_window_menu / min and max sizes /
-         * maximize / fullscreen / minimize: nothing here acts on them. */
+
         break;
     }
 }
 
-/*
- * Ask a client to redraw at a new size. The compositor cannot resize a
- * surface -- only the client can produce a buffer of a different size --
- * so an interactive resize is a stream of these, and the window changes
- * shape when the client commits. Called from the resize grab.
- */
 void wlc_toplevel_request_size(int32_t index, uint32_t w, uint32_t h)
 {
     if (index < 0 || (uint32_t)index >= WLC_MAX_WINDOWS) return;
@@ -1167,10 +1033,10 @@ void wlc_toplevel_request_size(int32_t index, uint32_t w, uint32_t h)
     if (!c || c->fd < 0) return;
 
     wlc_msg_t m;
-    m_begin(&m, win->role, 0u);              /* xdg_toplevel.configure */
+    m_begin(&m, win->role, 0u);
     m_i32(&m, (int32_t)w);
     m_i32(&m, (int32_t)h);
-    m_array_empty(&m);                       /* states: resizing is implied */
+    m_array_empty(&m);
     m_send(&m, c);
     send_xdg_configure(c, win->xdg_surface);
 }
@@ -1182,7 +1048,7 @@ static void req_xdg_popup(wlc_client_t *c, uint32_t id, uint16_t op,
     wlc_obj_t *p = obj(c, id);
     if (!p) return;
 
-    if (op == 0u) {                          /* destroy */
+    if (op == 0u) {
         wlc_obj_t *xs = obj(c, p->r_xdg);
         if (xs) {
             wlc_obj_t *s = obj(c, xs->x_surface);
@@ -1193,8 +1059,7 @@ static void req_xdg_popup(wlc_client_t *c, uint32_t id, uint16_t op,
         }
         obj_destroy(c, id);
     }
-    /* grab: keyboard focus already follows the topmost surface, so an
-     * explicit grab needs nothing extra. */
+
 }
 
 static void req_positioner(wlc_client_t *c, uint32_t id, uint16_t op,
@@ -1204,13 +1069,13 @@ static void req_positioner(wlc_client_t *c, uint32_t id, uint16_t op,
     if (!p) return;
 
     switch (op) {
-    case 0:                                          /* destroy */
+    case 0:
         obj_destroy(c, id);
         break;
-    case 1:                                          /* set_size(w, h) */
+    case 1:
         if (n >= 8u) { p->p_w = r_u32(a); p->p_h = r_u32(a + 4); }
         break;
-    case 2:                                          /* set_anchor_rect */
+    case 2:
         if (n >= 16u) {
             p->p_ax = (int32_t)r_u32(a);
             p->p_ay = (int32_t)r_u32(a + 4);
@@ -1218,19 +1083,19 @@ static void req_positioner(wlc_client_t *c, uint32_t id, uint16_t op,
             p->p_ah = r_u32(a + 12);
         }
         break;
-    case 3:                                          /* set_anchor */
+    case 3:
         if (n >= 4u) p->p_anchor = r_u32(a);
         break;
-    case 4:                                          /* set_gravity */
+    case 4:
         if (n >= 4u) p->p_gravity = r_u32(a);
         break;
-    case 6:                                          /* set_offset(x, y) */
+    case 6:
         if (n >= 8u) {
             p->p_ox = (int32_t)r_u32(a);
             p->p_oy = (int32_t)r_u32(a + 4);
         }
         break;
-    default:                                         /* constraint, reactive */
+    default:
         break;
     }
 }
@@ -1238,22 +1103,21 @@ static void req_positioner(wlc_client_t *c, uint32_t id, uint16_t op,
 static void req_seat(wlc_client_t *c, uint32_t id, uint16_t op,
                      const uint8_t *a, uint32_t n)
 {
-    if (op == 3u) { obj_destroy(c, id); return; }   /* release */
+    if (op == 3u) { obj_destroy(c, id); return; }
     if (n < 4u) return;
     uint32_t nid = r_u32(a);
-    if (op == 0u) {                          /* get_pointer */
+    if (op == 0u) {
         obj_set(c, nid, O_POINTER);
         c->pointer = nid;
-    } else if (op == 1u) {                   /* get_keyboard */
+    } else if (op == 1u) {
         obj_set(c, nid, O_KEYBOARD);
         c->keyboard = nid;
         send_keymap(c, nid);
-        /* If this client already owns the focused surface, tell it now --
-         * the enter that went out before get_keyboard was lost. */
+
         if (g_keyboard_focus >= 0 && g_windows[g_keyboard_focus].client == c) {
             keyboard_enter(g_keyboard_focus);
         }
-    } else if (op == 2u) {                   /* get_touch */
+    } else if (op == 2u) {
         obj_set(c, nid, O_NONE);
     }
 }
@@ -1262,19 +1126,18 @@ static void req_pointer(wlc_client_t *c, uint32_t id, uint16_t op,
                         const uint8_t *a, uint32_t n)
 {
     (void)a; (void)n;
-    if (op == 1u) {                          /* release */
+    if (op == 1u) {
         if (c->pointer == id) c->pointer = 0u;
         obj_destroy(c, id);
     }
-    /* set_cursor: this compositor draws its own pointer, so a client cursor
-     * surface is ignored rather than composited. */
+
 }
 
 static void req_keyboard(wlc_client_t *c, uint32_t id, uint16_t op,
                          const uint8_t *a, uint32_t n)
 {
     (void)a; (void)n;
-    if (op == 0u) {                          /* release */
+    if (op == 0u) {
         if (c->keyboard == id) c->keyboard = 0u;
         obj_destroy(c, id);
     }
@@ -1338,9 +1201,6 @@ static void dispatch(wlc_client_t *c, uint32_t id, uint16_t op,
     }
 }
 
-/* Answer every frame callback held back at commit. Called once per output
- * frame, so clients redraw in step with the compositor. Returns true if
- * anything was released. */
 bool wlc_frames_done(void)
 {
     bool any = false;
@@ -1350,7 +1210,7 @@ bool wlc_frames_done(void)
         wlc_obj_t *s = obj(w->client, w->surface);
         if (!s || s->type != O_SURFACE || !s->s_frame_cb) continue;
         wlc_msg_t m;
-        m_begin(&m, s->s_frame_cb, 0u);          /* wl_callback.done */
+        m_begin(&m, s->s_frame_cb, 0u);
         m_u32(&m, wlc_now_ms());
         m_send(&m, w->client);
         wl_delete_id(w->client, s->s_frame_cb);
@@ -1360,12 +1220,6 @@ bool wlc_frames_done(void)
     return any;
 }
 
-/* ------------------------------------------------------------------ */
-/* socket pump                                                          */
-/* ------------------------------------------------------------------ */
-
-/* One recvmsg: append bytes, queue any SCM_RIGHTS fds. Returns the byte
- * count, 0 on EOF, or a negative errno (-11 = nothing to read). */
 static int32_t pump_read(wlc_client_t *c)
 {
     if (c->rxlen >= WLC_RX_CAP) return -11;
@@ -1416,10 +1270,10 @@ static void process_rx(wlc_client_t *c)
             wlc_client_drop(c);
             return;
         }
-        if (c->rxlen - off < size) break;         /* partial */
+        if (c->rxlen - off < size) break;
         dispatch(c, id, op, m + 8, size - 8u);
-        if (c->fd < 0) return;                    /* dropped mid-dispatch */
-        off += size;                              /* sizes are 4-aligned */
+        if (c->fd < 0) return;
+        off += size;
     }
     if (off > 0u) {
         memmove(c->rx, c->rx + off, c->rxlen - off);
@@ -1427,7 +1281,6 @@ static void process_rx(wlc_client_t *c)
     }
 }
 
-/* Returns true if anything was read, so the main loop knows not to nap. */
 bool wlc_client_pump(wlc_client_t *c)
 {
     if (!c || c->fd < 0) return false;
@@ -1437,7 +1290,7 @@ bool wlc_client_pump(wlc_client_t *c)
     for (uint32_t i = 0u; i < 64u; i++) {
         int32_t r = pump_read(c);
         if (r == 0) { wlc_client_drop(c); return true; }
-        if (r < 0) break;                         /* EAGAIN */
+        if (r < 0) break;
         any = true;
         process_rx(c);
         if (c->fd < 0) return true;

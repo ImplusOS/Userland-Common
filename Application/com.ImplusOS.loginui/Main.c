@@ -1,38 +1,3 @@
-/*
- * com.ImplusOS.loginui -- the login screen.
- *
- * Spawned by the init process (Userland.ELF) once the userland services are
- * up, before the window manager. It draws straight to the framebuffer, and
- * draws it the way the window manager will: the WM's own rasteriser, font
- * renderer, icons and theme are compiled in from its tree (see Makefile), so
- * the screen is the desktop's wallpaper with a taskbar along the bottom (the
- * logo, a power button, the clock) and one window in the middle with the
- * WM's frame, shadow and title bar:
- *
- *   "サインイン"      the accounts in a list, a password box, and the
- *                     buttons to sign in or to make another account;
- *   "ユーザーの作成"  name, password and confirmation. It is the first thing
- *                     shown when there is no account yet -- the system asks
- *                     for one before anything else can start.
- *
- * Signing in makes the account's folder, /home/<name>, records the session
- * in /run (Session.h) and starts the window-manager session; this process
- * then stays resident as the session leader. The accounts are in
- * /home/.users.db, on the boot disk (Accounts.h).
- *
- * Drawing is incremental. The wallpaper, with the window's shadow baked in
- * once (build_shade()), stays in memory; each frame compares what the
- * window, the taskbar and the power menu show with the last frame
- * (refresh()) and repaints and presents only the parts that changed. A key
- * repaints the window, the clock's seconds repaint the taskbar, and the
- * pointer alone moves two small squares.
- *
- * Unattended login, for test rigs: /var/System/autologin, or the image's
- * Resource/autologin.conf, holding "name" (an existing account, no
- * password) or "name:password" (made on first boot). The shipped one is
- * only a comment.
- */
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -58,8 +23,6 @@
 
 #include "Accounts.h"
 
-/* ------------------------------------------------------------- resources */
-
 #define WM_DIR          "/Userland/com.ImplusOS.windowmanager"
 #define WM_PATH         WM_DIR "/com.ImplusOS.windowmanager.ELF"
 #define SYSNOTIF        "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF"
@@ -73,10 +36,6 @@
 #define AUTOLOGIN_FILE  "/var/System/autologin"
 #define AUTOLOGIN_SEED  "/Userland/com.ImplusOS.loginui/Resource/autologin.conf"
 
-/* ------------------------------------------------------------- metrics */
-
-/* The UI toolkit's (API/Source/UI.c), so the window's insides look like
- * every other ImplusOS application's. */
 #define ROW_H       48
 #define CTRL_H      36
 #define LIST_PAD    4
@@ -86,7 +45,6 @@
 #define WINDOW_W    400u
 #define LIST_ROWS_MAX 4u
 
-/* The taskbar's (WM_Taskbar.c). */
 #define TB_PAD          3
 #define TB_TRAY_ICON_W  34u
 #define TB_CLOCK_PAD    8
@@ -94,7 +52,6 @@
 #define TB_CLOCK_FONT   (THEME_FONT_SMALL - 1.0f)
 #define TB_ICON_SZ      18u
 
-/* The decoration's (WM_Decoration.c). */
 #define DECOR_ICON_SIZE   16u
 #define DECOR_SHADOW_PCT  25u
 #define BTN_GLYPH         16u
@@ -102,7 +59,6 @@
 #define POWER_MENU_W    208u
 #define POWER_ROW_H     40u
 
-/* What the pointer can be over. */
 enum {
     C_NONE = 0,
     C_CLOSE,
@@ -118,7 +74,7 @@ enum {
     C_POWER,
     C_RESTART,
     C_SHUTDOWN,
-    C_ROW = 100,        /* + the account's index */
+    C_ROW = 100,
 };
 
 typedef enum { VIEW_SIGNIN, VIEW_CREATE } view_t;
@@ -129,18 +85,18 @@ typedef struct {
 } field_t;
 
 typedef struct {
-    wm_rect_t frame;            /* the window, title bar included */
-    wm_rect_t close;            /* its close button, or empty      */
+    wm_rect_t frame;
+    wm_rect_t close;
     int32_t   y_heading;
     int32_t   y_subheading;
-    /* sign-in */
+
     wm_rect_t list;
-    uint32_t  rows;             /* rows the list shows             */
+    uint32_t  rows;
     int32_t   y_pw_label;
     wm_rect_t pw;
     wm_rect_t btn_new;
     wm_rect_t btn_signin;
-    /* create */
+
     int32_t   y_name_label;
     wm_rect_t name;
     int32_t   y_name_hint;
@@ -150,9 +106,9 @@ typedef struct {
     wm_rect_t npw2;
     wm_rect_t btn_cancel;
     wm_rect_t btn_create;
-    /* both */
+
     int32_t   y_status;
-    /* the taskbar */
+
     wm_rect_t dock;
     wm_rect_t logo;
     wm_rect_t power;
@@ -162,14 +118,12 @@ typedef struct {
     wm_rect_t menu_shutdown;
 } layout_t;
 
-/* ------------------------------------------------------------- state */
-
 static wm_theme_t g_wt;
 static wm_font_t  g_font;
 
-static uint32_t *g_fb;          /* the display's buffer                     */
-static uint32_t *g_scene;       /* everything but the pointer               */
-static uint32_t *g_wall;        /* the wallpaper at screen size, or NULL    */
+static uint32_t *g_fb;
+static uint32_t *g_scene;
+static uint32_t *g_wall;
 static uint32_t  g_w, g_h;
 
 static uint32_t *g_logo;
@@ -180,9 +134,9 @@ static uint32_t  g_count;
 
 static struct {
     view_t   view;
-    int32_t  focus;             /* C_LIST, C_PASSWORD, C_NAME, ...      */
-    int32_t  sel;               /* the chosen account                   */
-    uint32_t scroll;            /* first row the list shows             */
+    int32_t  focus;
+    int32_t  sel;
+    uint32_t scroll;
     field_t  pw, name, npw, npw2;
     char     status[192];
     bool     status_error;
@@ -191,22 +145,17 @@ static struct {
     uint64_t lock_until;
     int32_t  mx, my;
     bool     button_down;
-    int32_t  pressed;           /* control the button went down on      */
-    int32_t  hot;               /* control under the pointer            */
+    int32_t  pressed;
+    int32_t  hot;
     char     clock[32];
 } g;
 
 static layout_t L;
 
-/* The wallpaper with the window's shadow over it, for the part of the
- * screen the shadow reaches: painted once per window frame, since the
- * shadow costs more than everything else on the screen together. */
 static uint32_t *g_shade;
-static wm_rect_t g_shade_box;   /* where it sits on the screen, or empty */
+static wm_rect_t g_shade_box;
 
 static const theme_t *th(void) { return &g_wt.color; }
-
-/* ------------------------------------------------------------- helpers */
 
 static bool in_rect(wm_rect_t r, int32_t x, int32_t y)
 {
@@ -237,7 +186,6 @@ static void text_at(wm_canvas_t *c, int32_t x, int32_t y, const char *s,
     if (g_font.loaded) wm_font_draw(&g_font, c, x, y, s, color, size, max_w);
 }
 
-/* Text centred vertically in a box `h` tall starting at `y`. */
 static void text_mid(wm_canvas_t *c, int32_t x, int32_t y, int32_t h,
                      const char *s, uint32_t color, float size, uint32_t max_w)
 {
@@ -249,7 +197,6 @@ static uint32_t text_w(const char *s, float size)
     return g_font.loaded ? wm_font_measure(&g_font, s, size) : 0u;
 }
 
-/* A rounded box with a `bw`-pixel outline, the toolkit's "boxed". */
 static void boxed(wm_canvas_t *c, wm_rect_t r, uint32_t radius,
                   uint32_t fill, uint32_t border, uint32_t bw)
 {
@@ -259,8 +206,6 @@ static void boxed(wm_canvas_t *c, wm_rect_t r, uint32_t radius,
     wm_rect_t in = { r.x + (int32_t)bw, r.y + (int32_t)bw, r.w - bw * 2u, r.h - bw * 2u };
     wm_canvas_fill_rounded(c, in, radius > bw ? radius - bw : 0u, fill);
 }
-
-/* ------------------------------------------------------------- layout */
 
 static bool first_account(void) { return g_count == 0u; }
 
@@ -273,7 +218,6 @@ static void layout_taskbar(void)
     uint32_t square = dh > (uint32_t)TB_PAD * 2u ? dh - (uint32_t)TB_PAD * 2u : 0u;
     L.logo = (wm_rect_t){ TB_PAD, L.dock.y + TB_PAD, square, square };
 
-    /* The clock slot is as wide as its wider row, as on the desktop. */
     char date[32];
     const char *time_part = g.clock;
     snprintf(date, sizeof(date), "%s", g.clock);
@@ -304,7 +248,7 @@ static void layout_window(void)
 {
     uint32_t title_h = g_wt.title_height;
     int32_t x0 = PAD, w0 = (int32_t)WINDOW_W - PAD * 2;
-    int32_t y = (int32_t)title_h + 1 + 18;      /* relative to the frame */
+    int32_t y = (int32_t)title_h + 1 + 18;
 
     if (g.view == VIEW_SIGNIN) {
         L.y_heading = y;
@@ -355,7 +299,6 @@ static void layout_window(void)
         y += CTRL_H + PAD;
     }
 
-    /* Centred in the work area -- the screen above the taskbar. */
     uint32_t fh = (uint32_t)y;
     int32_t work_h = L.dock.y;
     int32_t fx = ((int32_t)g_w - (int32_t)WINDOW_W) / 2;
@@ -363,7 +306,6 @@ static void layout_window(void)
     if (fy < 8) fy = 8;
     L.frame = (wm_rect_t){ fx, fy, WINDOW_W, fh };
 
-    /* Everything above was relative to the frame. */
     wm_rect_t *rects[] = { &L.list, &L.pw, &L.btn_new, &L.btn_signin, &L.name,
                            &L.npw, &L.npw2, &L.btn_cancel, &L.btn_create };
     for (size_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i) {
@@ -376,7 +318,6 @@ static void layout_window(void)
     for (size_t i = 0; i < sizeof(ys) / sizeof(ys[0]); ++i)
         if (*ys[i] >= 0) *ys[i] += fy;
 
-    /* Only a second account's dialog can be dismissed. */
     if (g.view == VIEW_CREATE && !first_account()) {
         int32_t right = fx + (int32_t)WINDOW_W - (int32_t)WM_TITLE_BUTTON_MARGIN;
         L.close = (wm_rect_t){ right - (int32_t)WM_TITLE_BUTTON_SIZE,
@@ -424,20 +365,12 @@ static int32_t hit_test(int32_t x, int32_t y)
     return C_NONE;
 }
 
-/* ------------------------------------------------------------- drawing */
-
-/* Everything wm_canvas_shadow() paints around `r`: its ramp reaches
- * WM_SHADOW_POPUP px out on each side and is pushed down by 2/5 of that,
- * so it ends less than twice as far out at the bottom. */
 static wm_rect_t shadow_box(wm_rect_t r)
 {
     uint32_t s = WM_SHADOW_POPUP;
     return (wm_rect_t){ r.x - (int32_t)s, r.y - (int32_t)s, r.w + s * 2u, r.h + s * 3u };
 }
 
-/* Paint g_shade for the window as it is laid out now: the wallpaper
- * under the shadow's reach, and the shadow over it, as the window manager
- * draws a focused window's. Without memory for it there is no shadow. */
 static void build_shade(void)
 {
     g_shade_box = (wm_rect_t){ 0, 0, 0u, 0u };
@@ -464,7 +397,6 @@ static void build_shade(void)
                      color_alpha(0xFF000000u, DECOR_SHADOW_PCT), 255u);
 }
 
-/* The wallpaper, shadow included, inside the canvas's clip. */
 static void draw_backdrop(wm_canvas_t *c)
 {
     wm_rect_t r = c->clip;
@@ -488,8 +420,6 @@ static void draw_backdrop(wm_canvas_t *c)
     }
 }
 
-/* The window frame exactly as WM_Decoration.c draws a focused window (its
- * shadow is in the backdrop). */
 static void draw_frame(wm_canvas_t *c, const char *title)
 {
     wm_rect_t frame = L.frame;
@@ -547,7 +477,6 @@ static void draw_button(wm_canvas_t *c, wm_rect_t r, const char *label,
     text_mid(c, tx, r.y, (int32_t)r.h, label, fg, THEME_FONT_BODY, r.w - 24u);
 }
 
-/* A text box; `secret` draws the characters as dots. */
 static void draw_textbox(wm_canvas_t *c, wm_rect_t r, const field_t *f,
                          bool secret, int32_t id)
 {
@@ -668,8 +597,6 @@ static void draw_create(wm_canvas_t *c)
     draw_button(c, L.btn_create, "作成してサインイン", true, C_CREATE);
 }
 
-/* A taskbar destination's container: on when active, a state layer while
- * hovered, nothing otherwise (WM_Taskbar.c's draw_destination). */
 static void draw_destination(wm_canvas_t *c, wm_rect_t box, bool active, bool hovered)
 {
     if (!active && !hovered) return;
@@ -684,7 +611,6 @@ static void draw_taskbar(wm_canvas_t *c)
     wm_canvas_fill(c, dock, th()->surface);
     wm_canvas_fill(c, (wm_rect_t){ 0, dock.y, dock.w, 1u }, th()->border);
 
-    /* The Start button's logo, without the button: there is no menu yet. */
     uint32_t isz = 24u;
     wm_rect_t ir = { L.logo.x + (int32_t)(L.logo.w - isz) / 2,
                      L.logo.y + (int32_t)(L.logo.h - isz) / 2, isz, isz };
@@ -699,7 +625,6 @@ static void draw_taskbar(wm_canvas_t *c)
                                  TB_ICON_SZ, TB_ICON_SZ },
                  WM_ICON_POWER, g.power_open ? th()->text : th()->text_dim);
 
-    /* "YYYY/MM/DD HH:MM:SS": the time over the date, right-aligned. */
     char date[32];
     snprintf(date, sizeof(date), "%s", g.clock);
     const char *time_part = g.clock;
@@ -748,7 +673,6 @@ static void draw_power_menu(wm_canvas_t *c)
     }
 }
 
-/* Repaint the scene inside `r`: every layer, clipped to it. */
 static void render_rect(wm_rect_t r)
 {
     wm_canvas_t c;
@@ -760,8 +684,6 @@ static void render_rect(wm_rect_t r)
     draw_taskbar(&c);
     draw_power_menu(&c);
 }
-
-/* ------------------------------------------------------------- presenting */
 
 #define CURSOR_BOX 32
 
@@ -785,9 +707,6 @@ static void present_all(void)
     draw_present();
 }
 
-/* Copy `rects` of the scene to the display's buffer, draw the pointer over
- * it and send just those rects to the display. The pointer's squares, old
- * and new, are always among them. */
 static void present_rects(const wm_rect_t *damage, uint32_t count,
                           int32_t old_x, int32_t old_y)
 {
@@ -813,11 +732,6 @@ static void present_rects(const wm_rect_t *damage, uint32_t count,
     if (k) draw_present_rects(out, k);
 }
 
-/* ------------------------------------------------------------- damage */
-
-/* What each part of the screen shows, reduced to the state it is drawn
- * from. refresh() compares them with the last frame's, so no input handler
- * has to say what it changed. */
 typedef struct {
     view_t    view;
     wm_rect_t frame;
@@ -843,14 +757,13 @@ typedef struct {
 static window_look_t  g_shown_window;
 static taskbar_look_t g_shown_taskbar;
 static menu_look_t    g_shown_menu;
-static bool           g_shown;          /* false: nothing is on the screen */
+static bool           g_shown;
 
 static bool window_control(int32_t id)
 {
     return (id >= C_CLOSE && id <= C_CREATE) || id >= C_ROW;
 }
 
-/* memset first: the structs are compared whole, padding included. */
 static void look_window(window_look_t *w)
 {
     memset(w, 0, sizeof(*w));
@@ -888,9 +801,6 @@ static void look_menu(menu_look_t *m)
     m->open = g.power_open;
 }
 
-/* Bring the display up to date with the state: repaint whatever looks
- * different from the last frame, and present it together with the pointer,
- * which was at (old_x, old_y). */
 static void refresh(int32_t old_x, int32_t old_y)
 {
     layout();
@@ -912,7 +822,7 @@ static void refresh(int32_t old_x, int32_t old_y)
     } else {
         if (memcmp(&w, &g_shown_window, sizeof(w)) != 0) {
             if (memcmp(&w.frame, &g_shown_window.frame, sizeof(w.frame)) != 0) {
-                /* Another size or place: the shadow moves with it. */
+
                 wm_region_add(&damage, shadow_box(g_shown_window.frame), screen);
                 build_shade();
                 wm_region_add(&damage, shadow_box(w.frame), screen);
@@ -943,8 +853,6 @@ static void refresh(int32_t old_x, int32_t old_y)
     }
 }
 
-/* ------------------------------------------------------------- session */
-
 static void start_session(const account_t *account)
 {
     accounts_begin_session(account, g_accounts, g_count);
@@ -953,8 +861,6 @@ static void start_session(const account_t *account)
     if (wm >= 0) process_set_priority(wm, 3);
     process_yield();
 
-    /* Wait for the window manager to register, up to a minute. This is a
-     * timeout, not a delay -- it ends the moment the WM is up. */
     int32_t wm_pid = -1;
     for (int i = 0; i < 3000; ++i) {
         wm_pid = window_get_wm_pid();
@@ -973,7 +879,6 @@ static const account_t *find_account(const char *name)
     return NULL;
 }
 
-/* Say what is happening, show it, and go. Never returns. */
 static void begin(const account_t *account)
 {
     g.power_open = false;
@@ -997,8 +902,6 @@ static bool read_small_file(const char *path, char *out, size_t out_sz)
     return true;
 }
 
-/* Unattended login (see the top of this file). Returns only when there is
- * none to do. */
 static void try_autologin(void)
 {
     char raw[192];
@@ -1006,7 +909,6 @@ static void try_autologin(void)
         !read_small_file(AUTOLOGIN_SEED, raw, sizeof(raw)))
         return;
 
-    /* The first line that is not a comment. */
     char *line = raw;
     for (;;) {
         while (*line == '\n' || *line == '\r' || *line == ' ') ++line;
@@ -1047,8 +949,6 @@ static void try_autologin(void)
     }
     begin(a);
 }
-
-/* ------------------------------------------------------------- actions */
 
 static void show_create(void)
 {
@@ -1162,8 +1062,6 @@ static void activate(int32_t id)
     }
 }
 
-/* ------------------------------------------------------------- input */
-
 static field_t *focused_field(void)
 {
     switch (g.focus) {
@@ -1178,7 +1076,7 @@ static field_t *focused_field(void)
 static void field_type(field_t *f, char ch)
 {
     if (f == &g.name) {
-        /* Account names are lower-case ASCII; type the rest as it will be. */
+
         if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
         bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
                   ch == '_' || ch == '-';
@@ -1197,7 +1095,6 @@ static void field_backspace(field_t *f)
 #define KEY_WORDS (65536u / 64u)
 static uint64_t g_key_down[KEY_WORDS];
 
-/* true for a press that is not a repeat of a held key. */
 static bool key_edge(uint16_t kc, bool pressed)
 {
     uint64_t m = 1ULL << (kc & 63u);
@@ -1251,7 +1148,7 @@ static void on_key(const input_keyboard_event_t *ev)
                 g.focus = C_PASSWORD;
                 return;
             }
-            /* Typing goes to the password box. */
+
             if (!(ev->ascii >= 32 && ev->ascii < 127) && !back) return;
             g.focus = C_PASSWORD;
         }
@@ -1323,9 +1220,6 @@ static void on_wheel(int32_t delta)
     g.scroll = (uint32_t)top;
 }
 
-/* Raw mouse events: relative deltas, or absolute 0..INPUT_MOUSE_ABS_MAX
- * from a tablet. Each one is handled in turn, so a click that comes and
- * goes within one poll is not lost. Returns whether the pointer moved. */
 static bool poll_mouse(void)
 {
     bool moved = false;
@@ -1356,12 +1250,9 @@ static bool poll_mouse(void)
     return moved;
 }
 
-/* ------------------------------------------------------------- startup */
-
 static bool update_clock(void)
 {
-    /* A few reads a second keep the seconds honest without an RTC read
-     * every frame. */
+
     static uint64_t last_ms;
     uint64_t now = get_uptime_ms();
     if (g.clock[0] && now - last_ms < 250u) return false;
@@ -1377,7 +1268,6 @@ static bool update_clock(void)
     return true;
 }
 
-/* The wallpaper, cover-fitted to the screen as the desktop shows it. */
 static void load_wallpaper(void)
 {
     uint32_t iw = 0u, ih = 0u;
@@ -1407,7 +1297,7 @@ int _start(void);
 
 int _start(void)
 {
-    /* The shell's theme, from the files the window manager reads. */
+
     wm_theme_set_defaults(&g_wt);
     (void)wm_theme_load(&g_wt, THEME_SHIPPED);
     (void)wm_theme_load(&g_wt, THEME_USER);
@@ -1433,7 +1323,6 @@ int _start(void)
     g.sel = 0;
     try_autologin();
 
-    /* No account yet: making one is the only way on. */
     g.sel = g_count ? 0 : -1;
     if (g_count) show_signin();
     else show_create();

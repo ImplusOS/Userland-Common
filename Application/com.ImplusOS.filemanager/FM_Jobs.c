@@ -1,31 +1,3 @@
-/*
- * Copy, move and delete -- and the clipboard they start from.
- *
- * A job never runs to completion inside one call. Copying a Wine prefix or
- * a browser profile is hundreds of megabytes, and the window has to keep
- * painting and answering its close button meanwhile, so the work is a
- * stack of small steps that fm_job_tick() takes from for a few
- * milliseconds per frame:
- *
- *   W_COPY src dst   a file: start copying it chunk by chunk;
- *                    a folder: create dst, push a W_COPY per child
- *   W_MOVE src dst   rename if the filesystem can (files on one tmpfs);
- *                    otherwise as W_COPY, then remove src (a folder: a
- *                    W_RMDIR pushed under its children, so it runs last)
- *   W_DELETE path    a file: unlink; a folder: W_RMDIR under a W_DELETE
- *                    per child
- *   W_RMDIR path     remove a folder that should now be empty
- *
- * Folders are recursed in userland because the kernel has no rmdir and no
- * directory rename: tmpfs unlink() of a folder drops only the folder's own
- * node, which would leave its children reachable under a name that no
- * longer lists, and vfs_rename() renames files only.
- *
- * The clipboard is a small file in /run (tmpfs), so every file manager
- * window -- each is its own process -- shares one: "copy" or "cut" on the
- * first line, then one absolute path per line.
- */
-
 #include "FM.h"
 
 #include <stdio.h>
@@ -43,7 +15,7 @@
 typedef enum { W_COPY = 0, W_MOVE, W_DELETE, W_RMDIR } work_type_t;
 
 typedef struct {
-    uint8_t type;       /* work_type_t */
+    uint8_t type;
     uint8_t is_dir;
     char   *src;
     char   *dst;
@@ -56,7 +28,6 @@ static bool      g_clear_clipboard_after;
 static char      g_select_names[SELECT_AFTER_MAX][FM_NAME_MAX];
 static uint32_t  g_select_count;
 
-/* the file being copied, across ticks */
 static struct {
     bool     active;
     int32_t  in, out;
@@ -66,8 +37,6 @@ static struct {
 } g_fc;
 
 static uint8_t *g_chunk;
-
-/* ------------------------------------------------------------ clipboard */
 
 static char *read_small_file(const char *path, uint32_t max, uint32_t *len)
 {
@@ -124,7 +93,6 @@ void fm_clipboard_set(bool cut)
     g.clip_checked_ms = get_uptime_ms();
 }
 
-/* Iterate the clipboard: returns the mode and calls `each` per path. */
 typedef void (*clip_each_t)(const char *path, void *user);
 
 static int clipboard_read(clip_each_t each, void *user)
@@ -164,7 +132,6 @@ void fm_clipboard_refresh(bool force)
     g.clip_count = mode >= 0 ? n : 0;
 }
 
-/* Paint asks per entry; answer from a cached copy of the list. */
 static char    *g_cut_cache;
 static uint64_t g_cut_cache_ms;
 
@@ -195,10 +162,6 @@ static void clipboard_clear(void)
     g_cut_cache = NULL;
 }
 
-/* ------------------------------------------------------------ names */
-
-/* "name.ext" in `dir` if free; otherwise "name - コピー.ext" (a copy into
- * the folder it came from) or "name (2).ext", counting up. */
 bool fm_unique_name(const char *dir, const char *name, bool copy_suffix,
                     char *out, size_t cap)
 {
@@ -232,8 +195,6 @@ bool fm_unique_name(const char *dir, const char *name, bool copy_suffix,
     }
     return false;
 }
-
-/* ------------------------------------------------------------ stack */
 
 static char *dup_str(const char *s)
 {
@@ -270,7 +231,6 @@ static void job_error(const char *what, const char *path)
         snprintf(g_job.first_error, sizeof(g_job.first_error), "%s: %s", what, fm_basename(path));
 }
 
-/* Push one work item per child of `dir`, in reverse so they run in order. */
 static bool push_children(work_type_t type, const char *dir, const char *dst_dir)
 {
     int32_t d = file_opendir(dir);
@@ -308,8 +268,6 @@ static bool dir_is_empty(const char *dir)
     return empty;
 }
 
-/* ------------------------------------------------------------ steps */
-
 static void file_copy_abort(void)
 {
     if (!g_fc.active) return;
@@ -324,7 +282,7 @@ static bool file_copy_start(const char *src, const char *dst, bool remove_src)
     memset(&g_fc, 0, sizeof(g_fc));
     g_fc.in = file_open(src, 0);
     if (g_fc.in < 0) { job_error("読み取れません", src); return false; }
-    int64_t end = file_seek(g_fc.in, 0, 2 /* SEEK_END */);
+    int64_t end = file_seek(g_fc.in, 0, 2  );
     (void)file_seek(g_fc.in, 0, 0);
     g_fc.size = end > 0 ? (uint64_t)end : 0u;
     g_fc.out = file_creat(dst);
@@ -343,7 +301,6 @@ static bool file_copy_start(const char *src, const char *dst, bool remove_src)
     return true;
 }
 
-/* Copy one chunk; false once the file is finished (or failed). */
 static bool file_copy_step(void)
 {
     if (!g_chunk) g_chunk = malloc(CHUNK);
@@ -464,8 +421,6 @@ static void remember_select(const char *name)
         snprintf(g_select_names[g_select_count++], FM_NAME_MAX, "%s", name);
 }
 
-/* ------------------------------------------------------------ public */
-
 bool fm_job_active(void) { return g_job.op != JOB_NONE; }
 const fm_job_status_t *fm_job_status(void) { return &g_job; }
 
@@ -501,7 +456,6 @@ void fm_job_tick(void)
 
 typedef struct { uint32_t pushed; bool cut; } paste_ctx_t;
 
-/* Collected first, then pushed in reverse so the first runs first. */
 typedef struct { char src[FM_PATH_MAX]; char dst[FM_PATH_MAX]; bool is_dir; } paste_item_t;
 static paste_item_t *g_paste_items;
 static uint32_t      g_paste_n, g_paste_cap;
@@ -516,7 +470,7 @@ static void paste_each(const char *src, void *user)
     char parent[FM_PATH_MAX];
     fm_parent(src, parent, sizeof(parent));
     bool same_dir = strcmp(parent, g.cwd) == 0;
-    if (ctx->cut && same_dir) { ++g_paste_skipped; return; }      /* nothing to move */
+    if (ctx->cut && same_dir) { ++g_paste_skipped; return; }
     if (is_dir && fm_is_inside(g.cwd, src)) { g_paste_into_self = true; return; }
     char name[FM_NAME_MAX];
     if (!fm_unique_name(g.cwd, fm_basename(src), same_dir, name, sizeof(name))) return;
@@ -544,7 +498,7 @@ void fm_paste(void)
     g_paste_skipped = 0;
     g_paste_into_self = false;
     g_select_count = 0;
-    /* the mode is the first line, the paths follow: read the mode first */
+
     int mode = clipboard_read(NULL, NULL);
     if (mode < 0) { fm_status("クリップボードは空です"); return; }
     ctx.cut = mode == 1;
@@ -583,8 +537,6 @@ void fm_delete_selection(void)
     fm_job_tick();
 }
 
-/* A rename. A file goes through rename(); a folder has no rename in the
- * kernel, so it is moved piece by piece like a cut-and-paste. */
 bool fm_move_one(const char *src, const char *dst, bool is_dir)
 {
     if (!is_dir) return file_rename(src, dst) >= 0;

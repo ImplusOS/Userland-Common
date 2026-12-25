@@ -24,11 +24,6 @@ LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 RESOURCE_DIR := Resource
 JP_FONT_SRC := ../../../BootManager/Source/Resource/Fonts/NotoSansJP-Regular.ttf
 
-# Resource/ is the unmodified upstream Linux Firefox release (x86_64; on
-# arm64 it runs under the translator): not built here, only staged. Not
-# committed to git (see .gitignore). `make fetch` downloads the pinned
-# release below from Mozilla, checks its sha256 and unpacks it into
-# Resource/ -- the only step that needs the network; `all` never fetches.
 FIREFOX_VERSION ?= 160.0.1
 FIREFOX_LOCALE  ?= ja
 FIREFOX_SHA256  ?= 23ada07d9e9b3d7f1b37915814b2368aaaf1d9f5a9bd5a5c2c3ba51f1cc821d7

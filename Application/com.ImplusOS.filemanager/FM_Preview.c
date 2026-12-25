@@ -1,30 +1,13 @@
-/*
- * The preview pane, and what a Windows program is.
- *
- * The pane shows the one selected item: a folder's item count, the start
- * of a text file, a picture scaled to fit, or -- for a Windows program --
- * which CPU it was built for. That one matters here: a 32-bit program runs
- * through Wine's WoW64 (the i386-windows DLLs from libwine:i386), which is
- * slow and not complete, and the pane says so before anyone double-clicks
- * one and wonders why it takes so long.
- *
- * Content is loaded from on_tick when the selection changes, never during
- * a paint.
- */
-
 #include "FM.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-
 #define TEXT_PREVIEW_MAX  (24u * 1024u)
 #define IMAGE_FILE_MAX    (32u * 1024u * 1024u)
 #define PE_SCAN_MAX       (768u * 1024u)
 #define FOLDER_COUNT_MAX  10000u
-
-/* ------------------------------------------------------------ helpers */
 
 static uint8_t *read_head(const char *path, uint32_t max, uint32_t *len)
 {
@@ -71,9 +54,9 @@ bool fm_read_pe(const char *path, fm_pe_info_t *out)
             const uint8_t *opt = b + pe + 24;
             uint16_t magic = rd16(opt);
             out->subsystem = rd16(opt + 68);
-            uint32_t dd = magic == 0x20b ? 112u : 96u;          /* data directories */
+            uint32_t dd = magic == 0x20b ? 112u : 96u;
             if (pe + 24u + dd + 15u * 8u <= len)
-                out->dotnet = rd32(opt + dd + 14u * 8u) != 0;   /* CLR runtime header */
+                out->dotnet = rd32(opt + dd + 14u * 8u) != 0;
             ok = true;
         }
     }
@@ -115,8 +98,6 @@ bool fm_is_elf(const char *path)
     return elf;
 }
 
-/* ------------------------------------------------------------ loading */
-
 void fm_preview_clear(void)
 {
     free(g.preview.text);
@@ -129,7 +110,7 @@ static void load_text(const char *path)
     uint32_t len = 0;
     uint8_t *b = read_head(path, TEXT_PREVIEW_MAX, &len);
     if (!b) { snprintf(g.preview.error, sizeof(g.preview.error), "ファイルを読み取れません"); return; }
-    /* binary data is not text, whatever its name */
+
     uint32_t nul = 0;
     for (uint32_t i = 0; i < len; ++i) if (b[i] == 0) ++nul;
     if (nul > 0) {
@@ -137,7 +118,7 @@ static void load_text(const char *path)
         g.preview.kind = PV_PLAIN;
         return;
     }
-    /* tabs to spaces, CR dropped: the font has no glyph for either */
+
     char *t = malloc((size_t)len * 4u + 1u);
     uint32_t o = 0, col = 0;
     for (uint32_t i = 0; t && i < len; ++i) {
@@ -183,7 +164,7 @@ static void load_image(const char *path)
     if (ph < 1) ph = 1;
     uint32_t *px = malloc((size_t)pw * (size_t)ph * 4u);
     if (px) {
-        /* box filter: each output pixel averages the source pixels under it */
+
         for (int32_t y = 0; y < ph; ++y) {
             int32_t sy0 = (int32_t)((int64_t)y * h / ph), sy1 = (int32_t)((int64_t)(y + 1) * h / ph);
             if (sy1 <= sy0) sy1 = sy0 + 1;
@@ -240,7 +221,7 @@ void fm_preview_update(void)
     if (n > 1) snprintf(key, sizeof(key), "\x01multi:%u:%llu", n, (unsigned long long)bytes);
     else if (e) fm_join(g.cwd, e->name, key, sizeof(key));
     else key[0] = '\0';
-    /* a changed size is a changed file (a download finishing) */
+
     if (e) {
         size_t kl = strlen(key);
         snprintf(key + kl, sizeof(key) - kl, "\x01%u", e->size);
@@ -268,7 +249,7 @@ void fm_preview_update(void)
         g.preview.kind = fm_read_pe(full, &g.preview.pe) ? PV_PROGRAM : PV_PLAIN;
         break;
     default:
-        /* a name with no extension may still be text (README, LICENSE) */
+
         if (!strchr(e->name, '.') && e->size < 4u * 1024u * 1024u && !fm_is_elf(full)) load_text(full);
         else g.preview.kind = PV_PLAIN;
         break;

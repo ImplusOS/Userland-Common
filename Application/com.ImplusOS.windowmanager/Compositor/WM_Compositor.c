@@ -18,8 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Body colour of the pointer sprite. See draw_cursor() for why this is not
- * a scheme role. */
 #define WM_CURSOR_FILL 0xFFFFFFFFu
 
 static wm_rect_t display_bounds(const wm_state_t *state)
@@ -57,9 +55,7 @@ bool wm_compositor_init(wm_state_t *state, uint32_t width, uint32_t height)
     c->mapped_framebuffer = (uint32_t *)sys_get_display_framebuffer();
     c->buffer_bytes       = (uint32_t)bytes64;
     wm_region_reset(&c->damage);
-    /* Composite on the host GPU when the VirtIO-GPU 3D backend is there;
-     * otherwise -- and whenever that path fails -- this file's CPU
-     * compositor does the work. */
+
     (void)wm_gpu_init(state);
     return true;
 }
@@ -128,8 +124,7 @@ void wm_compositor_generate_background(wm_state_t *state)
         wm_spatial_draw(state, &canvas);
     } else if (state->assets.wallpaper_pixels &&
                wm_spatial_flat_rect(state, &flat)) {
-        /* The layers are still loading: the same picture, at the zoom the
-         * layers will have, so nothing moves when they take over. */
+
         wm_canvas_blit_scaled(&canvas, flat, state->assets.wallpaper_pixels,
                               state->assets.wallpaper_width,
                               state->assets.wallpaper_height, 255u, 0u);
@@ -159,8 +154,6 @@ void wm_compositor_generate_background(wm_state_t *state)
         }
     }
 
-    /* Desktop icons (default: none) are painted into the static background;
-     * WM_Main re-runs this once the font is available. */
     wm_desktop_draw(state, &canvas);
 }
 
@@ -185,9 +178,7 @@ bool wm_compositor_pending_is_cursor_only(const wm_state_t *state)
 {
     if (!state) return false;
     const wm_compositor_t *c = &state->compositor;
-    /* Any queued damage means something other than the pointer needs the
-     * frame (a window repaint, a hover highlight, the clock), and that is
-     * exactly what the cadence is there to batch. */
+
     if (!wm_region_is_empty(&c->damage)) return false;
     if (wm_spatial_needs_frame()) return false;
     return c->previous_cursor_visible != state->scene.cursor_visible ||
@@ -215,11 +206,6 @@ static bool rect_contains_rect(wm_rect_t outer, wm_rect_t inner)
            (int64_t)inner.y + inner.h <= (int64_t)outer.y + outer.h;
 }
 
-/* Find the topmost opaque window that completely covers this damage clip.
- * Anything below it is invisible, but used to be fully rasterized before
- * the covering window was painted.  This matters especially for a maximized
- * client: a damage rectangle in that client otherwise walks every desktop
- * and background window first. */
 static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
                                        wm_layer_t *anchor_layer)
 {
@@ -232,9 +218,7 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
                 !w->surface_opaque || w->visual_alpha < 0.999f ||
                 w->visual_scale < 0.999f || w->visual_scale > 1.001f)
                 continue;
-            /* visual_bounds() includes the drop shadow margin.  The shadow
-             * is translucent, so it cannot by itself hide lower windows;
-             * use only the actually opaque frame as the occlusion source. */
+
             wm_rect_t bounds = {
                 w->frame.x,
                 w->frame.y,
@@ -250,9 +234,6 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
     return NULL;
 }
 
-/* The work area (the screen above the taskbar) is under one opaque
- * window, a maximized one say: the wallpaper does not show, and moving its
- * layers would repaint the screen for nothing. */
 static bool desktop_hidden(wm_state_t *state)
 {
     wm_rect_t area = display_bounds(state);
@@ -264,12 +245,6 @@ static bool desktop_hidden(wm_state_t *state)
     return opaque_clip_anchor(state, area, &layer) != NULL;
 }
 
-/* What moving the wallpaper's layers can change on the CPU: the screen less
- * the largest opaque window, inset by its rounded corners. A maximized
- * window still leaves a margin of wallpaper around it, and repainting the
- * window under that for every step of the motion would be most of the
- * cost. Windows over the opaque one composite over it, not the wallpaper,
- * and the ones under it do not show. */
 static void add_spatial_damage(wm_state_t *state)
 {
     wm_rect_t screen = display_bounds(state);
@@ -318,9 +293,6 @@ static void add_spatial_damage(wm_state_t *state)
             wm_region_add(&state->compositor.damage, strips[i], screen);
 }
 
-/* Moving the wallpaper's layers on the CPU repaints the whole screen. When
- * those frames take longer than this on average, the layers stay put
- * instead (wm_spatial_cpu_give_up()). */
 #define WM_SPATIAL_CPU_BUDGET_MS 45u
 #define WM_SPATIAL_CPU_SAMPLES   6u
 
@@ -372,9 +344,7 @@ static void draw_cursor(wm_state_t *state, wm_canvas_t *canvas)
     if (!state->scene.cursor_visible) return;
     int32_t x = (int32_t)state->scene.cursor_x;
     int32_t y = (int32_t)state->scene.cursor_y;
-    /* The pointer crosses the wallpaper, every window and whatever a Linux
-     * program draws, so it keeps a white body and black edge in both modes
-     * instead of taking a tone from the theme. */
+
     wm_icon_draw_cursor(canvas, x, y, state->scene.cursor_style,
                         WM_CURSOR_FILL, 0xFF000000u);
 }
@@ -402,8 +372,7 @@ static bool cursor_state_changed(const wm_state_t *state)
 
 static wm_rect_t cursor_damage_rect(uint32_t x, uint32_t y)
 {
-    /* Generous: the pointer sprite (UI/WM_Icons.c) is ~24px plus a 1px
-     * dark halo, and the diagonal resize cursors reach a little further. */
+
     return (wm_rect_t){(int32_t)x - 4, (int32_t)y - 4, 40u, 40u};
 }
 
@@ -453,12 +422,6 @@ static void add_cursor_damage(wm_state_t *state)
     wm_compositor_t *c = &state->compositor;
     wm_rect_t bounds = display_bounds(state);
 
-    /* The pointer sprite is partially transparent and is re-stamped onto
-     * the (never-cleared) shadow buffer on every render. If some other
-     * region is being redrawn this frame while the cursor sits still, the
-     * area under the cursor must be re-composited first -- otherwise the
-     * translucent sprite blends onto its own previous pixels and the edge
-     * / halo darkens and eventually flushes to screen as a smear. */
     if (state->scene.cursor_visible && !wm_region_is_empty(&c->damage))
         wm_region_add(&c->damage,
                       cursor_damage_rect(state->scene.cursor_x,
@@ -480,9 +443,6 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
 {
     if (!state || !state->compositor.shadow || !state->compositor.background) return;
 
-    /* The wallpaper's layers moved. The GPU draws them at their new place
-     * every frame anyway and only has to show the whole screen; the CPU
-     * path re-stacks them into the background and repaints everything. */
     bool gpu = wm_gpu_active();
     bool spatial_moved = wm_spatial_needs_frame();
     wm_spatial_frame_done();
@@ -513,14 +473,12 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
             remember_cursor_state(state);
             return;
         }
-        /* The GPU path gave up and handed the scanout back; the desktop
-         * framebuffer it now shows is stale, so repaint all of it. */
+
         damage.full = true;
         rects[0] = full;
         rect_count = 1u;
     }
 
-    /* Phase 1: Render scene content into shadow buffer */
     for (uint32_t i = 0; i < rect_count; ++i) {
         wm_rect_t rect = wm_rect_intersection(rects[i], full);
         if (!rect.w || !rect.h) continue;
@@ -540,7 +498,6 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
 
     draw_cursor_on_shadow(state);
 
-    /* Phase 2: Flush all damage rects to driver framebuffer */
     display_rect_t present_rects[WM_MAX_DAMAGE_RECTS];
     uint32_t present_count = 0u;
     for (uint32_t i = 0; i < rect_count; ++i) {

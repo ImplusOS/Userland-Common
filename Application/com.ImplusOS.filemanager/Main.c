@@ -1,39 +1,3 @@
-/*
- * com.ImplusOS.filemanager -- ファイル, a file manager in the shape of
- * Windows 11's File Explorer.
- *
- * A navigation pane of places (home, downloads, Wine's C: drive, the whole
- * machine), an address bar of clickable breadcrumbs that turns into a text
- * field (Ctrl+L), a search box that filters the folder as you type, a
- * command bar (new, cut / copy / paste / rename / delete, sort, view), a
- * details view with sortable columns or a large-icon view, a preview pane,
- * right-click menus, a properties dialog, multiple selection (Ctrl / Shift
- * click, Ctrl+A) and Explorer's keyboard shortcuts.
- *
- * Opening something does what it should on this system:
- *
- *   folder              opens it here
- *   Windows program     runs it through Wine (/Userland/Wine/Wine.ELF),
- *   (.exe .msi .bat)    msiexec /i for a package, cmd /c for a batch file.
- *                       A 32-bit program is flagged first: it runs through
- *                       Wine's WoW64, slowly, and not every one works.
- *   ImplusOS program    (*.ELF) is started
- *   Linux program       (ELF without a suffix) runs in a window through the
- *                       generic X11 host, com.ImplusOS.linuxapp
- *   text, picture       shows in the preview pane (there is no editor or
- *                       image viewer on the system)
- *
- * This is also what /usr/bin/xdg-open (XdgOpen) starts when a Linux
- * program -- Chromium's "Show in folder" -- asks for a folder or file:
- * the launch argument is a path, and a file's folder is opened with the
- * file selected.
- *
- * The folder is listed again every 1.5 s while it is on a writable
- * filesystem, so a finishing download appears without F5.
- *
- * Source map: FM.h.
- */
-
 #include "FM.h"
 
 #include <stdarg.h>
@@ -56,8 +20,6 @@ fm_state_t g;
 #define TYPEAHEAD_MS     1000u
 #define FOLDER_SCAN_MAX  5000u
 
-/* ------------------------------------------------------------ places */
-
 static fm_place_t g_places[10];
 static uint32_t   g_place_count;
 static char       g_home[FM_PATH_MAX] = "/tmp";
@@ -78,12 +40,6 @@ static void add_place(const char *label, ui_icon_t icon, uint32_t color, const c
     p->rule = rule;
 }
 
-/* Home is the signed-in user's folder (/home/<user>, Session.h), which is
- * also where Linux programs keep their files: the launchers hand it to them
- * as HOME, so a browser download lands in <home>/Downloads and Wine's C:
- * drive is <home>/.wine/drive_c. Without a session -- or when the home
- * cannot hold a Wine prefix's symlinks, which then goes to /tmp for the
- * boot (session_profile_env()) -- /tmp stands in, as it always used to. */
 static void init_places(void)
 {
     session_t user;
@@ -112,8 +68,6 @@ const char *fm_folder_display_name(const char *path)
     return fm_basename(path);
 }
 
-/* ------------------------------------------------------------ status */
-
 void fm_status(const char *fmt, ...)
 {
     va_list ap;
@@ -124,16 +78,8 @@ void fm_status(const char *fmt, ...)
     ui_redraw();
 }
 
-/* ------------------------------------------------------------ dialog window
- *
- * A dialog is filled in between dialog_begin() and dialog_present(), which
- * opens it as a window of its own over this one (ui_dialog_open: modal, so
- * the window manager sends this window's clicks to it while it is up).
- * dialog_answer() takes it down. */
-
 static void dialog_answer(bool confirm);
 
-/* Start a dialog of `kind`, taking down any that is open. */
 static void dialog_begin(fm_dialog_t kind)
 {
     if (g.dlg.window) ui_dialog_close(g.dlg.window);
@@ -173,7 +119,6 @@ static bool dialog_on_key(ui_dialog_t *d, const input_keyboard_event_t *ev)
     return true;
 }
 
-/* The title bar's close button. */
 static void dialog_on_cancel(ui_dialog_t *d)
 {
     (void)d;
@@ -187,7 +132,7 @@ static void dialog_present(void)
     ui_dialog_t *d = ui_dialog_open(w, h, g.dlg.window_title[0] ? g.dlg.window_title
                                                                : "ファイル");
     if (!d) {
-        /* Better no question than one that cannot be answered. */
+
         g.dlg.kind = DLG_NONE;
         fm_status("ダイアログを開けませんでした: %s", g.dlg.title);
         return;
@@ -212,8 +157,6 @@ static void show_message(const char *title, const char *l1, const char *l2, ui_i
     dialog_present();
 }
 
-/* ------------------------------------------------------------ navigation */
-
 static void update_title(void)
 {
     char t[FM_NAME_MAX + 32];
@@ -221,7 +164,6 @@ static void update_title(void)
     (void)window_set_title(g.app->window, t);
 }
 
-/* Returns false when `path` is not a folder that can be listed. */
 static bool navigate(const char *path, bool push)
 {
     char clean[FM_PATH_MAX];
@@ -276,13 +218,11 @@ static void go_up(void)
     char parent[FM_PATH_MAX];
     fm_parent(g.cwd, parent, sizeof(parent));
     if (navigate(parent, true)) {
-        /* land on the folder just left, as Explorer does */
+
         int32_t v = fm_find_view_index(child);
         if (v >= 0) fm_select_only(v);
     }
 }
-
-/* ------------------------------------------------------------ launching */
 
 static bool needs_quotes(const char *s)
 {
@@ -290,8 +230,6 @@ static bool needs_quotes(const char *s)
     return false;
 }
 
-/* Wine.ELF's argument: [prefix ]path, the path quoted when it has a space
- * (the kernel keeps a "quoted word" together when it builds argv). */
 static void launch_wine(const char *path, const char *prefix)
 {
     if (!fm_path_exists(FM_WINE_LAUNCHER, NULL)) {
@@ -382,8 +320,7 @@ static void open_selection(bool force_wine)
     if (!one) one = fm_view_entry(g.focus_index);
     uint32_t n = fm_selected_count(NULL);
     if (n <= 1) { if (one) open_entry(one, force_wine); return; }
-    /* several: start every file, open no folder (Explorer opens each folder
-     * in a window of its own; one window per folder here too) */
+
     for (uint32_t v = 0; v < g.view_count; ++v) {
         fm_entry_t *e = &g.entries[g.view[v]];
         if (!e->selected) continue;
@@ -397,8 +334,6 @@ static void open_selection(bool force_wine)
     }
 }
 
-/* ------------------------------------------------------------ rename, new */
-
 static void begin_rename(fm_entry_t *e)
 {
     if (!e || !g.cwd_writable) {
@@ -407,7 +342,7 @@ static void begin_rename(fm_entry_t *e)
     }
     snprintf(g.rename_from, sizeof(g.rename_from), "%s", e->name);
     fm_edit_set(&g.rename, e->name);
-    /* select the name without its extension, as Explorer does */
+
     const char *dot = e->is_dir ? NULL : strrchr(e->name, '.');
     g.rename.anchor = 0;
     g.rename.caret = (dot && dot != e->name) ? (uint32_t)(dot - e->name) : g.rename.len;
@@ -481,8 +416,6 @@ static void new_item(bool folder)
         begin_rename(fm_view_entry(v));
     }
 }
-
-/* ------------------------------------------------------------ dialogs */
 
 static void ask_delete(void)
 {
@@ -597,7 +530,7 @@ static void fill_properties(const char *dir, fm_entry_t *e)
         return;
     }
     if (e == NULL) {
-        /* the folder on screen itself */
+
         snprintf(full, sizeof(full), "%s", dir);
         snprintf(g.dlg.title, sizeof(g.dlg.title), "%s のプロパティ", fm_folder_display_name(dir));
         g.dlg.icon = UI_ICON_FOLDER;
@@ -641,7 +574,7 @@ static void fill_properties(const char *dir, fm_entry_t *e)
 static void show_properties(const char *dir, fm_entry_t *e)
 {
     fill_properties(dir, e);
-    /* Titled like Explorer's: "<name> のプロパティ". */
+
     snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", g.dlg.title);
     dialog_present();
 }
@@ -662,8 +595,6 @@ static void dialog_answer(bool confirm)
     if (kind == DLG_DELETE) fm_delete_selection();
     else if (kind == DLG_WIN32) launch_wine(path, NULL);
 }
-
-/* ------------------------------------------------------------ commands */
 
 bool fm_command_enabled(fm_cmd_t cmd)
 {
@@ -697,9 +628,6 @@ static void menu_add(const char *label, ui_icon_t icon, fm_cmd_t cmd, bool check
     m->rule = rule;
 }
 
-/* which: CMD_NEW_MENU / CMD_SORT_MENU / CMD_VIEW_MENU / CMD_MORE_MENU for a
- * command-bar dropdown, CMD_OPEN for an item's context menu, CMD_NONE for
- * the folder background's. */
 void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
 {
     g.menu_count = 0;
@@ -825,8 +753,6 @@ void fm_run_command(fm_cmd_t cmd)
     ui_redraw();
 }
 
-/* ------------------------------------------------------------ pointer */
-
 static void click_item(int32_t v, bool mods_ctrl, bool mods_shift)
 {
     fm_entry_t *e = fm_view_entry(v);
@@ -842,7 +768,6 @@ static void click_item(int32_t v, bool mods_ctrl, bool mods_shift)
         fm_select_only(v);
     }
 }
-
 
 static void start_address_edit(void)
 {
@@ -904,7 +829,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 if (!pl) break;
                 bool is_dir = false;
                 if (strcmp(pl->path, g_downloads) == 0 && !fm_path_exists(pl->path, &is_dir))
-                    (void)file_mkdir(pl->path);   /* Chromium makes it on its first download */
+                    (void)file_mkdir(pl->path);
                 if (strcmp(pl->path, g_wine_c) == 0 && !fm_path_exists(pl->path, &is_dir)) {
                     show_message("Wine の C: ドライブはまだありません",
                                  "Wine を一度起動すると作成されます (スタート メニューの「Wine 設定」など)。",
@@ -932,7 +857,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 fm_cmd_t cmd = (fm_cmd_t)pressed.a;
                 g.menu_open = false;
                 if (cmd == CMD_SORT_MENU || cmd == CMD_VIEW_MENU)
-                    fm_open_menu(g.menu_x, g.menu_y, cmd);    /* a submenu in place */
+                    fm_open_menu(g.menu_x, g.menu_y, cmd);
                 else
                     fm_run_command(cmd);
                 break;
@@ -955,8 +880,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
             ui_redraw();
             return;
         }
-        /* The dialog's window takes this one's clicks while it is up; one
-         * already on its way when it opened is dropped. */
+
         if (g.dlg.kind != DLG_NONE) { ui_redraw(); return; }
         if (g.focus == FOCUS_RENAME && k != HOT_RENAME_BOX) commit_rename();
         if (g.focus == FOCUS_ADDRESS && k != HOT_ADDRESS) g.focus = FOCUS_LIST;
@@ -1038,8 +962,6 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
     ui_redraw();
 }
 
-/* ------------------------------------------------------------ keyboard */
-
 static void move_focus(int32_t delta, bool absolute, bool extend)
 {
     if (g.view_count == 0) return;
@@ -1062,7 +984,6 @@ static void move_focus(int32_t delta, bool absolute, bool extend)
 static char     g_typeahead[64];
 static uint64_t g_typeahead_ms;
 
-/* Typing a name in the list jumps to the next item that starts with it. */
 static void typeahead(char ch)
 {
     uint64_t now = get_uptime_ms();
@@ -1085,7 +1006,6 @@ static bool on_key(const input_keyboard_event_t *ev)
     bool enter = ev->keycode == KEY_ENTER || ev->ascii == '\r' || ev->ascii == '\n';
     ui_redraw();
 
-    /* Keys for the dialog reach its own window (dialog_on_key). */
     if (g.dlg.kind != DLG_NONE) return true;
     if (g.menu_open) {
         if (ev->keycode == KEY_ESC) g.menu_open = false;
@@ -1112,7 +1032,7 @@ static bool on_key(const input_keyboard_event_t *ev)
             char clean[FM_PATH_MAX];
             fm_clean_path(target, clean, sizeof(clean));
             if (fm_path_exists(clean, &is_dir) && !is_dir) {
-                /* a file: open its folder with it selected */
+
                 char parent[FM_PATH_MAX];
                 fm_parent(clean, parent, sizeof(parent));
                 if (navigate(parent, true)) {
@@ -1151,7 +1071,6 @@ static bool on_key(const input_keyboard_event_t *ev)
         }
     }
 
-    /* the list has the keyboard */
     if (alt) {
         if (ev->keycode == KEY_LEFT) { go_back(); return true; }
         if (ev->keycode == KEY_RIGHT) { go_forward(); return true; }
@@ -1206,8 +1125,6 @@ static bool on_key(const input_keyboard_event_t *ev)
     return false;
 }
 
-/* ------------------------------------------------------------ tick */
-
 static void on_tick(void)
 {
     uint64_t now = get_uptime_ms();
@@ -1227,7 +1144,6 @@ static void on_tick(void)
     fm_preview_update();
     if (strcmp(preview_before, g.preview.path) != 0) ui_redraw();
 
-    /* caret blink, and the status message expiring */
     static uint64_t blink_ms;
     if ((g.focus == FOCUS_ADDRESS || g.focus == FOCUS_SEARCH || g.focus == FOCUS_RENAME) &&
         now - blink_ms >= 265u) {
@@ -1240,8 +1156,6 @@ static void on_tick(void)
     had_message = has_message;
 }
 
-/* ------------------------------------------------------------ entry */
-
 int _start(void);
 int _start(void)
 {
@@ -1252,21 +1166,19 @@ int _start(void)
         process_exit(1);
         for (;;) {}
     }
-    /* the shell's greys, like the task manager; delete keeps its red */
+
     theme_make_grey(&g.app->theme);
     g.focus_index = -1;
     g.anchor_index = -1;
     g.last_click_index = -1;
     g.show_preview = true;
-    snprintf(g.cwd, sizeof(g.cwd), "\x01");   /* nothing loaded yet */
+    snprintf(g.cwd, sizeof(g.cwd), "\x01");
     init_places();
 
     ui_canvas(g.app->root, fm_paint, on_pointer, NULL);
     g.app->on_tick = on_tick;
     g.app->on_key = on_key;
 
-    /* Started on a path (xdg-open, "Show in folder", a new window): a
-     * folder opens as itself, a file opens its folder with it selected. */
     char start[FM_PATH_MAX];
     bool opened = false;
     if (process_get_launch_argument(start, sizeof(start)) > 0 && start[0] == '/') {

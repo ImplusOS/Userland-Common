@@ -50,12 +50,8 @@ $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-# Host-compiled unit tests. They build against the host libc with the shell's
-# file and display syscalls stubbed out, so they run here rather than needing
-# a QEMU boot; `make test` is the fast check before one.
 TEST_DIR   := $(BUILD_DIR)/Tests
-# API/Source by -iquote: on a case-insensitive file system (macOS) a plain
-# -I makes the host's <time.h> resolve to API/Source/Time.h.
+
 TEST_CFLAGS := -std=c11 -D_GNU_SOURCE -I. -iquote ../../API/Source \
                -I../../Source -Wall -Wextra -g
 

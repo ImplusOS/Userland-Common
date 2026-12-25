@@ -6,18 +6,16 @@
 #define FASTFETCH_PATH "/usr/bin/fastfetch"
 #define FASTFETCH_ARGS "--pipe false"
 
-/* process_waitpid() は WNOHANG 相当で、子が動いている間は 0 を返す。
- * 一度呼んだだけでは即座に戻ってしまうので、終了するまで回す（Doom と同じ）。 */
 static int32_t wait_for_exit(int32_t pid)
 {
     int32_t status = 0;
     for (;;) {
         int32_t reaped = process_waitpid(pid, &status, 0);
         if (reaped == pid) {
-            break;              /* exited, status valid */
+            break;
         }
         if (reaped < 0) {
-            break;              /* no such child */
+            break;
         }
         sleep_ms(20u);
     }
@@ -26,7 +24,7 @@ static int32_t wait_for_exit(int32_t pid)
 
 void _start(void)
 {
-    /* The signed-in user's HOME and XDG folders (none before a login). */
+
     static linux_env_t env;
     linux_env_init(&env);
     (void)linux_env_add_session(&env);

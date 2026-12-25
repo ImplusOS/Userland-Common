@@ -23,31 +23,8 @@ LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 
 RESOURCE_DIR := Resource
 
-# Programs/<Name>/ holds unmodified Windows programs that this launcher runs
-# from their own desktop entries ("Exec=/Userland/Wine/Wine.ELF
-# /Userland/Wine/Programs/PuTTY/putty.exe"); each entry's TryExec names the
-# .exe, so a program that was never fetched stays out of the Start menu.
-# The icon and licence next to each .exe are committed; the .exe is not
-# (see Userland/.gitignore). Like the Debian Wine runtime it runs on, it is
-# fetched on the first build at a pinned version and sha256, and the copy in
-# the source tree satisfies every later build offline. A failed download only
-# warns -- the image is then built without that program -- but a checksum
-# mismatch stops the build.
 PROGRAMS_DIR := Programs
 
-# Steam is the other kind: what is staged is only Valve's installer, and
-# the launcher installs Steam into the signed-in user's Wine prefix on its
-# first start (Programs/Steam/Steam.program, read by Start.c). The
-# installer's URL carries no version -- Valve replaces the file in place --
-# so STEAM_SETUP_SHA256 is the build last tested, not a pin: a different
-# file is staged with a warning (the client it installs updates itself from
-# the same CDN, unpinned, on every start anyway). Its icon is cut out of the
-# .exe at build time (Tools/pe_icon.py) rather than committed.
-#
-# Steam's installer and bootstrapper are 32-bit Windows programs, which only
-# the arm64 kernel runs (WoW64 through the translator,
-# Docs/Architecture/Compat_Layers.md section 7.4), so Steam is staged for
-# ARCH=arm64 only; STEAM=0/1 overrides that.
 STEAM ?= $(if $(filter arm64,$(ARCH)),1,0)
 STEAM_SETUP_SHA256 ?= 7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb
 STEAM_SETUP_URL    := https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe
@@ -102,8 +79,6 @@ steam:
 		python3 -I $(PE_ICON) --size 48 "$(STEAM_SETUP)" "$(STEAM_ICON)"; \
 	fi
 
-# Download again even if a copy is present (after a version bump); unlike
-# the implicit fetch in `all`, a failed download is an error here.
 fetch:
 	rm -f $(PUTTY_EXE) $(if $(filter 1,$(STEAM)),$(STEAM_SETUP) $(STEAM_ICON))
 	@$(MAKE) --no-print-directory programs FETCH_REQUIRED=1

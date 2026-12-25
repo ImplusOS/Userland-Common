@@ -10,8 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Where the user's arrangement lives, and the arrangement shipped with the
- * image when they have not made one. Both are the same format. */
 #define ICON_CFG          "/var/System/desktop.icons"
 #define ICON_CFG_DEFAULT  "/Userland/com.ImplusOS.windowmanager/Resource/Apps/desktop.icons"
 
@@ -25,16 +23,14 @@
 typedef struct {
     char label[48];
     char path[192];
-    /* Launch argument. A Linux program sits on the desktop the same way it
-     * sits in the Start menu: `path` is the host launcher and this is the
-     * "Title|command" line it parses. */
+
     char argument[WM_APP_ARG_MAX];
 } desktop_icon_t;
 
 static desktop_icon_t g_icons[WM_DESKTOP_MAX_ICONS];
 static uint32_t        g_icon_count;
 static int             g_loaded;
-/* g_icons is the shipped arrangement, not the user's. */
+
 static bool            g_shipped_set;
 
 static wm_icon_kind_t kind_for(const char *label, const char *path,
@@ -48,8 +44,6 @@ static wm_icon_kind_t kind_for(const char *label, const char *path,
     return WM_ICON_DOC;
 }
 
-/* One "Label|Path|Argument" line; the argument field is optional and the
- * label may be omitted entirely (a bare path). */
 static bool parse_line(char *line, desktop_icon_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -113,10 +107,6 @@ void wm_desktop_reload(void)
     (void)load_from(ICON_CFG_DEFAULT);
 }
 
-/* The launcher entry behind icon `i`, or -1. `*shown` is false for an icon
- * the desktop leaves out: one of the shipped set that has no label of its own
- * and whose program this image does not have -- Steam is on arm64 only. The
- * user's own arrangement is always drawn as it is. */
 static int32_t icon_app(const wm_state_t *state, uint32_t i, bool *shown)
 {
     int32_t app = wm_assets_find_app(&state->assets, g_icons[i].path,
@@ -125,10 +115,6 @@ static int32_t icon_app(const wm_state_t *state, uint32_t i, bool *shown)
     return app;
 }
 
-/* Columns fill downwards and wrap, the way a desktop has always laid icons
- * out -- the previous single column ran off the bottom of the screen after
- * seven entries and simply stopped drawing the rest. The taskbar's own rect
- * is what bounds the usable area, so this follows it if it ever moves. */
 static uint32_t rows_per_column(const wm_state_t *state)
 {
     wm_rect_t dock = wm_taskbar_rect(state);
@@ -186,18 +172,11 @@ void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
         wm_rect_t box, label;
         icon_cell(state, cell++, &box, &label);
         if (box.x + (int32_t)box.w > (int32_t)state->compositor.framebuffer_width)
-            break;   /* ran out of columns */
+            break;
 
-        /* Reuse the launcher's artwork when this icon points at something
-         * the Start menu also lists, so a desktop icon gets the program's
-         * real icon -- including the one its Linux distribution ships --
-         * instead of the generic glyph that used to be the only option. */
         const wm_launcher_app_t *app = app_index >= 0
             ? &state->assets.apps[(uint32_t)app_index] : NULL;
 
-        /* Desktop icons sit straight on the wallpaper: no plate behind
-         * them and no shadow under the label, so the picture shows through
-         * and the grid stays quiet. */
         const theme_t *th = &state->theme.color;
         uint32_t on_wallpaper = th->dark ? th->text
                                                       : th->surface;

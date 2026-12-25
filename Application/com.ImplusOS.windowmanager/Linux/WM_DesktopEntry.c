@@ -6,9 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Searched in order; the first entry that defines an application wins, so a
- * user override in /var/System shadows the shipped description of the same
- * program. /usr/share/applications is whatever Vendor/LinuxRuntime staged. */
 static const char *const ENTRY_DIRECTORIES[] = {
     "/var/System/applications",
     "/Userland/com.ImplusOS.windowmanager/Resource/Applications",
@@ -16,7 +13,6 @@ static const char *const ENTRY_DIRECTORIES[] = {
     "/usr/share/applications",
 };
 
-/* Where a bare Exec name is looked up, in $PATH order. */
 static const char *const BINARY_DIRECTORIES[] = {
     "/usr/local/bin",
     "/usr/bin",
@@ -24,10 +20,6 @@ static const char *const BINARY_DIRECTORIES[] = {
     "/usr/games",
 };
 
-/* Icon theme search. Large sizes first: the Start menu draws at 36px and the
- * desktop at 48px, and downscaling a 48x48 PNG looks better than doubling a
- * 16x16 one. Only PNG is listed because that is all the shell can decode --
- * Adwaita's scalable/ directory is SVG and xterm ships XPM. */
 static const char *const ICON_DIRECTORIES[] = {
     "/Userland/com.ImplusOS.windowmanager/Resource/Icons/Apps",
     "/usr/share/icons/hicolor/64x64/apps",
@@ -44,9 +36,6 @@ static const char *const ICON_DIRECTORIES[] = {
     "/usr/share/pixmaps",
 };
 
-/* The locale the shell's own UI is written in. The spec's full matching rule
- * (lang_COUNTRY@MODIFIER down to lang) is overkill for one language: an exact
- * "[ja]" and nothing else. */
 #define ENTRY_LOCALE "ja"
 
 static bool path_exists(const char *path)
@@ -87,18 +76,10 @@ static bool value_is_true(const char *value)
     return strcmp(value, "true") == 0 || strcmp(value, "1") == 0;
 }
 
-/* ---------------------------------------------------------------- Exec ---
- *
- * Strip the field codes the spec defines (%f %F %u %U %d %D %n %N %i %c %k
- * %v %m) and unescape %%. They name arguments a file manager would
- * substitute -- a dropped file, a URL, the entry's own icon -- and there is
- * nothing to substitute when the Start menu launches a program with no
- * document, so passing them through would hand the program a literal "%U".
- */
 static void strip_field_codes(const char *exec, char *out, uint32_t capacity)
 {
     uint32_t at = 0u;
-    bool previous_was_space = true;   /* collapse the gap a removed code leaves */
+    bool previous_was_space = true;
     for (uint32_t i = 0u; exec[i] != '\0' && at + 1u < capacity; ++i) {
         char c = exec[i];
         if (c == '%' && exec[i + 1u] != '\0') {
@@ -108,9 +89,9 @@ static void strip_field_codes(const char *exec, char *out, uint32_t capacity)
                 out[at++] = '%';
                 previous_was_space = false;
             }
-            continue;   /* every other code expands to nothing here */
+            continue;
         }
-        if (c == '"') continue;        /* no quoting survives the kernel's split */
+        if (c == '"') continue;
         if (c == ' ' || c == '\t') {
             if (previous_was_space) continue;
             previous_was_space = true;
@@ -124,7 +105,6 @@ static void strip_field_codes(const char *exec, char *out, uint32_t capacity)
     out[at] = '\0';
 }
 
-/* Copy the first whitespace-separated token of `command` into `out`. */
 static void first_token(const char *command, char *out, uint32_t capacity)
 {
     uint32_t at = 0u;
@@ -135,11 +115,6 @@ static void first_token(const char *command, char *out, uint32_t capacity)
     out[at] = '\0';
 }
 
-/* Rewrite `command` so its program is an absolute path, and say whether that
- * program exists. A bare name is searched for the way a shell would; this is
- * also the existence check that keeps an entry for a program the image does
- * not ship (Debian's .desktop files describe plenty of them) out of the
- * menu. */
 static bool absolutise_exec(char *command, uint32_t capacity)
 {
     char program[WM_APP_PATH_MAX];
@@ -162,12 +137,6 @@ static bool absolutise_exec(char *command, uint32_t capacity)
     return false;
 }
 
-/* ------------------------------------------------------------ categories ---
- *
- * The first Categories= token that maps to a section wins, so
- * "Network;WebBrowser;" lands in Internet rather than in the catch-all. The
- * table is ordered most-specific-first for that reason.
- */
 static wm_app_category_t category_from_list(const char *categories)
 {
     static const struct {
@@ -197,8 +166,7 @@ static wm_app_category_t category_from_list(const char *categories)
     for (uint32_t i = 0u; i < sizeof(table) / sizeof(table[0]); ++i) {
         const char *found = strstr(categories, table[i].token);
         if (found == NULL) continue;
-        /* Guard against "Network" matching inside "NetworkSettings": a
-         * category token is delimited by ';' or the ends of the string. */
+
         char after = found[strlen(table[i].token)];
         if (after != '\0' && after != ';') continue;
         if (found != categories && found[-1] != ';') continue;
@@ -234,7 +202,6 @@ bool wm_desktop_entry_resolve_icon(const char *icon, char *out, uint32_t capacit
         return true;
     }
 
-    /* A theme icon name has no extension; a few entries name a file anyway. */
     char stem[WM_APP_PATH_MAX];
     copy_bounded(stem, (uint32_t)sizeof(stem), icon);
     if (has_suffix(stem, ".png")) stem[strlen(stem) - 4u] = '\0';
@@ -249,8 +216,6 @@ bool wm_desktop_entry_resolve_icon(const char *icon, char *out, uint32_t capacit
     }
     return false;
 }
-
-/* -------------------------------------------------------------- parsing ---*/
 
 typedef struct {
     char name[WM_APP_NAME_MAX];
@@ -267,7 +232,6 @@ typedef struct {
     bool linux_backed;
 } parsed_entry_t;
 
-/* Split "Key[locale]" into key and locale. Returns the locale, or NULL. */
 static char *split_locale(char *key)
 {
     char *open_bracket = strchr(key, '[');
@@ -291,8 +255,7 @@ static void apply_pair(parsed_entry_t *entry, char *key, const char *value)
         else if (wanted_locale)
             copy_bounded(entry->name_localized, (uint32_t)sizeof(entry->name_localized), value);
     } else if (strcmp(key, "Comment") == 0 || strcmp(key, "GenericName") == 0) {
-        /* GenericName only fills a Comment that is still empty: a real
-         * Comment is the more informative of the two. */
+
         bool is_comment = strcmp(key, "Comment") == 0;
         if (locale == NULL) {
             if (is_comment || entry->comment[0] == '\0')
@@ -303,7 +266,7 @@ static void apply_pair(parsed_entry_t *entry, char *key, const char *value)
                              (uint32_t)sizeof(entry->comment_localized), value);
         }
     } else if (locale != NULL) {
-        return;   /* no other key here has a localized form worth reading */
+        return;
     } else if (strcmp(key, "Exec") == 0) {
         copy_bounded(entry->exec, (uint32_t)sizeof(entry->exec), value);
     } else if (strcmp(key, "TryExec") == 0) {
@@ -321,10 +284,6 @@ static void apply_pair(parsed_entry_t *entry, char *key, const char *value)
     }
 }
 
-/* Read one .desktop file into `out`. Only the [Desktop Entry] group is read;
- * a file's other groups are action definitions, which this shell does not
- * offer. */
-/* "800x480" -> two dimensions, or nothing. */
 static void parse_geometry(const char *text, uint32_t *width, uint32_t *height)
 {
     uint32_t values[2] = {0u, 0u};
@@ -424,8 +383,6 @@ static bool parse_file(const char *path, wm_desktop_entry_t *out)
     return true;
 }
 
-/* Has an earlier -- that is, higher-precedence -- directory already supplied
- * this desktop file ID? */
 static bool already_present(const wm_desktop_entry_t *entries, uint32_t count,
                             const char *id)
 {
@@ -435,11 +392,6 @@ static bool already_present(const wm_desktop_entry_t *entries, uint32_t count,
     return false;
 }
 
-/* IDs of entries a higher-precedence directory hid with NoDisplay/Hidden.
- * The shadowing has to be recorded separately from the entry list, because
- * an entry that is not shown is not in that list -- and without this, an
- * override whose whole purpose is to hide the packaged entry would let the
- * packaged one through instead. */
 typedef struct {
     char ids[WM_MAX_LAUNCHER_APPS][64];
     uint32_t count;
@@ -479,7 +431,7 @@ uint32_t wm_desktop_entry_scan(wm_desktop_entry_t *out, uint32_t capacity)
             if (!has_suffix(dirent.name, ".desktop")) continue;
             if (already_present(out, count, dirent.name) ||
                 shadowed(&shadow, dirent.name)) {
-                continue;   /* a higher-precedence directory decided this one */
+                continue;
             }
             char path[WM_APP_PATH_MAX + sizeof(((file_dirent_t *)0)->name) + 2u];
             (void)snprintf(path, sizeof(path), "%s/%s",

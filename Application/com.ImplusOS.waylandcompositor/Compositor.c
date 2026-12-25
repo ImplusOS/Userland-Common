@@ -1,23 +1,3 @@
-/*
- * Scene, output, input and main loop.
- *
- * The Wayland protocol lives in Wayland.c and knows nothing about how
- * pixels reach the screen or where input comes from. This file supplies
- * both, in either of two backends chosen at startup:
- *
- *   panel  -- no window manager is running. The compositor claims the raw
- *             HID stream (which is also what makes it the kernel's input
- *             owner, the same claim com.ImplusOS.windowmanager makes) and
- *             scans out to the panel framebuffer. A Wayland session then
- *             needs nothing else in userland.
- *   hosted -- a window manager is running and owns the panel. The whole
- *             Wayland output becomes one WM window, and input arrives
- *             through the WM's routing, already in window coordinates.
- *
- * Selected automatically, or forced with a launch argument: "panel" or
- * "hosted".
- */
-
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -39,10 +19,9 @@ extern uint64_t syscall2(uint64_t, uint64_t, uint64_t);
 #define SYS_UNIX_ACCEPT   223
 
 #define WL_SOCK_PATH   "/tmp/wayland-0"
-#define FRAME_MS       16u          /* ~60 Hz ceiling on recomposites */
+#define FRAME_MS       16u
 #define IDLE_NAP_MS    4u
 
-/* ---- shared state ---------------------------------------------------- */
 wlc_window_t g_windows[WLC_MAX_WINDOWS];
 int32_t      g_zorder[WLC_MAX_WINDOWS];
 uint32_t     g_zcount;
@@ -50,10 +29,6 @@ wlc_output_t g_out;
 bool         g_dirty;
 
 uint32_t wlc_now_ms(void) { return (uint32_t)get_uptime_ms(); }
-
-/* ------------------------------------------------------------------ */
-/* scene                                                                */
-/* ------------------------------------------------------------------ */
 
 static void zorder_remove(int32_t index)
 {
@@ -80,7 +55,7 @@ int32_t wlc_window_alloc(wlc_client_t *c, uint32_t surface, uint32_t xdg_surface
         uint32_t *keep = w->pixels;
         uint32_t keep_cap = w->pix_cap;
         memset(w, 0, sizeof(*w));
-        w->pixels = keep;              /* reuse the slot's allocation */
+        w->pixels = keep;
         w->pix_cap = keep_cap;
         w->used = true;
         w->client = c;
@@ -104,15 +79,11 @@ void wlc_window_free(int32_t index)
     g_windows[index].surface = 0u;
     g_windows[index].w = g_windows[index].h = 0u;
 
-    /* The pixel buffer stays allocated for the next window in this slot. */
     wlc_seat_pointer_leave_all();
     wlc_seat_refresh_focus();
     g_dirty = true;
 }
 
-/* Toplevels are centred, then cascaded so a second window does not land
- * exactly on the first. Popups are positioned by their xdg_positioner and
- * skip this. */
 void wlc_window_place(int32_t index)
 {
     static uint32_t cascade;
@@ -148,21 +119,13 @@ int32_t wlc_window_at(int32_t x, int32_t y, int32_t *out_local_x,
     return -1;
 }
 
-/* ------------------------------------------------------------------ */
-/* interactive grabs                                                    */
-/* ------------------------------------------------------------------ */
-
-/* A client-side-decorated window is dragged by the client asking for it.
- * Between xdg_toplevel.move and the button coming up, the pointer belongs
- * to the compositor: the window follows it and the client sees nothing,
- * which is what stops GTK from also treating the drag as a click. */
 static struct {
     wlc_grab_kind_t kind;
     int32_t  window;
     uint32_t edges;
-    int32_t  anchor_x, anchor_y;     /* pointer where the grab started */
-    int32_t  origin_x, origin_y;     /* window position when it started */
-    uint32_t origin_w, origin_h;     /* window size when it started      */
+    int32_t  anchor_x, anchor_y;
+    int32_t  origin_x, origin_y;
+    uint32_t origin_w, origin_h;
 } g_grab;
 
 extern void wlc_toplevel_request_size(int32_t index, uint32_t w, uint32_t h);
@@ -185,9 +148,6 @@ void wlc_grab_begin(wlc_grab_kind_t kind, int32_t index, uint32_t edges)
     g_grab.origin_w = w->w;
     g_grab.origin_h = w->h;
 
-    /* Whatever the pointer was over stops receiving events for the duration,
-     * or the client keeps drawing hover states under a window that is
-     * moving out from under the cursor. */
     wlc_seat_pointer_leave_all();
     wlc_window_raise(index);
 }
@@ -200,8 +160,6 @@ void wlc_grab_end(void)
 
 bool wlc_grab_active(void) { return g_grab.kind != WLC_GRAB_NONE; }
 
-/* The smallest a window may be dragged down to. Below this a GTK client
- * has nothing left to grab and the window becomes unrecoverable. */
 #define WLC_MIN_SIZE 120u
 
 bool wlc_grab_motion(int32_t x, int32_t y)
@@ -220,9 +178,7 @@ bool wlc_grab_motion(int32_t x, int32_t y)
     if (g_grab.kind == WLC_GRAB_MOVE) {
         w->x = g_grab.origin_x + dx;
         w->y = g_grab.origin_y + dy;
-        /* Keep enough of the window on the output to grab it again. The
-         * title bar is the client's, at the top of the surface, so the top
-         * edge is the one that must stay reachable. */
+
         int32_t max_x = (int32_t)g_out.w - 40;
         int32_t max_y = (int32_t)g_out.h - 40;
         if (w->x > max_x) w->x = max_x;
@@ -233,11 +189,6 @@ bool wlc_grab_motion(int32_t x, int32_t y)
         return true;
     }
 
-    /* Resize. The compositor cannot change the surface itself -- only the
-     * client can produce a buffer of a different size -- so this computes
-     * the size and asks, and the window changes shape when the client
-     * commits. Dragging a left or top edge also moves the origin, so the
-     * opposite edge stays put. */
     int32_t new_w = (int32_t)g_grab.origin_w;
     int32_t new_h = (int32_t)g_grab.origin_h;
     if (g_grab.edges & WLC_EDGE_RIGHT)  new_w = (int32_t)g_grab.origin_w + dx;
@@ -270,13 +221,6 @@ int32_t wlc_window_focus_candidate(void)
 
 void wlc_damage_all(void) { g_dirty = true; }
 
-/* ------------------------------------------------------------------ */
-/* compositing                                                          */
-/* ------------------------------------------------------------------ */
-
-/* Source-over with premultiplied alpha, which is what wl_shm ARGB8888 is.
- * XRGB buffers were forced opaque on the way in, so they take the fast
- * path. */
 static inline uint32_t blend(uint32_t src, uint32_t dst)
 {
     uint32_t a = src >> 24;
@@ -290,8 +234,7 @@ static inline uint32_t blend(uint32_t src, uint32_t dst)
 
 static void paint_background(uint32_t *dst)
 {
-    /* A quiet vertical gradient, so an empty session reads as "running"
-     * rather than "the screen is broken". */
+
     for (uint32_t y = 0; y < g_out.h; y++) {
         uint32_t t = (g_out.h > 1u) ? (y * 255u) / (g_out.h - 1u) : 0u;
         uint32_t r = 0x14u + (0x08u * t) / 255u;
@@ -325,9 +268,6 @@ static void paint_window(uint32_t *dst, const wlc_window_t *w)
     }
 }
 
-/* The pointer sprite. There is no WM to draw one in panel mode, and a
- * Wayland client's own cursor surface is not composited, so this is the
- * only cursor the session has. */
 static const char *const k_cursor[] = {
     "X          ",
     "XX         ",
@@ -369,15 +309,6 @@ static void compose(void)
     uint32_t *dst = g_out.canvas;
     if (!dst) return;
 
-    /*
-     * Hosted, the session surface holds the Wayland windows and nothing
-     * else: everywhere a client is not, it is transparent and the desktop
-     * behind shows through. Painting a background there instead put a grey
-     * slab over the whole work area, which is what a Wayland window looked
-     * like it was sitting on. On the panel there is nothing behind it, so
-     * the background is what keeps an empty session from reading as a
-     * broken screen.
-     */
     if (g_out.hosted)
         memset(dst, 0, (size_t)g_out.w * g_out.h * sizeof(uint32_t));
     else
@@ -404,10 +335,7 @@ static void output_flush(void)
                    (size_t)g_out.w * sizeof(uint32_t));
         }
     } else {
-        /* No mapped scanout: fall back to the driver's own fill, coalescing
-         * runs of one colour. Slow, but it is the difference between a
-         * visible session and a black screen (the window manager keeps the
-         * same fallback). */
+
         for (uint32_t y = 0; y < g_out.h; y++) {
             const uint32_t *row = &g_out.canvas[(size_t)y * g_out.w];
             uint32_t x = 0u;
@@ -422,10 +350,6 @@ static void output_flush(void)
     display_rect_t r = { 0, 0, g_out.w, g_out.h };
     draw_present_rects(&r, 1u);
 }
-
-/* ------------------------------------------------------------------ */
-/* output setup                                                         */
-/* ------------------------------------------------------------------ */
 
 static uint32_t panel_stride(uint32_t width)
 {
@@ -443,9 +367,6 @@ static bool output_open_panel(void)
     uint32_t h = get_display_height();
     if (w == 0u || h == 0u) { w = 1024u; h = 768u; }
 
-    /* Claiming the raw HID stream is also what registers this process as
-     * the kernel's input owner, so nothing else can take input away
-     * mid-session. Without it input_read_* is denied. */
     if (window_register_service() != 0) {
         return false;
     }
@@ -463,8 +384,6 @@ static bool output_open_panel(void)
     return true;
 }
 
-/* Room left at the bottom for the window manager's taskbar, which the
- * session sits above rather than under. */
 #define HOSTED_TASKBAR_H 48u
 
 static bool output_open_hosted(void)
@@ -476,15 +395,6 @@ static bool output_open_hosted(void)
     uint32_t w = sw;
     uint32_t h = sh > HOSTED_TASKBAR_H ? sh - HOSTED_TASKBAR_H : sh;
 
-    /*
-     * The session's surface, not an application window. It carries no
-     * title, no decoration and no taskbar entry: what belongs on the
-     * taskbar is the Wayland clients, and a second frame around the whole
-     * output only made the windows inside it harder to reach. Marking it a
-     * system window is what tells the compositor all of that -- see
-     * com.ImplusOS.windowmanager/Decoration/WM_Decoration.c, which returns
-     * early for one, and WM_Taskbar.c, which skips it.
-     */
     window_id_t win = window_create_ex(0u, 0u, w, h, 0u, "Wayland");
     if (win == 0u) return false;
     window_set_system(win, true);
@@ -504,8 +414,6 @@ static bool output_open_hosted(void)
     g_out.fb = NULL;
     g_out.fb_stride = 0u;
 
-    /* Not opaque: the parts of this surface no client is drawing on have to
-     * let the desktop through. */
     (void)window_set_surface_opaque(win, false);
     (void)window_subscribe_keyboard(win);
     (void)window_subscribe_mouse(win);
@@ -514,45 +422,38 @@ static bool output_open_hosted(void)
     return true;
 }
 
-/* ------------------------------------------------------------------ */
-/* input                                                                */
-/* ------------------------------------------------------------------ */
-
-/* Set-1 scancodes and evdev keycodes agree over 0x01..0x58, which covers
- * everything but the 0xE0-prefixed keys. */
 static uint16_t evdev_from_scancode(uint16_t sc)
 {
     switch (sc) {
-    case 0xE01Cu: return 96;   /* KP_ENTER   */
-    case 0xE01Du: return 97;   /* RIGHTCTRL  */
-    case 0xE035u: return 98;   /* KP_SLASH   */
-    case 0xE037u: return 99;   /* SYSRQ      */
-    case 0xE038u: return 100;  /* RIGHTALT   */
-    case 0xE047u: return 102;  /* HOME       */
-    case 0xE048u: return 103;  /* UP         */
-    case 0xE049u: return 104;  /* PAGEUP     */
-    case 0xE04Bu: return 105;  /* LEFT       */
-    case 0xE04Du: return 106;  /* RIGHT      */
-    case 0xE04Fu: return 107;  /* END        */
-    case 0xE050u: return 108;  /* DOWN       */
-    case 0xE051u: return 109;  /* PAGEDOWN   */
-    case 0xE052u: return 110;  /* INSERT     */
-    case 0xE053u: return 111;  /* DELETE     */
-    case 0xE05Bu: return 125;  /* LEFTMETA   */
-    case 0xE05Cu: return 126;  /* RIGHTMETA  */
-    case 0xE05Du: return 127;  /* COMPOSE    */
+    case 0xE01Cu: return 96;
+    case 0xE01Du: return 97;
+    case 0xE035u: return 98;
+    case 0xE037u: return 99;
+    case 0xE038u: return 100;
+    case 0xE047u: return 102;
+    case 0xE048u: return 103;
+    case 0xE049u: return 104;
+    case 0xE04Bu: return 105;
+    case 0xE04Du: return 106;
+    case 0xE04Fu: return 107;
+    case 0xE050u: return 108;
+    case 0xE051u: return 109;
+    case 0xE052u: return 110;
+    case 0xE053u: return 111;
+    case 0xE05Bu: return 125;
+    case 0xE05Cu: return 126;
+    case 0xE05Du: return 127;
     default: break;
     }
     if (sc >= 0x01u && sc <= 0x58u) return sc;
     return 0u;
 }
 
-/* Linux button codes, which is what wl_pointer.button carries. */
 #define BTN_LEFT   0x110u
 #define BTN_RIGHT  0x111u
 #define BTN_MIDDLE 0x112u
 
-static uint8_t g_buttons;          /* last delivered button state */
+static uint8_t g_buttons;
 
 static void deliver_buttons(uint8_t buttons)
 {
@@ -566,9 +467,7 @@ static void deliver_buttons(uint8_t buttons)
         bool now = (buttons & map[i].bit) != 0u;
         if (was != now) wlc_seat_pointer_button(map[i].code, now);
     }
-    /* Bits 3 and 4 are the wheel on the USB HID path, reported as buttons
-     * that pulse rather than as a wheel delta (see the window manager's
-     * WM_Input.c, which reads them the same way). */
+
     if ((buttons & 0x08u) && !(g_buttons & 0x08u)) wlc_seat_pointer_axis(-1);
     if ((buttons & 0x10u) && !(g_buttons & 0x10u)) wlc_seat_pointer_axis(1);
     g_buttons = buttons;
@@ -614,7 +513,7 @@ static bool input_poll_panel(void)
         if (nx != g_ptr_x || ny != g_ptr_y) {
             g_ptr_x = nx;
             g_ptr_y = ny;
-            g_dirty = true;          /* the pointer sprite moved */
+            g_dirty = true;
         }
         wlc_seat_pointer_motion(g_ptr_x, g_ptr_y);
         deliver_buttons(buttons);
@@ -634,8 +533,6 @@ static bool input_poll_hosted(void)
 {
     bool any = false;
 
-    /* The WM already tracks the pointer and hands over window-local
-     * coordinates, which are output coordinates here. */
     input_mouse_event_t m;
     while (window_input_mouse_poll(&m) > 0) {
         any = true;
@@ -660,10 +557,6 @@ static bool input_poll(void)
     return g_out.hosted ? input_poll_hosted() : input_poll_panel();
 }
 
-/* ------------------------------------------------------------------ */
-/* main                                                                 */
-/* ------------------------------------------------------------------ */
-
 static int32_t u_socket(void) { return (int32_t)syscall1(SYS_UNIX_SOCKET, 1u); }
 static int32_t u_bind(int32_t fd, const char *p)
 {
@@ -678,8 +571,6 @@ static int32_t u_accept(int32_t fd)
     return (int32_t)syscall1(SYS_UNIX_ACCEPT, (uint64_t)fd);
 }
 
-/* Move every mapped toplevel back inside the output, for when the output
- * changes size under them (the WM disappearing, say). */
 static void reclamp_windows(void)
 {
     for (uint32_t i = 0; i < WLC_MAX_WINDOWS; i++) {
@@ -694,13 +585,6 @@ static void reclamp_windows(void)
     }
 }
 
-/* Follow a resize of the hosting window.
- *
- * The backing store is sized to the window's content area, so the window
- * manager replaces it on every resize and the pointer taken at open time
- * stops being what it composites. Re-acquire it, or everything drawn from
- * here on lands in a surface nobody reads and the session freezes on its
- * last pre-resize frame. */
 static void output_follow_resize(void)
 {
     if (!g_out.hosted || g_out.win == 0u) return;
@@ -723,8 +607,6 @@ static void output_follow_resize(void)
     g_dirty = true;
 }
 
-/* "panel" / "hosted" force a backend; anything else picks whichever fits
- * what is running. */
 #define MODE_AUTO   0
 #define MODE_PANEL  1
 #define MODE_HOSTED 2
@@ -745,7 +627,7 @@ void _start(void)
     bool opened = false;
 
     if (mode == MODE_HOSTED) {
-        /* Asked for the WM explicitly: give it a moment to come up. */
+
         for (uint32_t waited = 0; waited < 5000u && window_get_wm_pid() < 0;
              waited += 100u) {
             sleep_ms(100);
@@ -768,8 +650,6 @@ void _start(void)
     if (u_bind(ls, WL_SOCK_PATH) < 0) process_exit(1);
     if (u_listen(ls) < 0) process_exit(1);
 
-    /* Paint once up front so the session is visible before any client
-     * connects -- in panel mode this is the whole screen. */
     g_dirty = true;
     uint32_t last_frame = 0u;
 
@@ -791,10 +671,6 @@ void _start(void)
 
         output_follow_resize();
 
-        /* Outlive the window manager. The scene is held in this process --
-         * every surface's pixels were copied out at commit -- so when the
-         * WM exits there is nothing to rebuild: take the panel and carry on
-         * with the same clients still connected. */
         if (g_out.hosted && window_get_wm_pid() < 0) {
             g_out.hosted = false;
             if (output_open_panel()) {

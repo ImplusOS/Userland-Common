@@ -1,7 +1,3 @@
-/*
- * The JIT's guest-independent runtime; see jit.h.
- */
-
 #include "jit.h"
 #include "host.h"
 
@@ -192,8 +188,6 @@ void jit_replay_inval(jit_cache_t *jc)
     }
 }
 
-/* ---- host hooks ---------------------------------------------------------- */
-
 #if defined(__aarch64__)
 
 void jit_host_sync(void *begin, void *end)
@@ -218,7 +212,7 @@ void jit_host_sync(void *begin, void *end)
 
 void jit_host_patch_jump(uint8_t *site, const uint8_t *target)
 {
-    /* jmp rel32 (5 bytes; every patchable site reserves them) */
+
     const int32_t rel = (int32_t)(target - (site + 5));
     uint8_t buf[5] = { 0xE9, 0, 0, 0, 0 };
     memcpy(buf + 1, &rel, 4);

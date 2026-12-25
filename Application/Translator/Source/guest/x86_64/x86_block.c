@@ -1,34 +1,3 @@
-/*
- * The x86 guest's block engine: decode once, run many times.
- *
- * Code is translated a basic block at a time into an array of "uops", each
- * a handler function plus the instruction's predecoded operands (registers,
- * effective-address parts, immediates, branch targets). The common
- * instruction forms -- moves, ALU ops, LEA, TEST, PUSH/POP, MOVZX/MOVSX,
- * CMOVcc/SETcc, shifts, IMUL, Jcc/JMP/CALL/RET -- get handlers of their own
- * that skip prefix, ModRM and immediate decoding entirely. Everything else
- * becomes a "fallback" uop that runs the instruction through the
- * instruction-at-a-time interpreter (x86_step), so every instruction the
- * interpreter knows can sit inside a block; a block ends at a control
- * transfer or after XB_MAX_UOPS.
- *
- * Both paths share the flag and ALU code in x86_ops.h, so they compute the
- * same results. Blocks live in a per-thread cache (gthread_t.engine): a
- * direct-mapped table keyed by guest address, over an arena that is simply
- * emptied when full. Each block keeps a copy of the bytes it was decoded
- * from and is checked against guest memory on every entry, so code the
- * guest rewrites (JITs, trampolines, dlopen over an unmapped library) is
- * retranslated rather than run stale.
- *
- * Precise state: a handler that touches memory stores its instruction's
- * address in cpu->rip before the access, so a fault is reported on the
- * right instruction; registers are only ever written after the access.
- * Signals are taken between blocks.
- *
- * guest_run() (x86_jit.c) picks this engine on hosts without a JIT back
- * end for the x86 guest, and under XL_NOJIT=1.
- */
-
 #include "x86_ops.h"
 #include "host.h"
 
@@ -36,57 +5,53 @@
 #define XB_TABLE_BITS  15
 #define XB_TABLE_SIZE  (1u << XB_TABLE_BITS)
 #define XB_ARENA_SIZE  (8u * 1024u * 1024u)
-#define XB_EXIT        (-1)    /* handler set cpu->rip: leave the block */
-#define NOREG          16u     /* cpu->r[16]: always zero */
+#define XB_EXIT        (-1)
+#define NOREG          16u
 
 typedef struct xb_uop xb_uop_t;
 typedef int (*xb_fn)(x86cpu_t *c, const xb_uop_t *u);
 
 struct xb_uop {
     xb_fn fn;
-    uint64_t pc;        /* the instruction */
-    uint64_t next;      /* the one after it */
-    uint64_t imm;       /* immediate, or branch target */
-    int64_t disp;       /* EA displacement (RIP-relative: absolute) */
-    uint8_t dst;        /* register operand written */
-    uint8_t src;        /* register operand read */
-    uint8_t base;       /* EA base register, NOREG */
-    uint8_t index;      /* EA index register, NOREG */
+    uint64_t pc;
+    uint64_t next;
+    uint64_t imm;
+    int64_t disp;
+    uint8_t dst;
+    uint8_t src;
+    uint8_t base;
+    uint8_t index;
     uint8_t scale;
-    uint8_t seg;        /* 0, 4 = FS, 5 = GS */
-    uint8_t sz;         /* operand size, bytes */
-    uint8_t op;         /* ALU op / condition / shift kind / source size */
-    uint8_t rex;        /* a REX prefix was present (byte registers) */
-    uint8_t rexb;       /* the REX byte itself (SSE uops) */
-    uint8_t pfx66;      /* SSE uops: 66 prefix */
-    uint8_t rep;        /* SSE uops: F2/F3 prefix */
-    uint8_t mod;        /* SSE uops: ModRM.mod */
+    uint8_t seg;
+    uint8_t sz;
+    uint8_t op;
+    uint8_t rex;
+    uint8_t rexb;
+    uint8_t pfx66;
+    uint8_t rep;
+    uint8_t mod;
 };
 
 #define XB_MAX_SEGS 8
 
-/* A trace can follow jumps, calls and one side of conditional branches,
- * so its code is several byte ranges. */
 typedef struct {
     uint64_t start;
     uint32_t len;
-    uint32_t off;       /* of its copy in code[] */
+    uint32_t off;
 } xb_seg_t;
 
 typedef struct xb_block {
     uint64_t pc;
-    uint64_t end_pc;    /* where running off the last uop continues */
+    uint64_t end_pc;
     uint32_t nuops;
     uint32_t nsegs;
-    uint32_t gen;       /* cache generation (arena resets) */
-    uint32_t nbytes;    /* total bytes in code[] */
+    uint32_t gen;
+    uint32_t nbytes;
     const uint8_t *code;
-    /* g_xl_code_epoch at which the code was known to be read-only (no
-     * compare needed while it stays the same), and at which that was last
-     * looked up */
+
     uint64_t ro_epoch;
     uint64_t seen_epoch;
-    /* the blocks most recently run after this one */
+
     uint64_t link_pc[2];
     struct xb_block *link[2];
     uint32_t link_next;
@@ -95,7 +60,7 @@ typedef struct xb_block {
 } xb_block_t;
 
 typedef struct {
-    xb_block_t *way[2];     /* way[0]: most recently used */
+    xb_block_t *way[2];
 } xb_set_t;
 
 typedef struct {
@@ -104,8 +69,6 @@ typedef struct {
     size_t used;
     uint32_t gen;
 } xb_cache_t;
-
-/* ---- operands ------------------------------------------------------------- */
 
 static inline uint64_t ea(const x86cpu_t *c, const xb_uop_t *u)
 {
@@ -122,9 +85,6 @@ static inline uint64_t cin_for(x86cpu_t *c, unsigned op)
     return (op == 2u || op == 3u) ? get_cf(c) : 0u;
 }
 
-/* Handlers are direct-threaded: each ends by jumping straight to the next
- * uop's handler (a guaranteed tail call, so the host stack does not grow);
- * the last uop of every block is h_end, which returns to the run loop. */
 #define NEXT __attribute__((musttail)) return u[1].fn(c, u + 1)
 
 static int h_end(x86cpu_t *c, const xb_uop_t *u)
@@ -132,8 +92,6 @@ static int h_end(x86cpu_t *c, const xb_uop_t *u)
     c->rip = u->imm;
     return XB_EXIT;
 }
-
-/* ---- handlers ------------------------------------------------------------------ */
 
 static int h_alu_rr(x86cpu_t *c, const xb_uop_t *u)
 {
@@ -149,7 +107,7 @@ static int h_alu_ri(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-static int h_alu_rm(x86cpu_t *c, const xb_uop_t *u)    /* reg op= [mem] */
+static int h_alu_rm(x86cpu_t *c, const xb_uop_t *u)
 {
     c->rip = u->pc;
     uint64_t b = mrd(ea(c, u), u->sz);
@@ -158,7 +116,7 @@ static int h_alu_rm(x86cpu_t *c, const xb_uop_t *u)    /* reg op= [mem] */
     NEXT;
 }
 
-static int h_alu_mr(x86cpu_t *c, const xb_uop_t *u)    /* [mem] op= reg */
+static int h_alu_mr(x86cpu_t *c, const xb_uop_t *u)
 {
     c->rip = u->pc;
     const uint64_t a = ea(c, u);
@@ -167,7 +125,7 @@ static int h_alu_mr(x86cpu_t *c, const xb_uop_t *u)    /* [mem] op= reg */
     NEXT;
 }
 
-static int h_alu_mi(x86cpu_t *c, const xb_uop_t *u)    /* [mem] op= imm */
+static int h_alu_mi(x86cpu_t *c, const xb_uop_t *u)
 {
     c->rip = u->pc;
     const uint64_t a = ea(c, u);
@@ -217,10 +175,6 @@ static int h_lea32(x86cpu_t *c, const xb_uop_t *u)
     c->r[u->dst] = (uint32_t)((uint64_t)u->disp + c->r[u->base] + (c->r[u->index] << u->scale));
     NEXT;
 }
-
-/* ---- ALU and MOV, specialized by operation and size ----
- * op 0..7: ADD OR ADC SBB AND SUB XOR CMP; 8: TEST. The generic h_alu_*
- * handlers above are replaced by these when a block is built. */
 
 #define AOP(OP) ((OP) == 8 ? 4 : (OP))
 #define AWR(OP) ((OP) != 7 && (OP) != 8)
@@ -318,7 +272,6 @@ static int h_pop_r(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-/* MOVZX/MOVSX/MOVSXD: op = source size, imm = 1 for sign extension */
 static int h_movx_r(x86cpu_t *c, const xb_uop_t *u)
 {
     uint64_t v = x86_rd(c, u->src, u->op, u->rex != 0u);
@@ -373,15 +326,15 @@ static int h_incdec_m(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-static int h_shift_ri(x86cpu_t *c, const xb_uop_t *u)   /* count in imm */
+static int h_shift_ri(x86cpu_t *c, const xb_uop_t *u)
 {
     const unsigned cnt = (unsigned)u->imm & (u->sz == 8u ? 63u : 31u);
     if (cnt != 0u) WR(u->dst, x86_shift(c, u->op, u->sz, RD(u->dst), cnt));
-    else if (u->sz == 4u) WR(u->dst, RD(u->dst));      /* a 32-bit register is zero-extended */
+    else if (u->sz == 4u) WR(u->dst, RD(u->dst));
     NEXT;
 }
 
-static int h_shift_rc(x86cpu_t *c, const xb_uop_t *u)   /* count in CL */
+static int h_shift_rc(x86cpu_t *c, const xb_uop_t *u)
 {
     const unsigned cnt = (unsigned)c->r[RCX] & (u->sz == 8u ? 63u : 31u);
     if (cnt != 0u) WR(u->dst, x86_shift(c, u->op, u->sz, RD(u->dst), cnt));
@@ -425,13 +378,13 @@ static int h_imul_rmi(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-static int h_cdq(x86cpu_t *c, const xb_uop_t *u)          /* 98, 99 */
+static int h_cdq(x86cpu_t *c, const xb_uop_t *u)
 {
-    if (u->op == 0u) {          /* CBW/CWDE/CDQE */
+    if (u->op == 0u) {
         if (u->sz == 8u) c->r[RAX] = (uint64_t)(int64_t)(int32_t)c->r[RAX];
         else if (u->sz == 4u) c->r[RAX] = (uint32_t)(int32_t)(int16_t)c->r[RAX];
         else x86_wr(c, RAX, 2, false, (uint64_t)(int64_t)(int8_t)c->r[RAX]);
-    } else {                    /* CWD/CDQ/CQO */
+    } else {
         if (u->sz == 8u) c->r[RDX] = (int64_t)c->r[RAX] < 0 ? ~0ULL : 0u;
         else if (u->sz == 4u) c->r[RDX] = (int32_t)c->r[RAX] < 0 ? 0xFFFFFFFFu : 0u;
         else x86_wr(c, RDX, 2, false, (int16_t)c->r[RAX] < 0 ? 0xFFFFu : 0u);
@@ -507,8 +460,6 @@ static int h_ret(x86cpu_t *c, const xb_uop_t *u)
     return XB_EXIT;
 }
 
-/* In a trace: a conditional branch whose followed side continues in the
- * block -- leave only when the other side is taken. */
 static int h_side(x86cpu_t *c, const xb_uop_t *u)
 {
     if (x86_cond(c, u->op)) {
@@ -518,7 +469,6 @@ static int h_side(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-/* In a trace: CALL whose callee is translated into the same block. */
 static int h_call_follow(x86cpu_t *c, const xb_uop_t *u)
 {
     c->rip = u->pc;
@@ -562,7 +512,6 @@ static int h_fallback(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-/* TEST: an AND whose result is not written */
 static int h_test_rr(x86cpu_t *c, const xb_uop_t *u)
 {
     (void)x86_alu(c, 4, u->sz, RD(u->dst), RD(u->src), 0);
@@ -581,8 +530,6 @@ static int h_test_mr(x86cpu_t *c, const xb_uop_t *u)
     (void)x86_alu(c, 4, u->sz, mrd(ea(c, u), u->sz), RD(u->src), 0);
     NEXT;
 }
-
-/* ---- more integer forms ---- */
 
 static int h_test_mi(x86cpu_t *c, const xb_uop_t *u)
 {
@@ -640,12 +587,8 @@ static int h_leave(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-/* ---- SSE ---- */
-
 typedef uint8_t v16u8 __attribute__((vector_size(16)));
 
-/* Any SSE/SSE2/SSE3/MMX instruction, operands predecoded: the
- * interpreter's own implementation, minus its decoding. */
 static __attribute__((noinline)) int sse_exec(x86cpu_t *c, const xb_uop_t *u)
 {
     insn_t i;
@@ -760,10 +703,7 @@ static int h_pmovmskb(x86cpu_t *c, const xb_uop_t *u)
     NEXT;
 }
 
-/* ---- instruction length ------------------------------------------------------------ */
-
-/* Bits for the one-byte map: has ModRM, immediate kind. */
-enum { I_NONE = 0, I_B = 1, I_Z = 2, I_W = 3, I_WB = 4, I_V = 5 /* z, or 8 with REX.W */ };
+enum { I_NONE = 0, I_B = 1, I_Z = 2, I_W = 3, I_WB = 4, I_V = 5   };
 
 static int imm_size(int kind, bool p66, bool rexw)
 {
@@ -795,8 +735,6 @@ static int modrm_len(const uint8_t *p)
     return n;
 }
 
-/* Length of the instruction at p, 0 if not decodable. *ends: it can
- * transfer control (the block stops after it). */
 int x86_insn_len(const uint8_t *p0, bool *ends)
 {
     const uint8_t *p = p0;
@@ -804,7 +742,7 @@ int x86_insn_len(const uint8_t *p0, bool *ends)
     *ends = false;
     for (int k = 0; k < 14; ++k) {
         const uint8_t b = *p;
-        if ((b & 0xF0u) == 0x40u) {     /* counts only right before the opcode */
+        if ((b & 0xF0u) == 0x40u) {
             rexw = (b & 8u) != 0u;
             ++p;
             continue;
@@ -858,7 +796,7 @@ int x86_insn_len(const uint8_t *p0, bool *ends)
             if ((op & 7u) < 4u) modrm = true;
             else if ((op & 7u) == 4u) imm = I_B;
             else if ((op & 7u) == 5u) imm = I_Z;
-            /* 06/07/0E/16/17/1E/1F/27/2F/37/3F: invalid in 64-bit mode */
+
             else return 0;
         } else if (op >= 0x50 && op <= 0x5F) {
         } else if (op >= 0x70 && op <= 0x7F) {
@@ -883,7 +821,7 @@ int x86_insn_len(const uint8_t *p0, bool *ends)
             case 0x80: case 0x83: case 0xC0: case 0xC1: case 0xC6: modrm = true; imm = I_B; break;
             case 0x81: case 0xC7: modrm = true; imm = I_Z; break;
             case 0x9B: case 0x9C: case 0x9D: case 0x9E: case 0x9F: break;
-            case 0xA0: case 0xA1: case 0xA2: case 0xA3: return 0;   /* moffs: interpreter */
+            case 0xA0: case 0xA1: case 0xA2: case 0xA3: return 0;
             case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0xAA: case 0xAB:
             case 0xAC: case 0xAD: case 0xAE: case 0xAF: break;
             case 0xA8: imm = I_B; break;
@@ -919,15 +857,12 @@ int x86_insn_len(const uint8_t *p0, bool *ends)
     return n + imm_size(imm, p66, rexw);
 }
 
-/* ---- the fast decoder ------------------------------------------------------------------ */
-
 typedef struct {
     const uint8_t *p;
     uint8_t rex, p66, seg, riprel;
     uint8_t mod, reg, rm;
 } dec_t;
 
-/* ModRM (+SIB, disp) into u's EA fields; reg/rm with REX extension */
 static void dec_modrm(dec_t *d, xb_uop_t *u)
 {
     const uint8_t m = *d->p++;
@@ -989,8 +924,6 @@ static uint64_t dec_imm(dec_t *d, int n)
     return v;
 }
 
-/* Build a fast uop for the instruction at p. Returns its length, or 0 when
- * it has no fast form (it then becomes a fallback uop). */
 static int fast_decode(const uint8_t *p0, uint64_t pc, xb_uop_t *u)
 {
     dec_t d;
@@ -1009,7 +942,7 @@ static int fast_decode(const uint8_t *p0, uint64_t pc, xb_uop_t *u)
         if (b == 0xF0 || b == 0x67 || b == 0x36 || b == 0x26) return 0;
         break;
     }
-    while ((*d.p & 0xF0u) == 0x40u) d.rex = *d.p++;    /* the last one counts */
+    while ((*d.p & 0xF0u) == 0x40u) d.rex = *d.p++;
     if (d.rex != 0u && x86_legacy_prefix(*d.p)) return 0;
     const uint8_t op = *d.p++;
     const int sz = (d.rex & 8u) ? 8 : (d.p66 ? 2 : 4);
@@ -1060,7 +993,7 @@ static int fast_decode(const uint8_t *p0, uint64_t pc, xb_uop_t *u)
     }
 
     if (rep) {
-        /* F3 only in its NOP-like uses: ENDBR64, PAUSE, REP RET */
+
         if (rep == 0xF3) {
             if (op == 0x0F && d.p[0] == 0x1E && d.p[1] == 0xFA) { d.p += 2; u->fn = h_nop; goto done; }
             if (op == 0x90) { u->fn = h_nop; goto done; }
@@ -1225,7 +1158,7 @@ static int fast_decode(const uint8_t *p0, uint64_t pc, xb_uop_t *u)
     case 0x86: case 0x87:
         u->sz = (uint8_t)(op == 0x86 ? 1 : sz);
         dec_modrm(&d, u);
-        if (d.mod != 3u) return 0;      /* memory: implicitly locked */
+        if (d.mod != 3u) return 0;
         u->fn = h_xchg_rr; u->dst = d.rm; u->src = d.reg;
         goto done;
     case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
@@ -1344,8 +1277,6 @@ done:
     }
 }
 
-/* ---- blocks ------------------------------------------------------------------------------ */
-
 static xb_cache_t *cache_of(gthread_t *t)
 {
     xb_cache_t *bc = t->engine;
@@ -1392,10 +1323,10 @@ static xb_block_t *translate(xb_cache_t *bc, uint64_t pc)
         bool ends = false;
         int len = fast_decode(p, cur, u);
         if (len > 0) {
-            /* room to start another code range? */
+
             const bool can_follow = b->nsegs + 2u <= XB_MAX_SEGS && n + 2u < XB_MAX_UOPS;
             if (u->fn == h_jmp && can_follow) {
-                /* follow: no uop at all */
+
                 CLOSE_SEG(u->next);
                 cur = seg_start = u->imm;
                 continue;
@@ -1410,15 +1341,14 @@ static xb_block_t *translate(xb_cache_t *bc, uint64_t pc)
             if (u->fn == h_jcc && can_follow) {
                 u->fn = h_side;
                 if (u->imm <= u->pc) {
-                    /* backward (a loop): stay in the loop, leave when it
-                     * is not taken */
+
                     const uint64_t target = u->imm;
                     u->op ^= 1u;
                     u->imm = u->next;
                     CLOSE_SEG(u->next);
                     cur = seg_start = target;
                 } else {
-                    /* forward: fall through, leave when taken */
+
                     cur = u->next;
                 }
                 ++n;
@@ -1432,8 +1362,7 @@ static xb_block_t *translate(xb_cache_t *bc, uint64_t pc)
             u->fn = h_fallback;
             u->pc = cur;
             if (len <= 0) {
-                /* not decodable here: let the interpreter decide (it
-                 * raises SIGILL for real undefined opcodes) */
+
                 u->next = cur + 1u;
                 cur = u->next;
                 ++n;
@@ -1466,13 +1395,13 @@ static xb_block_t *translate(xb_cache_t *bc, uint64_t pc)
     b->code = code;
     b->ro_epoch = 0;
     b->seen_epoch = 0;
-    b->link_pc[0] = b->link_pc[1] = 1;     /* never a guest address */
+    b->link_pc[0] = b->link_pc[1] = 1;
     b->link[0] = b->link[1] = NULL;
     b->link_next = 0;
     bc->used += (sizeof(xb_block_t) + (n + 1u) * sizeof(xb_uop_t) + off + 15u) & ~(size_t)15u;
     xb_set_t *set = &bc->table[slot_of(pc)];
     if (set->way[0] != NULL && set->way[0]->pc == pc) {
-        set->way[0] = b;                /* retranslated in place */
+        set->way[0] = b;
     } else {
         set->way[1] = set->way[0];
         set->way[0] = b;
@@ -1510,9 +1439,6 @@ static bool code_readonly(const xb_block_t *b)
     return true;
 }
 
-/* May the block run? Code known read-only since the last change to the
- * address space needs no compare; anything else is compared with guest
- * memory (and its read-only status looked up once per change). */
 static inline bool block_valid(xb_block_t *b)
 {
     const uint64_t e = g_xl_code_epoch;
@@ -1541,7 +1467,7 @@ int x86_run_blocks(gthread_t *t)
             return XL_EV_SIGNAL;
         }
         if (XL_UNLIKELY(c->mode32)) {
-            /* 32-bit code (WoW64) is the interpreter's */
+
             const int e = x86_run32(t);
             prev = NULL;
             if (e != 0) {

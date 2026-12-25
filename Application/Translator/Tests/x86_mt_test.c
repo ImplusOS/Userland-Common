@@ -1,6 +1,3 @@
-/* x86 memory-model stress: message passing without fences (TSO orders the
- * stores, and the loads) -- in lock step, free-running, and with 16-byte
- * SSE stores aligned and not -- LOCKed counters, a CMPXCHG spinlock. */
 typedef unsigned long size_t;
 int printf(const char *, ...);
 int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
@@ -17,8 +14,8 @@ static void *producer(void *a)
     for (long i = 1; i <= ROUNDS; ++i) {
         data[i & 63] = i * 3;
         data[(i + 1) & 63] = i * 5;
-        flag = i;                       /* plain store after the data */
-        while (ack != i) { }            /* wait for the consumer */
+        flag = i;
+        while (ack != i) { }
     }
     return 0;
 }
@@ -32,8 +29,7 @@ static void *consumer(void *a)
     }
     return 0;
 }
-/* free-running: d0, d1, flag stored in that order, read back as flag, d1,
- * d0: a reader must never see d1 < flag or d0 < d1 */
+
 #define FREE 20000000L
 static volatile long d0, d1, flag2, stop2;
 static long bad_mp2, bad_ord2, reads2;
@@ -59,8 +55,7 @@ static void *free_reader(void *a)
     }
     return 0;
 }
-/* the same with the data in two 16-byte MOVDQU stores, one aligned and one
- * not (the translator turns those into two halves) */
+
 #define SSE_ROUNDS 10000000L
 static volatile long flag3, stop3;
 static unsigned char sbuf[64] __attribute__((aligned(64)));
@@ -100,7 +95,7 @@ static void *adder(void *a)
         __asm__ volatile("lock addq $1, %0" : "+m"(counter) :: "cc");
         long v = 1;
         __asm__ volatile("lock xaddq %0, %1" : "+r"(v), "+m"(counter) :: "cc");
-        /* spinlock: cmpxchg 0 -> 1 */
+
         for (;;) {
             long expect = 0, one = 1;
             unsigned char ok;
@@ -110,7 +105,7 @@ static void *adder(void *a)
         }
         plain++;
         __asm__ volatile("" ::: "memory");
-        lockword = 0;                   /* release: a plain store on x86 */
+        lockword = 0;
     }
     return 0;
 }
@@ -136,6 +131,6 @@ int main(void)
 }
 
 #ifndef __APPLE__
-/* glibc entry (no crt1.o in a freestanding build) */
+
 __asm__(".globl _start\n_start:\n\txorl %ebp, %ebp\n\tmovq %rdx, %r9\n\tpopq %rsi\n\tmovq %rsp, %rdx\n\tandq $-16, %rsp\n\tpushq %rax\n\tpushq %rsp\n\txorl %r8d, %r8d\n\txorl %ecx, %ecx\n\tleaq main(%rip), %rdi\n\tcall *__libc_start_main@GOTPCREL(%rip)\n\thlt\n");
 #endif

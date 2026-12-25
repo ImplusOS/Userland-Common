@@ -1,14 +1,3 @@
-/*
- * Host-side test for the desktop-entry reader (Linux/WM_DesktopEntry.c).
- *
- * The shell's file API is stubbed onto the host filesystem, rooted at a
- * directory this test writes, so the parser is exercised against real files
- * with the awkward shapes that actually occur: Debian's xterm entry (bare
- * Exec, a comment block before the group header), a NoDisplay entry, one
- * naming a program the image does not have, and one with a Japanese Name[ja].
- *
- * Build and run:  make -C Userland/Application/com.ImplusOS.windowmanager test
- */
 #include "../Linux/WM_DesktopEntry.h"
 #include "../../../API/Source/File.h"
 
@@ -22,11 +11,6 @@
 
 static char g_root[512];
 
-/* --------------------------------------------------------------- stubs ---*/
-
-/* The shell's handles are int32_t and host handles are pointers, so they go
- * through a table rather than being cast -- a pointer truncated to 32 bits
- * comes back as a different address. */
 #define MAX_HANDLES 32
 static void *g_handles[MAX_HANDLES];
 
@@ -116,8 +100,6 @@ int32_t file_closedir(int32_t handle)
     return closedir((DIR *)handle_close(handle));
 }
 
-/* ---------------------------------------------------------------- setup ---*/
-
 static void write_file(const char *path, const char *contents)
 {
     char real[1024];
@@ -157,7 +139,6 @@ static void build_tree(void)
     write_file("/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF",
                "ELF");
 
-    /* Debian's own xterm entry, comment block and all. */
     write_file("/usr/share/applications/debian-xterm.desktop",
                "# $XTermId: xterm.desktop,v 1.16 $\n"
                "# Copyright 2006-2016,2022 by Thomas E. Dickey\n"
@@ -171,7 +152,6 @@ static void build_tree(void)
                "Icon=mini.xterm\n"
                "Categories=System;TerminalEmulator;\n");
 
-    /* NoDisplay: a program that exists but should not be offered. */
     write_file("/usr/share/applications/gtk3-demo.desktop",
                "[Desktop Entry]\n"
                "Name=GTK+ Demo\n"
@@ -179,15 +159,12 @@ static void build_tree(void)
                "Type=Application\n"
                "NoDisplay=true\n");
 
-    /* A program this image does not ship. */
     write_file("/usr/share/applications/debian-uxterm.desktop",
                "[Desktop Entry]\n"
                "Name=UXTerm\n"
                "Exec=uxterm\n"
                "Type=Application\n");
 
-    /* Same file ID in a higher-precedence directory: this one wins, and
-     * the packaged one above is never read. */
     write_file("/Userland/com.ImplusOS.windowmanager/Resource/Applications/"
                "debian-xterm.desktop",
                "[Desktop Entry]\n"
@@ -198,8 +175,6 @@ static void build_tree(void)
                "Categories=Utility;TerminalEmulator;\n"
                "X-ImplusOS-Geometry=800x480\n");
 
-    /* An override whose only job is to hide the packaged entry. Nothing is
-     * added to the list, but the packaged file must not appear either. */
     write_file("/usr/share/applications/hidden-me.desktop",
                "[Desktop Entry]\nType=Application\nName=Hidden Me\n"
                "Exec=gtk3-demo\n");
@@ -208,8 +183,6 @@ static void build_tree(void)
                "[Desktop Entry]\nType=Application\nName=Hidden Me\n"
                "Exec=gtk3-demo\nNoDisplay=true\n");
 
-    /* A native launcher that runs a foreign binary: kind NATIVE, but it
-     * should still be reported as Linux-backed. */
     write_file("/usr/share/applications/chromium.desktop",
                "[Desktop Entry]\n"
                "Type=Application\n"
@@ -218,7 +191,6 @@ static void build_tree(void)
                "Categories=Network;WebBrowser;\n"
                "X-ImplusOS-Linux=true\n");
 
-    /* Native entry, localized, with an argument and field codes to strip. */
     write_file("/usr/share/applications/files.desktop",
                "[Desktop Entry]\n"
                "Type=Application\n"
@@ -234,7 +206,6 @@ static void build_tree(void)
                "Name=New Window\n"
                "Exec=/bin/should-not-be-read\n");
 
-    /* Not an application. */
     write_file("/usr/share/applications/link.desktop",
                "[Desktop Entry]\nType=Link\nName=Somewhere\nURL=http://x/\n");
 }
@@ -266,51 +237,47 @@ int main(void)
                entries[i].kind == WM_APP_KIND_LINUX ? "linux" : "native",
                wm_app_category_label(entries[i].category));
     }
-    /* Exactly the three that should survive. */
-    assert(count == 3u);
-    assert(find(entries, count, "GTK+ Demo") == NULL);   /* NoDisplay */
-    assert(find(entries, count, "UXTerm") == NULL);      /* no such program */
-    assert(find(entries, count, "Somewhere") == NULL);   /* Type=Link */
 
-    assert(find(entries, count, "Hidden Me") == NULL);   /* shadowed by an
-                                                            override that
-                                                            hides it */
+    assert(count == 3u);
+    assert(find(entries, count, "GTK+ Demo") == NULL);
+    assert(find(entries, count, "UXTerm") == NULL);
+    assert(find(entries, count, "Somewhere") == NULL);
+
+    assert(find(entries, count, "Hidden Me") == NULL);
 
     const wm_desktop_entry_t *xterm = find(entries, count, "XTerm");
     assert(xterm != NULL);
-    /* The override won, not the packaged Exec=xterm. */
+
     assert(strcmp(xterm->exec, "/usr/bin/xterm -fn fixed -ut") == 0);
     assert(xterm->width == 800u && xterm->height == 480u);
     assert(strcmp(xterm->id, "debian-xterm.desktop") == 0);
     assert(xterm->kind == WM_APP_KIND_LINUX);
-    assert(xterm->category == WM_APP_CATEGORY_UTILITY);  /* not System */
-    assert(xterm->linux_backed);                         /* implied by kind */
-    assert(xterm->comment[0] == '\0');   /* the override supplies none */
+    assert(xterm->category == WM_APP_CATEGORY_UTILITY);
+    assert(xterm->linux_backed);
+    assert(xterm->comment[0] == '\0');
 
     const wm_desktop_entry_t *files = find(entries, count, "ファイル");
-    assert(files != NULL);                               /* Name[ja] preferred */
+    assert(files != NULL);
     assert(strcmp(files->comment, "ファイルを開く") == 0);
     assert(files->kind == WM_APP_KIND_NATIVE);
     assert(files->category == WM_APP_CATEGORY_UTILITY);
     assert(!files->linux_backed);
-    /* %U removed, and nothing from the [Desktop Action] group leaked in. */
+
     assert(strcmp(files->exec,
         "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF") == 0);
 
     const wm_desktop_entry_t *chromium = find(entries, count, "Chromium");
     assert(chromium != NULL);
-    assert(chromium->kind == WM_APP_KIND_NATIVE);   /* spawned directly ... */
-    assert(chromium->linux_backed);                 /* ... but runs a Linux binary */
+    assert(chromium->kind == WM_APP_KIND_NATIVE);
+    assert(chromium->linux_backed);
     assert(chromium->category == WM_APP_CATEGORY_INTERNET);
 
-    /* Icon lookup: an exact name hits, a missing one misses. */
     char resolved[512];
     assert(wm_desktop_entry_resolve_icon("xterm", resolved, sizeof(resolved)));
     assert(strcmp(resolved, "/usr/share/icons/hicolor/48x48/apps/xterm.png") == 0);
     assert(!wm_desktop_entry_resolve_icon("mini.xterm", resolved, sizeof(resolved)));
     assert(!wm_desktop_entry_resolve_icon("", resolved, sizeof(resolved)));
 
-    /* Category labels exist for every value, including the sentinel. */
     for (int i = 0; i <= WM_APP_CATEGORY_COUNT; ++i) {
         assert(wm_app_category_label((wm_app_category_t)i)[0] != '\0');
     }

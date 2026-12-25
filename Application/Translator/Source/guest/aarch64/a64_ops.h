@@ -1,11 +1,5 @@
 #pragma once
 
-/*
- * The AArch64 guest's register, flag and operand helpers, shared by the
- * instruction-at-a-time interpreter (a64_cpu.c) and the block engine
- * (a64_block.c).
- */
-
 #include "a64.h"
 
 static inline uint64_t xr(const a64cpu_t *c, unsigned n)
@@ -44,7 +38,7 @@ static inline bool a64_cond(uint32_t f, unsigned cond)
     case 4: r = cy && !z; break;
     case 5: r = n == v; break;
     case 6: r = !z && n == v; break;
-    default: return true;           /* AL, NV */
+    default: return true;
     }
     return (cond & 1u) ? !r : r;
 }
@@ -143,7 +137,6 @@ static inline bool decode_bitmask(unsigned n, unsigned imms, unsigned immr, bool
     *out = sf ? m : (uint32_t)m;
     return true;
 }
-
 
 int a64_step(gthread_t *t, a64cpu_t *c);
 int a64_run_interp(gthread_t *t);

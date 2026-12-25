@@ -1,91 +1,19 @@
-/*
- * The x86_64 guest's JIT: x86-64 code translated into AArch64 machine code
- * (on an arm64 host; elsewhere guest_run() falls back to the block engine).
- *
- * Translation unit. A block is a run of guest instructions entered at its
- * first one: it continues past conditional branches (the taken side
- * leaves through a "side exit") and ends at an unconditional transfer, a
- * system call, an instruction that may branch in a way the translator
- * does not follow, a page boundary, or JX_MAX_INSNS.
- *
- * Registers. The sixteen guest integer registers live in host registers
- * for as long as generated code runs (HR[]); x20 holds the guest CPU
- * structure and x29 the gthread_t. The trampolines load them on entry and
- * store them on every exit to the dispatcher, and around calls into C.
- * XMM, x87 and MMX state stays in the CPU structure.
- *
- * Flags. The interpreter's lazy flags (cc_op/cc_a/cc_b/cc_r/cc_cin) are
- * the canonical state at block boundaries. Inside a block the translator
- * knows which instruction last set the flags ("pending" state, pf_t), and
- * where its operands and result are: a guest register that nothing
- * overwrites before the flags are used, an immediate, or a copy in one of
- * four flag temporaries. A backward liveness pass drops flags nobody
- * reads; a consumer (Jcc, SETcc, CMOVcc, ADC...) recomputes the host
- * condition flags from the pending operands -- CMP + Jcc becomes CMP +
- * B.cond -- and the pending state is written out to the CPU structure
- * only where it must be: at exits, before calls into C, and for the rare
- * conditions that need the interpreter's x86_cond().
- *
- * Faults. Generated code does not store the guest RIP before each memory
- * access. Each access instead has a "fault site" (host offset -> guest
- * instruction, and the pending flags there); guest_jit_fault() maps the
- * faulting host PC back, copies the guest registers out of the host
- * signal context and rebuilds the lazy flags, and the fault is then raised
- * on the guest instruction exactly as the interpreter would. Every
- * instruction does all its memory accesses before it writes a register.
- *
- * Memory order. Once the process has a second thread, generated code keeps
- * x86's order (TSO); a cache translated single-threaded is flushed when
- * that changes. With FEAT_LRCPC a general-register load is LDAPR (acquire,
- * RCpc) and a store STLR (release): later accesses stay after the load,
- * earlier ones before the store, and only a store followed by a load may
- * pass -- what TSO allows. Without it, and for SIMD accesses, loads are
- * followed by DMB ISHLD and stores preceded by DMB ISHST, as the
- * interpreter does. (The barriers cost: on an Apple M3 a store behind
- * DMB ISHST takes ~5 ns, an STLR ~0.3.)
- *
- * Linking. A direct exit first jumps to the dispatcher, which patches the
- * exit's branch to the target translation; indirect jumps, calls and
- * returns probe the cache's indirect-branch table inline. Every block
- * checks for pending signals on entry, so a chained loop still stops.
- *
- * Anything the translator has no native code for runs through the
- * interpreter (x86_step) from generated code, with the registers spilled;
- * SSE instructions through the interpreter's x86_sse_body with their
- * operands predecoded.
- *
- * XL_NOJIT=1 selects the block engine (x86_block.c), XL_NOBLOCKS=1 the
- * plain interpreter.
- */
-
 #include "x86_ops.h"
 #include "host.h"
 #include "jit.h"
 
-/* ---- engine selection ------------------------------------------------------ */
-
-static int g_engine = -1;   /* 0 JIT, 1 block engine, 2 interpreter */
+static int g_engine = -1;
 
 bool x86_uses_jit(void)
 {
     return g_engine == 0;
 }
-static bool g_jx_no32;      /* XL_NOJIT32=1: 32-bit code through the interpreter */
-static uint64_t g_jx_fbk32; /* XL_JIT32_FBK=k,k-k,...: these kinds via the interpreter in 32-bit code */
-/* JIT debugging (XL_JIT_DEBUG=<letters>, for telling which part of the JIT
- * a misbehaving program depends on): s SSE through the interpreter, f flags
- * written out after every instruction that sets them, a LOCKed instructions
- * through the interpreter, c no chaining or indirect-branch table, 1 one
- * instruction per block, m the memory order of a multi-threaded process
- * from the start, r that order by DMBs. */
-static unsigned g_jx_dbg;
-static unsigned g_jx_rcpc;  /* TSO by 1: LDAPR/STLR, 2: also LDAPUR/STLUR; 0: DMBs */
+static bool g_jx_no32;
+static uint64_t g_jx_fbk32;
 
-/* Guest instructions whose accesses keep the DMB form: LDAPR/STLR and the
- * rest need an aligned address (FEAT_LSE2: within 16 bytes), x86's plain
- * accesses do not. One that took an alignment fault is added here and its
- * block retranslated (guest_jit_align_fault). Open addressing, never
- * shrinks; when it fills, every access goes back to the DMBs. */
+static unsigned g_jx_dbg;
+static unsigned g_jx_rcpc;
+
 #define UA_SLOTS 32768u
 static uint64_t g_ua_pc[UA_SLOTS];
 static uint32_t g_ua_n;
@@ -118,18 +46,18 @@ static void ua_add(uint64_t pc)
         }
     }
 }
-static int g_jx_fbk_lo = -1, g_jx_fbk_hi = -1;  /* XL_JIT_FBK=lo-hi: these kinds via the interpreter */
-static int g_jx_sp_lo = -1, g_jx_sp_hi = -1;    /* XL_JIT_SP=lo-hi: these SSE plans via the helper */
-static uint64_t g_jx_fpc_lo, g_jx_fpc_hi;       /* XL_JIT_FPC=lo-hi (hex, from the program's load
-                                                 * base): "f" for the blocks that start there */
+static int g_jx_fbk_lo = -1, g_jx_fbk_hi = -1;
+static int g_jx_sp_lo = -1, g_jx_sp_hi = -1;
+static uint64_t g_jx_fpc_lo, g_jx_fpc_hi;
+
 #define JXD_NOSSE   1u
 #define JXD_FLAGS   2u
 #define JXD_ATOMIC  4u
 #define JXD_NOCHAIN 8u
 #define JXD_ONE     16u
-#define JXD_VERIFY  32u     /* v: each instruction also run by the interpreter, compared */
-#define JXD_MT      64u     /* m: translate as for a multi-threaded process */
-#define JXD_NORCPC  128u    /* r: TSO by DMBs, not LDAPR/STLR */
+#define JXD_VERIFY  32u
+#define JXD_MT      64u
+#define JXD_NORCPC  128u
 
 static bool env_has(const char *kv)
 {
@@ -247,12 +175,12 @@ bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
     return false;
 }
 
-#else /* __aarch64__ */
+#else
 
 #include "a64emit.h"
 
 #define JX_MAX_INSNS   96
-#ifndef JX_CODE_SIZE                    /* (overridable to test cache flushes) */
+#ifndef JX_CODE_SIZE
 #define JX_CODE_SIZE   (64u << 20)
 #define JX_META_SIZE   (32u << 20)
 #endif
@@ -262,21 +190,19 @@ bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
 #define JX_MAX_COLD    320
 #define JX_MAX_LITS    256
 
-/* what generated code returns to the dispatcher besides XL_EV_* */
 enum { JX_CHAIN = 64, JX_LOOKUP, JX_INVAL, JX_STEP };
 
-/* host registers */
-#define RC   20u    /* x86cpu_t * */
-#define RT   29u    /* gthread_t * */
-#define FA   5u     /* flag temporaries */
+#define RC   20u
+#define RT   29u
+#define FA   5u
 #define FB   6u
 #define FR   7u
 #define FC   8u
-#define S0   0u     /* scratch */
+#define S0   0u
 #define S1   1u
 #define S2   2u
 #define S3   3u
-#define S4   4u     /* indirect branch targets */
+#define S4   4u
 #define X16  16u
 #define X17  17u
 #define ZR   31u
@@ -292,8 +218,6 @@ _Static_assert(__builtin_offsetof(x86cpu_t, cc_op) % 8 == 0, "cc_op/cc_size stor
 _Static_assert(__builtin_offsetof(x86cpu_t, cc_size) == __builtin_offsetof(x86cpu_t, cc_op) + 4, "cc_size");
 _Static_assert(__builtin_offsetof(x86cpu_t, cc_b) == __builtin_offsetof(x86cpu_t, cc_a) + 8, "cc_a/cc_b pair");
 _Static_assert(__builtin_offsetof(x86cpu_t, cc_a) <= 496, "STP reach");
-
-/* ---- decoded instructions ---------------------------------------------------- */
 
 enum {
     K_FALLBACK = 0, K_SSE,
@@ -311,40 +235,37 @@ enum {
     K_JCC, K_JMP, K_CALL, K_RET, K_CALL_R, K_CALL_M, K_JMP_R, K_JMP_M,
     K_SYSCALL,
     K_SETCC_M, K_PUSH_M,
-    K_ATOM_ALU, K_ATOM_INCDEC, K_CMPXCHG, K_XADD, K_XCHG_M,    /* memory, atomic */
-    K_SHD_RI, K_SHD_RC,     /* SHLD/SHRD to a register; op 1 = SHLD */
+    K_ATOM_ALU, K_ATOM_INCDEC, K_CMPXCHG, K_XADD, K_XCHG_M,
+    K_SHD_RI, K_SHD_RC,
 };
 
-/* flag effects */
 enum { FR_NONE = 0, FR_COND, FR_CF, FR_ALL };
 enum { FW_NONE = 0, FW_FULL, FW_PASS };
 
 typedef struct {
     uint64_t pc, next;
-    int64_t disp;           /* EA displacement (RIP-relative: absolute) */
-    uint64_t imm;           /* immediate / branch target / SSE imm8 */
+    int64_t disp;
+    uint64_t imm;
     uint8_t kind;
-    uint8_t sz;             /* operand size */
-    uint8_t op;             /* ALU op, condition, shift kind, source size... */
-    uint8_t dst, src;       /* guest registers */
-    uint8_t rex;            /* a REX prefix was present */
+    uint8_t sz;
+    uint8_t op;
+    uint8_t dst, src;
+    uint8_t rex;
     uint8_t base, index, scale, seg;
-    uint8_t rexb, p66, rep, mod;    /* SSE operand decoding */
-    uint8_t map;            /* K_SSE: 0 (0F xx), 0x38 or 0x3A (0F 38 xx, 0F 3A xx) */
-    uint8_t plan;           /* K_SSE: SP_* (0: through the interpreter) */
+    uint8_t rexb, p66, rep, mod;
+    uint8_t map;
+    uint8_t plan;
     uint8_t fr, fw;
-    uint8_t live;           /* flags read after this instruction */
-    uint8_t need;           /* producer: N_* components kept */
+    uint8_t live;
+    uint8_t need;
     uint8_t ends;
-    uint16_t wmask;         /* guest registers written */
-    uint16_t wwin;          /* producer: registers written while its flags matter */
+    uint16_t wmask;
+    uint16_t wwin;
 } ji_t;
-
-/* ---- pending flags -------------------------------------------------------------- */
 
 enum { PK_NONE = 0, PK_MEM, PK_ADD, PK_SUB, PK_ADC, PK_SBB, PK_LOGIC, PK_TEST,
        PK_INC, PK_DEC, PK_SHL, PK_SHR, PK_SAR, PK_MUL,
-       PK_EFL };    /* EFL: the arithmetic EFLAGS bits themselves, in lr */
+       PK_EFL };
 
 static const uint8_t k_pk_cc[] = {
     [PK_ADD] = CC_ADD, [PK_SUB] = CC_SUB, [PK_ADC] = CC_ADC, [PK_SBB] = CC_SBB,
@@ -352,7 +273,6 @@ static const uint8_t k_pk_cc[] = {
     [PK_SHL] = CC_SHL, [PK_SHR] = CC_SHR, [PK_SAR] = CC_SAR, [PK_MUL] = CC_MUL,
 };
 
-/* component locations: a host register (31 = the constant zero), or */
 #define LOC_NONE 0xFFu
 #define LOC_IMM  0xFEu
 
@@ -360,39 +280,33 @@ enum { N_A = 1, N_B = 2, N_R = 4, N_C = 8 };
 
 typedef struct {
     uint8_t kind, sz;
-    uint8_t la, lb, lr, lc;     /* a, b, result, carry in */
+    uint8_t la, lb, lr, lc;
     uint8_t _pad[2];
-    uint64_t imm;               /* b when lb == LOC_IMM */
+    uint64_t imm;
 } pf_t;
 
 typedef struct {
-    uint32_t off;               /* host offset of the access in the block */
+    uint32_t off;
     uint32_t _pad;
-    uint64_t pc;                /* guest instruction */
+    uint64_t pc;
     pf_t pf;
 } jsite_t;
 
-/* The same as a translation keeps it, after its jit_block_t: relative to the
- * block, which lies in one guest page (but for the end of its last
- * instruction). The immediates some of them need, 8 bytes each, come first. */
 typedef struct {
-    uint16_t off;               /* host offset / 4 */
-    uint16_t pc;                /* offset from the block's pc */
+    uint16_t off;
+    uint16_t pc;
     uint8_t kind, sz;
     uint8_t la, lb, lr, lc;
-    uint16_t imm;               /* lb == LOC_IMM: index of the immediate */
+    uint16_t imm;
 } jsite_kept_t;
 _Static_assert(sizeof(jsite_kept_t) == 12u, "fault sites stay small");
 _Static_assert(JX_BLOCK_CODE / 4u <= 65536u && JX_MAX_SITES <= 65535u, "jsite_kept_t's fields");
 
-/* SSE instruction for the interpreter, operands predecoded */
 typedef struct {
     uint64_t pc, next;
     int64_t disp;
     uint8_t op, imm, rexb, p66, rep, mod, reg, rm, seg, base, index, scale, map;
 } jsse_t;
-
-/* ---- translation workspace -------------------------------------------------------- */
 
 enum { CS_SIDE, CS_EXIT_NOSPILL, CS_LOOKUP_NOSPILL, CS_SIGNAL, CS_INVAL, CS_STEPEXIT, CS_SSESLOW };
 
@@ -412,7 +326,7 @@ typedef struct {
     uint64_t block_pc;
     int n, cur;
     bool mt, m32, done, fail, entry_live, dbg_flags;
-    bool rc;                /* this instruction's accesses by LDAPR/STLR (TSO, see g_jx_rcpc) */
+    bool rc;
     pf_t pf;
     int nsites, ncold, nlits;
     ji_t ins[JX_MAX_INSNS];
@@ -427,10 +341,8 @@ typedef struct {
 extern uint64_t g_xb_entries, g_xb_trans, g_xb_uops, g_xb_fallbacks, g_xb_fb_op[512];
 #endif
 
-/* ---- helpers called from generated code --------------------------------------------- */
-
 #ifdef XL_PROFILE
-/* the guest instructions that went to the interpreter most often */
+
 static struct { uint64_t pc, n; } g_jx_fbpc[512];
 static void fb_note(uint64_t pc)
 {
@@ -445,9 +357,6 @@ static void fb_note(uint64_t pc)
     }
 }
 
-/* Per-block execution counts: every translation bumps its own slot on
- * entry (chained entries included). A slot is never reused, so a full
- * table only stops counting new translations. */
 #define JP_SLOTS (1u << 20)
 static struct { uint64_t pc, n; uint32_t insns, bytes; } g_jp[JP_SLOTS];
 static uint32_t g_jp_n;
@@ -483,7 +392,7 @@ void x86_jit_prof_dump(void)
                g_jx_fbpc[best].n, p[0], p[1], p[2], p[3], p[4], p[5]);
         g_jx_fbpc[best].n = 0;
     }
-    /* the hottest blocks by entries x host code size (a cost estimate) */
+
     const uint32_t n = g_jp_n < JP_SLOTS ? g_jp_n : JP_SLOTS;
     uint64_t total = 0;
     for (uint32_t k = 0; k < n; ++k) total += g_jp[k].n * g_jp[k].bytes;
@@ -500,10 +409,10 @@ void x86_jit_prof_dump(void)
         xl_log("  blk %lx (+%lx) x%lu, %u insns, %u bytes: %lu%%", g_jp[best].pc,
                g_jp[best].pc - g_xl_prog_base, g_jp[best].n, g_jp[best].insns, g_jp[best].bytes,
                total ? bc * 100u / total : 0u);
-        g_jp[best].bytes |= 0x80000000u;    /* taken: skipped by the next pass */
+        g_jp[best].bytes |= 0x80000000u;
     }
     for (uint32_t k = 0; k < n; ++k) g_jp[k].bytes &= 0x7FFFFFFFu;
-    /* the same by 4 KiB guest page: a function-level view */
+
     static struct { uint64_t page, cost; } pg[4096];
     memset(pg, 0, sizeof(pg));
     for (uint32_t k = 0; k < n; ++k) {
@@ -544,13 +453,11 @@ static int jit_h_step(gthread_t *t)
 #endif
     const int ev = x86_step(t, c);
     if (XL_UNLIKELY(c->mode32) && ev == 0) {
-        return JX_LOOKUP;       /* now in 32-bit code: back to the dispatcher */
+        return JX_LOOKUP;
     }
     return ev;
 }
 
-/* The same from a block of 32-bit code: leaving it (a far transfer to CS
- * 0x33) changes which cache the next block comes from. */
 static int jit_h_step32(gthread_t *t)
 {
     x86cpu_t *c = X86(t);
@@ -623,13 +530,11 @@ static uint64_t jit_h_flags(x86cpu_t *c)
     return x86_get_flags(c);
 }
 
-/* ---- decoder ------------------------------------------------------------------------- */
-
 typedef struct {
     const uint8_t *p;
     uint8_t rex, p66, seg, riprel;
     uint8_t mod, reg, rm;
-    bool m32;       /* 32-bit code: no REX, no RIP-relative form */
+    bool m32;
 } jdec_t;
 
 static void jmodrm(jdec_t *s, ji_t *d)
@@ -670,7 +575,7 @@ static void jmodrm(jdec_t *s, ji_t *d)
         s->p += 4;
         d->disp = v;
         if (s->m32) {
-            return;         /* an absolute address (wrapped to 32 bits in ea_mem) */
+            return;
         }
         s->riprel = 1;
         return;
@@ -705,10 +610,6 @@ static inline uint8_t greg(unsigned low3, uint8_t rex)
     return (uint8_t)(low3 | ((rex & 1u) ? 8u : 0u));
 }
 
-/* The 0F 38 / 0F 3A opcodes x86_sse3_body() implements (SSSE3, AES-NI,
- * PCLMULQDQ, SSE4.1 and PCMPGTQ): K_SSE. The rest of those maps runs
- * through the interpreter as a whole instruction -- and so does PTEST,
- * which writes EFLAGS (only SP_COMIS is known here to do that). */
 static bool sse3_known(uint8_t map, uint8_t o3)
 {
     if (map == 0x38) {
@@ -722,12 +623,6 @@ static bool sse3_known(uint8_t map, uint8_t o3)
            o3 == 0xDFu;
 }
 
-/* Decode the instruction at p into d. Returns its length, or 0 when the
- * translator has no native form (it then runs through the interpreter).
- * m32: 32-bit code (WoW64): 40-4F are INC/DEC rather than REX, ModRM
- * 00/101 is an absolute address rather than RIP-relative, the stack and
- * indirect branch targets are 4 bytes, and the instructions 64-bit mode
- * removed run through the interpreter. */
 static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
 {
     jdec_t s;
@@ -745,17 +640,17 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
         if (b == 0x64) { s.seg = 4; ++s.p; continue; }
         if (b == 0x65) { s.seg = 5; ++s.p; continue; }
         if (b == 0x2E || b == 0x3E) { ++s.p; continue; }
-        if (m32 && (b == 0x26 || b == 0x36)) { ++s.p; continue; }  /* ES/SS: flat */
+        if (m32 && (b == 0x26 || b == 0x36)) { ++s.p; continue; }
         if (b == 0xF3 || b == 0xF2) { rep = b; ++s.p; continue; }
         if (b == 0xF0) { lock = 1; ++s.p; continue; }
         if (b == 0x67 || b == 0x36 || b == 0x26) return 0;
         break;
     }
     while (!m32 && (*s.p & 0xF0u) == 0x40u) {
-        s.rex = *s.p++;                 /* of several, the last one counts */
+        s.rex = *s.p++;
     }
     if (s.rex != 0u && x86_legacy_prefix(*s.p)) {
-        return 0;                       /* a REX that does not count */
+        return 0;
     }
     const uint8_t op = *s.p++;
     const int sz = (s.rex & 8u) ? 8 : (s.p66 ? 2 : 4);
@@ -772,12 +667,11 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
 #define CUR_PC() (pc + (uint64_t)(s.p - p0))
 
     if (m32) {
-        if (op >= 0x40 && op <= 0x4F) {         /* INC/DEC r32 */
+        if (op >= 0x40 && op <= 0x4F) {
             d->kind = K_INCDEC_R; d->dst = op & 7u; d->op = (op >> 3) & 1u;
             goto done;
         }
-        /* ARPL (MOVSXD in 64-bit code); SYSCALL, which is #UD; branches
-         * with a 16-bit operand size, which truncate IP */
+
         if (op == 0x63 || (op == 0x0F && s.p[0] == 0x05)) {
             return 0;
         }
@@ -826,7 +720,7 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
     }
 
     if (lock) {
-        /* LOCK: the read-modify-write forms that have an atomic translation */
+
         if (rep || (g_jx_dbg & JXD_ATOMIC)) return 0;
         if (op < 0x40 && (op & 7u) <= 1u && (op >> 3) != 7u) {
             jmodrm(&s, d);
@@ -851,18 +745,16 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
             goto done;
         }
         if (op == 0x86 || op == 0x87) {
-            /* XCHG is atomic with or without the prefix: below */
+
         } else if (op == 0x0F && (s.p[0] == 0xB0 || s.p[0] == 0xB1 || s.p[0] == 0xC0 || s.p[0] == 0xC1)) {
-            /* below */
+
         } else {
             return 0;
         }
     }
 
     if (rep) {
-        /* F3 only in its NOP-like uses -- ENDBR64, PAUSE, REP RET -- and as
-         * REP BSF/BSR, which compilers emit for TZCNT/LZCNT: CPUID reports
-         * no BMI1/ABM, so they are BSF/BSR, as on such CPUs */
+
         if (rep == 0xF3) {
             if (op == 0x0F && s.p[0] == 0x1E && s.p[1] == 0xFA) { s.p += 2; d->kind = K_NOP; goto done; }
             if (op == 0x90) { d->kind = K_NOP; goto done; }
@@ -955,7 +847,7 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
     case 0x86: case 0x87:
         d->sz = (uint8_t)(op == 0x86 ? 1 : sz);
         jmodrm(&s, d);
-        if (s.mod != 3u) {                  /* memory: implicitly locked */
+        if (s.mod != 3u) {
             if (g_jx_dbg & JXD_ATOMIC) return 0;
             d->kind = K_XCHG_M; d->src = s.reg;
             goto done;
@@ -1010,15 +902,15 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
         jmodrm(&s, d);
         if (s.mod != 3u) return 0;
         const unsigned kind = s.reg & 7u;
-        if (kind == 2u || kind == 3u) return 0;               /* RCL/RCR */
-        if (sz1 < 4 && kind < 2u) return 0;                   /* narrow rotates */
+        if (kind == 2u || kind == 3u) return 0;
+        if (sz1 < 4 && kind < 2u) return 0;
         d->dst = s.rm; d->op = (uint8_t)kind;
         if (op >= 0xD2) {
             d->kind = K_SHIFT_RC;
         } else {
             const unsigned cnt = (op <= 0xC1 ? (unsigned)*s.p++ : 1u) & (sz1 == 8 ? 63u : 31u);
             d->kind = cnt != 0u ? K_SHIFT_RI : sz1 == 4 ? K_MOV_RR : K_NOP;
-            d->src = s.rm;      /* a zero count: only the zero extension of a 32-bit register */
+            d->src = s.rm;
             d->imm = cnt;
         }
         goto done;
@@ -1168,7 +1060,7 @@ static int jdecode(const uint8_t *p0, uint64_t pc, ji_t *d, bool m32)
             } else {
                 const unsigned cnt = (unsigned)*s.p++ & (sz == 8 ? 63u : 31u);
                 d->kind = cnt != 0u ? K_SHD_RI : sz == 4 ? K_MOV_RR : K_NOP;
-                if (cnt == 0u) d->src = s.rm;   /* zero extension alone */
+                if (cnt == 0u) d->src = s.rm;
                 d->imm = cnt;
             }
             goto done;
@@ -1228,8 +1120,6 @@ done:
 #undef CUR_PC
 }
 
-/* ---- SSE: what runs natively ------------------------------------------------------------ */
-
 enum {
     SP_HELPER = 0,
     SP_MOV16_LD, SP_MOV16_ST, SP_MOVS_LD, SP_MOVS_ST, SP_MOVLP_LD, SP_MOVLP_ST, SP_MOVHP_LD,
@@ -1238,21 +1128,19 @@ enum {
     SP_PMULUDQ, SP_PMADDWD, SP_PSADBW, SP_MOVD_TOX, SP_MOVD_FROMX, SP_MOVQ_TOX, SP_MOVQ_FROMX,
     SP_PSHUF, SP_SHIFTI, SP_CMPF, SP_PINSRW, SP_PEXTRW, SP_SHUFP, SP_PMOVMSKB, SP_CVTDQ2PD,
     SP_CVTPS2DQ,
-    /* 0F 38 / 0F 3A, the XMM forms */
+
     SP_PSHUFB, SP_PALIGNR, SP_PHADDSUB, SP_PMADDUBSW, SP_PSIGN, SP_PMULHRSW, SP_PABS, SP_AES,
     SP_PCLMUL,
-    /* MMX (no prefix, the 64-bit mm[] registers) */
+
     SP_MMX_LOGIC, SP_MMX_ADDSUBQ, SP_MMX_IARITH, SP_MMX_SHIFTQ, SP_MMX_MOVD_TO, SP_MMX_MOVD_FROM,
     SP_MMX_MOVQ_LD, SP_MMX_MOVQ_ST, SP_MMX_PMULUDQ, SP_MMX_PINSRW, SP_MMX_PEXTRW,
 };
 
-/* mandatory prefix: 0 none, 1 66, 2 F2, 3 F3 */
 static inline unsigned sse_pfx(const ji_t *d)
 {
     return d->rep == 0xF3 ? 3u : d->rep == 0xF2 ? 2u : d->p66 ? 1u : 0u;
 }
 
-/* integer SIMD ops with a single NEON equivalent: opcode, element size */
 static bool sse_iop(uint8_t op, uint32_t *opc, unsigned *size)
 {
     switch (op) {
@@ -1297,11 +1185,6 @@ static bool sse_iop(uint8_t op, uint32_t *opc, unsigned *size)
     }
 }
 
-/* MMX: the integer SIMD instructions without a prefix work on mm[]. What
- * OpenSSL's 32-bit x86 code runs most (its bignum and GHASH paths when the
- * CPU has SSE2 but no SSSE3/PCLMUL/AES-NI, as this translator reports) is
- * covered natively: in Steam's bootstrapper these were 3.7 million helper
- * calls a second, each spilling and reloading every guest register. */
 static unsigned mmx_plan(const ji_t *d)
 {
     const unsigned op = d->op;
@@ -1322,16 +1205,12 @@ static unsigned mmx_plan(const ji_t *d)
     case 0xF4: return SP_MMX_PMULUDQ;
     case 0xC4: return SP_MMX_PINSRW;
     case 0xC5: return reg ? SP_MMX_PEXTRW : SP_HELPER;
-    case 0x6C: case 0x6D: return SP_HELPER;     /* SSE2 only */
+    case 0x6C: case 0x6D: return SP_HELPER;
     default:
         return sse_iop((uint8_t)op, &opc, &size) && size < 3u ? SP_MMX_IARITH : SP_HELPER;
     }
 }
 
-/* 0F 38 / 0F 3A: every SSSE3 XMM form natively -- with SSSE3 reported,
- * compilers' and libraries' SSSE3 paths replace SSE2 ones they ran as
- * before -- and AES-NI and PCLMULQDQ when the host has AES and PMULL. The
- * MMX forms and the SSE4.1 inserts and extracts: the interpreter. */
 static unsigned sse3_plan(const ji_t *d)
 {
     if (sse_pfx(d) != 1u) {
@@ -1423,7 +1302,6 @@ static unsigned sse_plan(const ji_t *d)
     }
 }
 
-/* the general register an SSE instruction writes, or NOREG */
 static unsigned sse_gpr_dst(const ji_t *d)
 {
     switch (d->plan) {
@@ -1437,8 +1315,6 @@ static unsigned sse_gpr_dst(const ji_t *d)
         return NOREG;
     }
 }
-
-/* ---- analysis -------------------------------------------------------------------------- */
 
 static inline bool is_hi8(unsigned g, unsigned sz, bool rex)
 {
@@ -1594,7 +1470,7 @@ static unsigned pk_of(const ji_t *d)
     case K_NEG_R: case K_NEG_M: case K_CMPXCHG: return PK_SUB;
     case K_XADD: return PK_ADD;
     case K_SHIFT_RI:
-        if (d->op < 2u) return d->fw == FW_FULL ? PK_EFL : PK_NONE;    /* live ROL/ROR */
+        if (d->op < 2u) return d->fw == FW_FULL ? PK_EFL : PK_NONE;
         return d->op == 5u ? PK_SHR : d->op == 7u ? PK_SAR : PK_SHL;
     case K_BT_RR: case K_BT_RI: return d->fw == FW_FULL ? PK_EFL : PK_NONE;
     case K_BSX_R: case K_BSX_M: return d->fw == FW_FULL ? PK_LOGIC : PK_NONE;
@@ -1649,28 +1525,27 @@ static unsigned cf_need(unsigned pk)
 
 static void analyze(jx_t *x)
 {
-    /* liveness, backwards; flags are live at the end of the block */
+
     bool live = true;
     for (int i = x->n - 1; i >= 0; --i) {
         ji_t *d = &x->ins[i];
         d->live = live;
         if (d->fw == FW_PASS) {
             if (!live) {
-                continue;   /* no flag effect at all */
+                continue;
             }
-            /* its flags matter */
+
             if (d->kind == K_BSX_R || d->kind == K_BSX_M) {
-                d->fw = FW_FULL;                /* ZF only defined: as a logic op */
+                d->fw = FW_FULL;
             } else if (d->kind == K_SHIFT_RI || d->kind == K_BT_RR || d->kind == K_BT_RI) {
-                d->fr = FR_ALL;                 /* CF (and OF) over the old flags */
+                d->fr = FR_ALL;
                 d->fw = FW_FULL;
             } else if (d->kind == K_SHD_RC || (d->kind == K_SHIFT_RC && d->op >= 4u)) {
-                /* a count in CL: the emitter writes the flags out, or
-                 * leaves the old ones for a zero count */
+
                 d->fr = FR_ALL;
                 d->fw = FW_FULL;
             } else {
-                d->kind = K_FALLBACK;           /* a rotate by CL */
+                d->kind = K_FALLBACK;
                 d->fr = FR_ALL;
                 d->fw = FW_FULL;
                 d->wmask = 0xFFFFu;
@@ -1691,9 +1566,6 @@ static void analyze(jx_t *x)
     }
     x->entry_live = live;
 
-    /* per producer: which pending components are used, and what is written
-     * while they are; from the last producer back (a carry-reading producer
-     * decides what its predecessor must keep) */
     for (int i = x->n - 1; i >= 0; --i) {
         ji_t *d = &x->ins[i];
         d->need = 0;
@@ -1713,7 +1585,7 @@ static void analyze(jx_t *x)
             if (e->fr == FR_COND) {
                 need |= cc_need(pk, e->op);
                 if (e->kind == K_JCC) {
-                    need |= all_need(pk);       /* the side exit writes the flags out */
+                    need |= all_need(pk);
                 }
             }
             if (e->fw == FW_FULL) {
@@ -1726,18 +1598,9 @@ static void analyze(jx_t *x)
             wwin |= e->wmask;
         }
         if (k == x->n) {
-            need |= all_need(pk);               /* the block's exit */
+            need |= all_need(pk);
         }
-        /* The emitters read need == 0 as "these flags are dead" and drop
-         * the pending state. A live producer can still need no component:
-         * after a logic op the carry is the constant 0, so a carry-only
-         * reader asks for nothing (cf_need). Dropped, the reader took CF
-         * from whatever flags were last written to memory -- and "xor
-         * reg,reg; ... sbb" is how BoringSSL's bn_mul_mont clears the borrow
-         * for its final subtraction, which then went wrong at random and
-         * failed every RSA and ECDSA signature check (Chromium:
-         * ERR_CERT_INVALID, ERR_SSL_PROTOCOL_ERROR). Keep what the kind
-         * needs to stand on its own. */
+
         if (need == 0u) {
             need = all_need(pk);
         }
@@ -1745,8 +1608,6 @@ static void analyze(jx_t *x)
         d->wwin = (uint16_t)wwin;
     }
 }
-
-/* ---- emission basics --------------------------------------------------------------------- */
 
 static void site(jx_t *x)
 {
@@ -1761,7 +1622,6 @@ static void site(jx_t *x)
     s->pf = x->pf;
 }
 
-/* a branch (cond: A64_AL for B) to a cold stub emitted after the body */
 static jcold_t *br_cold(jx_t *x, unsigned cond, int type)
 {
     if (x->ncold == JX_MAX_COLD) {
@@ -1810,7 +1670,6 @@ static inline void mov_imm(jx_t *x, unsigned rd, uint64_t v)
     a64_mov_imm(A, true, rd, v);
 }
 
-/* rd = rn + v (64-bit, no flags); rn is a general register */
 static void addi(jx_t *x, unsigned rd, unsigned rn, int64_t v)
 {
     if (v == 0) {
@@ -1832,7 +1691,6 @@ static void addi(jx_t *x, unsigned rd, unsigned rn, int64_t v)
     }
 }
 
-/* ADD/SUB(S) with an immediate that a64_imm12_ok() accepted */
 static void addsub_imm12(jx_t *x, bool sf, bool sub, bool setf, unsigned rd, unsigned rn, uint64_t v)
 {
     if (v <= 0xFFFu) {
@@ -1856,7 +1714,6 @@ static void reload_all(a64_t *a)
     }
 }
 
-/* the guest registers kept in caller-saved host registers (RAX..RSI) */
 static void spill_cs(a64_t *a)
 {
     a64_stp(a, HR[0], HR[1], RC, OFF_R(0));
@@ -1873,8 +1730,6 @@ static void reload_cs(a64_t *a)
     a64_ls_imm(a, 8, A64_LDZ, HR[6], RC, OFF_R(6));
 }
 
-/* Call a C helper that touches neither guest memory nor guest registers;
- * arguments already in x0/x1. The pending flags must be in memory. */
 static void call_partial(jx_t *x, const void *fn)
 {
     spill_cs(A);
@@ -1883,10 +1738,6 @@ static void call_partial(jx_t *x, const void *fn)
     reload_cs(A);
 }
 
-/* ---- guest registers ----------------------------------------------------------------------- */
-
-/* A host register whose low sz bytes are guest register g (AH..BH are
- * extracted into tmp). */
 static unsigned rd_reg(jx_t *x, unsigned g, unsigned sz, bool rex, unsigned tmp)
 {
     if (is_hi8(g, sz, rex)) {
@@ -1896,8 +1747,6 @@ static unsigned rd_reg(jx_t *x, unsigned g, unsigned sz, bool rex, unsigned tmp)
     return HR[g];
 }
 
-/* Write the low sz bytes of src to guest register g, x86 style (32-bit
- * writes zero-extend, 8/16-bit ones merge). */
 static void wr_reg(jx_t *x, unsigned g, unsigned sz, bool rex, unsigned src)
 {
     switch (sz) {
@@ -1922,8 +1771,6 @@ static inline bool gfree(const ji_t *d, unsigned g)
     return g < 16u && (d->wwin & (1u << g)) == 0u;
 }
 
-/* ---- memory operands ----------------------------------------------------------------------- */
-
 typedef struct {
     uint8_t base, index, scaled;
     int64_t off;
@@ -1939,7 +1786,6 @@ static bool ls_off_ok(unsigned sz, int64_t off)
     return a64_ls_imm_ok(sz, off);
 }
 
-/* The full address (no segment) into rd. */
 static void emit_addr(jx_t *x, const ji_t *d, unsigned rd)
 {
     const bool hb = d->base != NOREG, hi = d->index != NOREG;
@@ -1956,13 +1802,12 @@ static void emit_addr(jx_t *x, const ji_t *d, unsigned rd)
     }
 }
 
-/* The memory operand of d, for an access of sz bytes (X16 as needed). */
 static mref_t ea_mem(jx_t *x, const ji_t *d, unsigned sz)
 {
     mref_t m = { X16, MR_NOIDX, 0, 0 };
     const bool hb = d->base != NOREG, hi = d->index != NOREG;
     if (x->m32) {
-        /* 32-bit code: the offset wraps at 4 GiB, then the segment base */
+
         emit_addr(x, d, X16);
         a64_mov(A, false, X16, X16);
         if (d->seg != 0u) {
@@ -2008,7 +1853,6 @@ static mref_t ea_mem(jx_t *x, const ji_t *d, unsigned sz)
     return m;
 }
 
-/* one guest memory access (vec: rt is a SIMD&FP register) */
 static void access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_t *m, bool load,
                    bool vec)
 {
@@ -2018,7 +1862,7 @@ static void access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_
         else a64_ls_reg(A, sz, kind, rt, m->base, m->index, m->scaled != 0u);
         return;
     }
-    if (m->index != MR_NOIDX) {     /* vector, scaled index: no such form here */
+    if (m->index != MR_NOIDX) {
         a64_addsub(A, true, false, false, X17, m->base, m->index, A64_LSL, a64_log2sz(sz));
         site(x);
         (void)a64_fls_imm(A, sz, load, rt, X17, 0);
@@ -2037,9 +1881,6 @@ static void access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_
     else (void)a64_ls_imm(A, sz, kind, rt, m->base, m->off);
 }
 
-/* An access of a multi-threaded process by LDAPR/STLR (g_jx_rcpc): these
- * take a base register and, with FEAT_LRCPC2, a 9-bit signed offset, so an
- * index or a larger offset is added into X17 first. */
 static void rcpc_access(jx_t *x, unsigned sz, unsigned kind, unsigned rt, const mref_t *m)
 {
     unsigned base = m->base;
@@ -2088,12 +1929,6 @@ static void emit_store(jx_t *x, unsigned sz, unsigned rt, const mref_t *m)
     access(x, sz, A64_ST, rt, m, false, sz == 16u);
 }
 
-/* A 16-byte SSE store of S0 (low) and S1 (high) in a multi-threaded
- * process, as two release stores, the high half first: SIMD has no
- * store-release, and DMB ISHST + STR Q is what costs ~5 ns. Not one
- * single-copy-atomic access -- neither is an SSE store on an x86 without
- * AVX, which is what CPUID reports -- and a store running into an unmapped
- * page faults before it has written anything. */
 static void rcpc_store16(jx_t *x, const mref_t *m)
 {
     unsigned base = m->base;
@@ -2118,7 +1953,6 @@ static void rcpc_store16(jx_t *x, const mref_t *m)
     a64_stlr(A, 8, S0, X17);
 }
 
-/* PUSH's store to RSP - ss; RSP is written after it (a fault leaves it) */
 static void emit_push_store(jx_t *x, unsigned ss, unsigned rt)
 {
     const unsigned sp = HR[RSP];
@@ -2139,7 +1973,6 @@ static void emit_push_store(jx_t *x, unsigned ss, unsigned rt)
     a64_ls_wb(A, ss, A64_ST, rt, sp, -(int64_t)ss, true);
 }
 
-/* POP's (RET's) load from [RSP] into rt (not RSP), then RSP += inc */
 static void emit_pop_load(jx_t *x, unsigned ss, unsigned rt, int64_t inc)
 {
     const unsigned sp = HR[RSP];
@@ -2170,8 +2003,6 @@ static void emit_vstore(jx_t *x, unsigned sz, unsigned v, const mref_t *m)
     access(x, sz, A64_ST, v, m, false, true);
 }
 
-/* ---- flags ------------------------------------------------------------------------------------- */
-
 #define JC_TRUE  16u
 #define JC_FALSE 17u
 
@@ -2190,7 +2021,7 @@ static unsigned loc_get(jx_t *x, unsigned loc, uint64_t imm, unsigned tmp)
         return tmp;
     }
     if (loc == LOC_NONE) {
-        x->fail = true;         /* the analysis kept too little: a bug */
+        x->fail = true;
         return ZR;
     }
     return loc;
@@ -2206,7 +2037,6 @@ static void mask_into(jx_t *x, unsigned dst, unsigned src, unsigned sz)
     }
 }
 
-/* NZCV of the sz-byte a +/- b */
 static void flags_arith(jx_t *x, bool add, unsigned sz, unsigned la, unsigned lb, uint64_t imm)
 {
     if (la == ZR && lb == LOC_IMM) {
@@ -2241,7 +2071,6 @@ static void flags_arith(jx_t *x, bool add, unsigned sz, unsigned la, unsigned lb
     }
 }
 
-/* N and Z of the sz-byte value r; C = V = 0 */
 static void flags_test(jx_t *x, unsigned sz, unsigned r)
 {
     if (sz >= 4u) {
@@ -2252,7 +2081,6 @@ static void flags_test(jx_t *x, unsigned sz, unsigned r)
     a64_tst(A, false, X16, X16);
 }
 
-/* N and Z of a & b; C = V = 0 */
 static void flags_and(jx_t *x, unsigned sz, unsigned la, unsigned lb, uint64_t imm)
 {
     uint32_t enc = 0;
@@ -2285,7 +2113,6 @@ static void flags_and(jx_t *x, unsigned sz, unsigned la, unsigned lb, uint64_t i
     a64_tst(A, false, X16, X16);
 }
 
-/* Z = 1 (EQ) when the low byte of r has even parity (x86 PF = 1) */
 static unsigned parity_of(jx_t *x, unsigned r)
 {
     uint32_t enc = 0;
@@ -2303,8 +2130,6 @@ static void st_ccop(jx_t *x, unsigned cc, unsigned sz)
     a64_ls_imm(A, 8, A64_ST, X16, RC, CPU_OFF(cc_op));
 }
 
-/* Write the pending flags to the CPU structure (lazy form). Uses X16,
- * X17, S2, S3. */
 static void materialize(jx_t *x)
 {
     pf_t *p = &x->pf;
@@ -2367,7 +2192,7 @@ static void materialize(jx_t *x)
         a64_logic(A, true, A64_L_BIC, X16, X16, X17, 0, 0);
         a64_logic(A, true, A64_L_ORR, X16, X16, loc_get(x, p->lr, 0, S3), 0, 0);
         a64_ls_imm(A, 8, A64_ST, X16, RC, CPU_OFF(eflags));
-        a64_ls_imm(A, 4, A64_ST, ZR, RC, CPU_OFF(cc_op));     /* CC_EFLAGS */
+        a64_ls_imm(A, 4, A64_ST, ZR, RC, CPU_OFF(cc_op));
         break;
     case PK_MUL:
         a64_stp(A, ZR, loc_get(x, p->lb, 0, S2), RC, CPU_OFF(cc_a));
@@ -2381,9 +2206,6 @@ static void materialize(jx_t *x)
     p->kind = PK_MEM;
 }
 
-/* Set the host condition flags for x86 condition cc and return the A64
- * condition that holds iff it is true (or JC_TRUE/JC_FALSE). May call C
- * (clobbering x0-x8, x16-x17), so nothing may be live in scratch. */
 static unsigned emit_cond(jx_t *x, unsigned cc)
 {
     pf_t *p = &x->pf;
@@ -2414,7 +2236,7 @@ static unsigned emit_cond(jx_t *x, unsigned cc)
         case 0: r = A64_VS; break;
         case 1: r = add ? A64_CS : A64_LO; break;
         case 3:
-            if (add) {          /* CF | ZF after an addition */
+            if (add) {
                 a64_cset(A, false, X16, A64_CS);
                 a64_csel_op(A, false, 1, X16, X16, ZR, A64_NE);
                 a64_addsub_imm(A, false, true, true, ZR, X16, 0, false);
@@ -2497,16 +2319,15 @@ static unsigned emit_cond(jx_t *x, unsigned cc)
         }
         break;
     case PK_EFL: {
-        /* one bit to test (CF|ZF is not a logical immediate: ZF is
-         * folded onto CF first) */
+
         static const uint16_t k_bit[8] = { F_OF, F_CF, F_ZF, F_CF, F_SF, F_PF, 0, 0 };
         uint32_t enc = 0;
         unsigned v = p->lr;
-        if (c2 >= 6u) {     /* SF != OF (, or ZF) */
+        if (c2 >= 6u) {
             a64_logic(A, false, A64_L_EOR, X16, v, v, A64_LSR, 4);
             if (c2 == 7u) a64_logic(A, false, A64_L_ORR, X16, X16, v, A64_LSL, 1);
             v = X16;
-        } else if (c2 == 3u) {  /* CF or ZF */
+        } else if (c2 == 3u) {
             a64_logic(A, false, A64_L_ORR, X16, v, v, A64_LSR, 6);
             v = X16;
         }
@@ -2519,7 +2340,7 @@ static unsigned emit_cond(jx_t *x, unsigned cc)
     default:
         break;
     }
-    /* anything else: the interpreter's x86_cond on the materialized state */
+
     materialize(x);
     a64_mov(A, true, S0, RC);
     a64_movz(A, false, S1, cc, 0);
@@ -2528,7 +2349,6 @@ static unsigned emit_cond(jx_t *x, unsigned cc)
     return A64_NE;
 }
 
-/* The carry flag (0/1) into dst; reads the pending flags. May call C. */
 static void emit_cf(jx_t *x, unsigned dst)
 {
     pf_t *p = &x->pf;
@@ -2576,13 +2396,13 @@ static void emit_cf(jx_t *x, unsigned dst)
         mask_into(x, S2, loc_get(x, p->la, 0, S2), sz);
         mask_into(x, S3, loc_get(x, p->lb, p->imm, S3), sz);
         if (p->kind == PK_ADC) {
-            /* CF = cin ? r <= a : r < a */
+
             a64_addsub(A, true, false, false, X16, S2, S3, 0, 0);
             a64_addsub(A, true, false, false, X16, X16, p->lc, 0, 0);
             mask_into(x, X16, X16, sz);
             a64_cmp(A, true, X16, S2);
         } else {
-            /* CF = cin ? a <= b : a < b */
+
             a64_cmp(A, true, S2, S3);
         }
         a64_cset(A, true, X17, A64_LS);
@@ -2599,8 +2419,6 @@ static void emit_cf(jx_t *x, unsigned dst)
     a64_mov(A, true, dst, S0);
 }
 
-/* The arithmetic EFLAGS bits of the pending state into FR (pending
- * becomes "in memory"; calls C). */
 static void flags_to_fr(jx_t *x)
 {
     materialize(x);
@@ -2608,8 +2426,6 @@ static void flags_to_fr(jx_t *x)
     call_partial(x, (const void *)jit_h_flags);
     a64_mov(A, true, FR, S0);
 }
-
-/* ---- exits ------------------------------------------------------------------------------------- */
 
 static void exit_direct(jx_t *x, uint64_t target)
 {
@@ -2621,14 +2437,13 @@ static void exit_direct(jx_t *x, uint64_t target)
     }
     materialize(x);
     uint32_t *site_p = x->a.p;
-    a64_b(A, x->a.p + 1);                   /* patched to the target translation */
+    a64_b(A, x->a.p + 1);
     mov_imm(x, S0, target);
     a64_adr(A, 2, ((uint8_t *)site_p - (uint8_t *)x->a.p));
     a64_movz(A, false, S1, JX_CHAIN, 0);
     a64_b(A, x->jc->tramp[1]);
 }
 
-/* target in S4 */
 static void exit_indirect(jx_t *x)
 {
     materialize(x);
@@ -2637,7 +2452,7 @@ static void exit_indirect(jx_t *x)
     a64_logic(A, true, A64_L_EOR, X16, S4, S4, A64_LSR, 12);
     a64_ubfiz(A, true, X16, X16, 4, JIT_IBTC_BITS);
     a64_addsub(A, true, false, false, X17, X17, X16, 0, 0);
-    a64_put(A, 0xA9400000u | ((JIT_IBTC_OFF / 8u) << 15) | (X17 << 10) | (X17 << 5) | X16);  /* ldp x16, x17, [x17, #64] */
+    a64_put(A, 0xA9400000u | ((JIT_IBTC_OFF / 8u) << 15) | (X17 << 10) | (X17 << 5) | X16);
     a64_cmp(A, true, X16, S4);
     a64_bcond(A, A64_NE, x->a.p + 2);
     a64_br(A, X17);
@@ -2646,8 +2461,6 @@ static void exit_indirect(jx_t *x)
     a64_b(A, x->jc->tramp[2]);
 }
 
-/* The instruction through the interpreter (registers spilled, the flags
- * in memory). On return: an event or a changed RIP leaves the block. */
 static void emit_step_call(jx_t *x, const ji_t *d)
 {
     spill_all(A);
@@ -2716,14 +2529,10 @@ static void e_sse(jx_t *x, const ji_t *d)
     x->pf.kind = PK_MEM;
 }
 
-/* ---- SSE natively ----------------------------------------------------------------------------------
- * XMM registers stay in the CPU structure; v0-v3 are scratch. */
-
 #define OFF_X(n) (CPU_OFF(xmm) + 16 * (int64_t)(n))
 _Static_assert(__builtin_offsetof(x86cpu_t, xmm) % 16 == 0, "xmm alignment");
 _Static_assert(__builtin_offsetof(x86cpu_t, xmm) + 16 * 15 + 8 <= 504, "LDP/STP reach of xmm[]");
 
-/* AdvSIMD encodings used only here */
 #define V_SQXTN    0x0E214800u
 #define V_SQXTN2   0x4E214800u
 #define V_SQXTUN   0x2E212800u
@@ -2741,29 +2550,29 @@ _Static_assert(__builtin_offsetof(x86cpu_t, xmm) + 16 * 15 + 8 <= 504, "LDP/STP 
 #define V_SCVTF    0x4E21D800u
 #define V_FCVTZS_4S 0x4EA1B800u
 #define V_FRINTX_4S 0x6E219800u
-#define V_MVNI_7FFFFFFF 0x6F046400u /* MVNI Vd.4S, #0x80, LSL #24 */
-#define V_MOVI_80000000 0x4F046400u /* MOVI Vd.4S, #0x80, LSL #24 */
-#define V_CMEQ_4S  0x6EA08C00u      /* | Vm << 16 */
-#define V_FCMEQ_4S 0x4E20E400u      /* | Vm << 16 */
-#define V_ORN_16B  0x4EE01C00u      /* | Vm << 16 */
-#define V_BIT_16B  0x6EA01C00u      /* | Vm << 16 */
+#define V_MVNI_7FFFFFFF 0x6F046400u
+#define V_MOVI_80000000 0x4F046400u
+#define V_CMEQ_4S  0x6EA08C00u
+#define V_FCMEQ_4S 0x4E20E400u
+#define V_ORN_16B  0x4EE01C00u
+#define V_BIT_16B  0x6EA01C00u
 #define V_FSQRT    0x6EA1F800u
 #define V_NOT      0x6E205800u
-#define V_ABS      0x4E20B800u      /* | size << 22 */
-#define V_NEG      0x6E20B800u      /* | size << 22 */
-#define V_CMEQ0    0x4E209800u      /* | size << 22 */
-#define V_UXTL_8H  0x2F08A400u      /* USHLL #0: the low 8 bytes */
-#define V_UXTL2_8H 0x6F08A400u      /* USHLL2 #0: the high 8 */
+#define V_ABS      0x4E20B800u
+#define V_NEG      0x6E20B800u
+#define V_CMEQ0    0x4E209800u
+#define V_UXTL_8H  0x2F08A400u
+#define V_UXTL2_8H 0x6F08A400u
 #define V_SXTL_8H  0x0F08A400u
 #define V_SXTL2_8H 0x4F08A400u
-#define V_RSHRN_4H_15  0x0F118C00u  /* RSHRN Vd.4H, Vn.4S, #15 */
+#define V_RSHRN_4H_15  0x0F118C00u
 #define V_RSHRN2_8H_15 0x4F118C00u
-#define V_MOVI_8F  0x4F04E5E0u      /* MOVI Vd.16B, #0x8F */
+#define V_MOVI_8F  0x4F04E5E0u
 #define V_AESE     0x4E284800u
 #define V_AESD     0x4E285800u
 #define V_AESMC    0x4E286800u
 #define V_AESIMC   0x4E287800u
-#define V_PMULL_1Q 0x0EE0E000u      /* PMULL Vd.1Q, Vn.1D, Vm.1D */
+#define V_PMULL_1Q 0x0EE0E000u
 
 static inline void v2op(jx_t *x, uint32_t opc, unsigned vd, unsigned vn)
 {
@@ -2780,7 +2589,6 @@ static inline void xst(jx_t *x, unsigned sz, unsigned v, unsigned n, unsigned of
     (void)a64_fls_imm(A, sz, false, v, RC, OFF_X(n) + off);
 }
 
-/* the r/m operand (an XMM register or sz bytes of memory) into v */
 static void sse_src(jx_t *x, const ji_t *d, unsigned v, unsigned sz)
 {
     if (d->mod == 3u) {
@@ -2791,7 +2599,6 @@ static void sse_src(jx_t *x, const ji_t *d, unsigned v, unsigned sz)
     }
 }
 
-/* a NaN result: the interpreter redoes the instruction (x86 NaN rules) */
 static void sse_nan_check(jx_t *x, const ji_t *d, bool packed, bool dbl, unsigned v, jcold_t **out)
 {
     jcold_t *c;
@@ -2810,7 +2617,6 @@ static void sse_nan_check(jx_t *x, const ji_t *d, bool packed, bool dbl, unsigne
 
 #define OFF_MM(n) (CPU_OFF(mm) + 8 * (int64_t)((n) & 7u))
 
-/* the E operand of an MMX instruction (mm[] or 8 bytes of memory) into GPR r */
 static void mmx_src_gpr(jx_t *x, const ji_t *d, unsigned r, unsigned sz)
 {
     if (d->mod == 3u) {
@@ -2830,14 +2636,14 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
     switch (d->plan) {
     case SP_MMX_LOGIC:
         if (reg && (E & 7u) == G && (op == 0xEFu || op == 0xDFu)) {
-            a64_ls_imm(A, 8, A64_ST, ZR, RC, OFF_MM(G));     /* the zeroing idiom */
+            a64_ls_imm(A, 8, A64_ST, ZR, RC, OFF_MM(G));
             break;
         }
         a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(G));
         mmx_src_gpr(x, d, S1, 8);
         switch (op) {
         case 0xDB: a64_logic(A, true, A64_L_AND, S0, S0, S1, 0, 0); break;
-        case 0xDF: a64_logic(A, true, A64_L_BIC, S0, S1, S0, 0, 0); break;  /* ~G & E */
+        case 0xDF: a64_logic(A, true, A64_L_BIC, S0, S1, S0, 0, 0); break;
         case 0xEB: a64_logic(A, true, A64_L_ORR, S0, S0, S1, 0, 0); break;
         default:   a64_logic(A, true, A64_L_EOR, S0, S0, S1, 0, 0); break;
         }
@@ -2860,11 +2666,11 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
             m = ea_mem(x, d, 8);
             emit_vload(x, 8, 1, &m);
         }
-        a64_v3s(A, opc & ~0x40000000u, size, 0, 0, 1);    /* the 64-bit form */
+        a64_v3s(A, opc & ~0x40000000u, size, 0, 0, 1);
         (void)a64_fls_imm(A, 8, false, 0, RC, OFF_MM(G));
         break;
     }
-    case SP_MMX_SHIFTQ: {           /* PSRLQ / PSLLQ mm, imm8 */
+    case SP_MMX_SHIFTQ: {
         const unsigned sub = d->dst & 7u;
         if (imm == 0u) break;
         if (imm >= 64u) {
@@ -2877,7 +2683,7 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
         a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(E));
         break;
     }
-    case SP_MMX_MOVD_TO:            /* MOVD mm, r/m32 */
+    case SP_MMX_MOVD_TO:
         if (reg) {
             a64_mov(A, false, S0, HR[E]);
         } else {
@@ -2886,7 +2692,7 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
         }
         a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
         break;
-    case SP_MMX_MOVD_FROM:          /* MOVD r/m32, mm */
+    case SP_MMX_MOVD_FROM:
         if (reg) {
             a64_ls_imm(A, 4, A64_LDZ, HR[E], RC, OFF_MM(G));
         } else {
@@ -2895,11 +2701,11 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
             emit_store(x, 4, S0, &m);
         }
         break;
-    case SP_MMX_MOVQ_LD:            /* MOVQ mm, mm/m64 */
+    case SP_MMX_MOVQ_LD:
         mmx_src_gpr(x, d, S0, 8);
         a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(G));
         break;
-    case SP_MMX_MOVQ_ST:            /* MOVQ mm/m64, mm */
+    case SP_MMX_MOVQ_ST:
         a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_MM(G));
         if (reg) {
             a64_ls_imm(A, 8, A64_ST, S0, RC, OFF_MM(E));
@@ -2908,7 +2714,7 @@ static void e_mmx_native(jx_t *x, const ji_t *d)
             emit_store(x, 8, S0, &m);
         }
         break;
-    case SP_MMX_PMULUDQ:            /* low dword x low dword -> quadword */
+    case SP_MMX_PMULUDQ:
         a64_ls_imm(A, 4, A64_LDZ, S0, RC, OFF_MM(G));
         if (reg) {
             a64_ls_imm(A, 4, A64_LDZ, S1, RC, OFF_MM(E));
@@ -2972,14 +2778,14 @@ static void e_sse_native(jx_t *x, const ji_t *d)
             emit_vstore(x, 16, 0, &m);
         }
         break;
-    case SP_MOVS_LD: {          /* MOVSS/MOVSD xmm, xmm/m */
+    case SP_MOVS_LD: {
         const unsigned sz = pf == 3u ? 4u : 8u;
         if (reg) {
             a64_ls_imm(A, sz, A64_LDZ, S0, RC, OFF_X(E));
             a64_ls_imm(A, sz, A64_ST, S0, RC, OFF_X(G));
         } else {
             m = ea_mem(x, d, sz);
-            emit_vload(x, sz, 0, &m);       /* zero-extends to 128 bits */
+            emit_vload(x, sz, 0, &m);
             xst(x, 16, 0, G, 0);
         }
         break;
@@ -2995,7 +2801,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         }
         break;
     }
-    case SP_MOVLP_LD:           /* MOVLPS/MOVLPD; MOVHLPS */
+    case SP_MOVLP_LD:
         if (reg) {
             a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_X(E) + 8);
         } else {
@@ -3009,7 +2815,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         m = ea_mem(x, d, 8);
         emit_store(x, 8, S0, &m);
         break;
-    case SP_MOVHP_LD:           /* MOVHPS/MOVHPD; MOVLHPS */
+    case SP_MOVHP_LD:
         if (reg) {
             a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_X(E));
         } else {
@@ -3046,7 +2852,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         break;
     case SP_FLOGIC:
         if (reg && E == G && (op == 0x57u || op == 0xEFu || op == 0x55u || op == 0xDFu)) {
-            a64_stp(A, ZR, ZR, RC, OFF_X(G));       /* the zeroing idiom */
+            a64_stp(A, ZR, ZR, RC, OFF_X(G));
             break;
         }
         xld(x, 16, 0, G, 0);
@@ -3105,7 +2911,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         v2op(x, V_UADDLP | (2u << 22), 2, 2);
         xst(x, 16, 2, G, 0);
         break;
-    case SP_MOVD_TOX:           /* MOVD/MOVQ xmm, r/m */
+    case SP_MOVD_TOX:
         if (reg) {
             if (w64) {
                 a64_stp(A, HR[E], ZR, RC, OFF_X(G));
@@ -3119,7 +2925,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
             a64_stp(A, S0, ZR, RC, OFF_X(G));
         }
         break;
-    case SP_MOVD_FROMX:         /* MOVD/MOVQ r/m, xmm */
+    case SP_MOVD_FROMX:
         if (reg) {
             a64_ls_imm(A, w64 ? 8u : 4u, A64_LDZ, HR[E], RC, OFF_X(G));
         } else {
@@ -3128,7 +2934,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
             emit_store(x, w64 ? 8u : 4u, S0, &m);
         }
         break;
-    case SP_MOVQ_TOX:           /* MOVQ xmm, xmm/m64 */
+    case SP_MOVQ_TOX:
         if (reg) {
             a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_X(E));
         } else {
@@ -3137,7 +2943,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         }
         a64_stp(A, S0, ZR, RC, OFF_X(G));
         break;
-    case SP_MOVQ_FROMX:         /* MOVQ xmm/m64, xmm */
+    case SP_MOVQ_FROMX:
         a64_ls_imm(A, 8, A64_LDZ, S0, RC, OFF_X(G));
         if (reg) {
             a64_stp(A, S0, ZR, RC, OFF_X(E));
@@ -3148,14 +2954,14 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         break;
     case SP_PSHUF:
         sse_src(x, d, 1, 16);
-        if (pf == 1u) {             /* PSHUFD */
+        if (pf == 1u) {
             const unsigned s0 = imm & 3u;
             if (imm == s0 * 0x55u) {
                 a64_dup_elt(A, 32, 0, 1, s0);
             } else {
                 for (unsigned k = 0; k < 4u; ++k) a64_ins_elt(A, 32, 0, k, 1, (imm >> (2u * k)) & 3u);
             }
-        } else {                    /* PSHUFLW (F2), PSHUFHW (F3) */
+        } else {
             const unsigned base = pf == 2u ? 0u : 4u;
             a64_vmov(A, 0, 1);
             for (unsigned k = 0; k < 4u; ++k) a64_ins_elt(A, 16, 0, base + k, 1, base + ((imm >> (2u * k)) & 3u));
@@ -3165,7 +2971,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
     case SP_SHIFTI: {
         const unsigned sub = G & 7u;
         xld(x, 16, 0, E, 0);
-        if (op == 0x73u && (sub == 3u || sub == 7u)) {     /* PSRLDQ / PSLLDQ (bytes) */
+        if (op == 0x73u && (sub == 3u || sub == 7u)) {
             if (imm == 0u) break;
             if (imm >= 16u) {
                 a64_stp(A, ZR, ZR, RC, OFF_X(E));
@@ -3276,7 +3082,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xld(x, sz, 0, G, 0);
         sse_src(x, d, 1, sz);
         if (scalar) {
-            a64_put(A, (dbl ? 0x1E602010u : 0x1E202010u) | (1u << 16));     /* fcmpe v0, v1 */
+            a64_put(A, (dbl ? 0x1E602010u : 0x1E202010u) | (1u << 16));
             a64_fcsel(A, dbl, 0, 0, 1, max ? A64_GT : A64_MI);
             xst(x, sz, 0, G, 0);
         } else {
@@ -3297,7 +3103,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
             x->pf.kind = PK_NONE;
             break;
         }
-        /* ZF PF CF: unordered 111, less 001, equal 100, greater 000 */
+
         a64_cset(A, false, X16, A64_VS);
         a64_cset(A, false, X17, A64_EQ);
         a64_logic(A, false, A64_L_ORR, X17, X17, X16, 0, 0);
@@ -3308,7 +3114,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         x->pf = np;
         break;
     }
-    case SP_CVTSI2F: {          /* CVTSI2SS/SD */
+    case SP_CVTSI2F: {
         const bool dbl = pf == 2u;
         unsigned r = HR[E < 16u ? E : 0];
         if (!reg) {
@@ -3320,14 +3126,14 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xst(x, dbl ? 8u : 4u, 0, G, 0);
         break;
     }
-    case SP_CVTF2SI: {          /* CVT(T)SS/SD2SI */
+    case SP_CVTF2SI: {
         const bool dbl = pf == 2u;
         sse_src(x, d, 0, dbl ? 8u : 4u);
         if (op == 0x2Du) a64_frintx(A, dbl, 0, 0);
         a64_fcvtzs(A, dbl, w64, S0, 0);
-        /* out of range or NaN: the "integer indefinite" 0x80..0 */
+
         mov_imm(x, S1, w64 ? 0x8000000000000000ULL : 0x80000000ULL);
-        a64_addsub_imm(A, w64, false, true, ZR, S0, 1, false);      /* V: S0 == INT_MAX */
+        a64_addsub_imm(A, w64, false, true, ZR, S0, 1, false);
         a64_csel(A, w64, S0, S1, S0, A64_VS);
         a64_fcmp(A, dbl, 0, 0);
         a64_csel(A, w64, HR[G], S1, S0, A64_VS);
@@ -3349,7 +3155,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         v2op(x, V_SCVTF, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
-    case SP_CVTPS2DQ:           /* CVTPS2DQ (MXCSR rounding, as FPCR), CVTTPS2DQ */
+    case SP_CVTPS2DQ:
         sse_src(x, d, 1, 16);
         if (pf == 1u) {
             v2op(x, V_FRINTX_4S, 0, 1);
@@ -3357,11 +3163,10 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         } else {
             v2op(x, V_FCVTZS_4S, 0, 1);
         }
-        /* NaN (FCVTZS: 0) and too large (FCVTZS: 0x7FFFFFFF) give x86's
-         * "integer indefinite" 0x80000000, as too small already does */
+
         a64_put(A, V_MVNI_7FFFFFFF | 2u);
-        a64_put(A, V_CMEQ_4S | (2u << 16) | (0u << 5) | 2u);        /* v2 = v0 == 0x7FFFFFFF */
-        a64_put(A, V_FCMEQ_4S | (1u << 16) | (1u << 5) | 3u);       /* v3 = not NaN */
+        a64_put(A, V_CMEQ_4S | (2u << 16) | (0u << 5) | 2u);
+        a64_put(A, V_FCMEQ_4S | (1u << 16) | (1u << 5) | 3u);
         a64_put(A, V_ORN_16B | (3u << 16) | (2u << 5) | 2u);
         a64_put(A, V_MOVI_80000000 | 3u);
         a64_put(A, V_BIT_16B | (2u << 16) | (3u << 5) | 0u);
@@ -3373,8 +3178,8 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         v2op(x, V_SCVTF | (1u << 22), 0, 1);
         xst(x, 16, 0, G, 0);
         break;
-    /* ---- 0F 38 / 0F 3A: G in v0, the source in v1 ---- */
-    case SP_PSHUFB:             /* TBL: an index of 16 or more gives 0, as bit 7 does */
+
+    case SP_PSHUFB:
         xld(x, 16, 0, G, 0);
         sse_src(x, d, 1, 16);
         a64_put(A, V_MOVI_8F | 2u);
@@ -3382,7 +3187,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         a64_tbl1(A, 0, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
-    case SP_PALIGNR:            /* (G:E) >> 8 * imm */
+    case SP_PALIGNR:
         xld(x, 16, 0, G, 0);
         sse_src(x, d, 1, 16);
         if (imm < 16u) {
@@ -3395,7 +3200,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         }
         xst(x, 16, 0, G, 0);
         break;
-    case SP_PHADDSUB: {         /* pairs: even elements op odd ones, G's then E's */
+    case SP_PHADDSUB: {
         const unsigned es = (op == 0x02u || op == 0x06u) ? 2u : 1u;
         const uint32_t o = op <= 0x02u ? A64_V_ADD : op == 0x03u ? A64_V_SQADD :
                            op == 0x07u ? A64_V_SQSUB : A64_V_SUB;
@@ -3407,12 +3212,12 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xst(x, 16, 0, G, 0);
         break;
     }
-    case SP_PMADDUBSW:          /* unsigned G bytes x signed E bytes, pairs summed saturating */
+    case SP_PMADDUBSW:
         xld(x, 16, 0, G, 0);
         sse_src(x, d, 1, 16);
         v2op(x, V_UXTL_8H, 2, 0);
         v2op(x, V_SXTL_8H, 3, 1);
-        a64_v3s(A, A64_V_MUL, 1, 2, 2, 3);      /* products fit 16 bits */
+        a64_v3s(A, A64_V_MUL, 1, 2, 2, 3);
         v2op(x, V_UXTL2_8H, 4, 0);
         v2op(x, V_SXTL2_8H, 5, 1);
         a64_v3s(A, A64_V_MUL, 1, 4, 4, 5);
@@ -3421,7 +3226,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         a64_v3s(A, A64_V_SQADD, 1, 0, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
-    case SP_PSIGN: {            /* E < 0: -G, E == 0: 0, else G */
+    case SP_PSIGN: {
         const unsigned es = op - 0x08u;
         xld(x, 16, 0, G, 0);
         sse_src(x, d, 1, 16);
@@ -3433,8 +3238,8 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xst(x, 16, 0, G, 0);
         break;
     }
-    case SP_PMULHRSW:           /* (G * E + 0x4000) >> 15 from the exact products (not
-                                 * SQRDMULH, which saturates -32768 * -32768) */
+    case SP_PMULHRSW:
+
         xld(x, 16, 0, G, 0);
         sse_src(x, d, 1, 16);
         a64_v3(A, V_SMULL_4S, 2, 0, 1);
@@ -3449,11 +3254,9 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         xst(x, 16, 0, G, 0);
         break;
     case SP_AES:
-        /* AESENC = MixColumns(SubBytes(ShiftRows(G))) ^ E: AESE with a zero
-         * key, AESMC, EOR; the DEC forms with AESD and AESIMC; LAST without
-         * the column mix */
+
         sse_src(x, d, 1, 16);
-        if (op == 0xDBu) {      /* AESIMC */
+        if (op == 0xDBu) {
             v2op(x, V_AESIMC, 0, 1);
             xst(x, 16, 0, G, 0);
             break;
@@ -3465,7 +3268,7 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         a64_v3(A, A64_V_EOR, 0, 0, 1);
         xst(x, 16, 0, G, 0);
         break;
-    case SP_PCLMUL:             /* quadword imm[0] of G x quadword imm[4] of E */
+    case SP_PCLMUL:
         xld(x, 8, 0, G, 8u * (imm & 1u));
         if (reg) {
             xld(x, 8, 1, E, 8u * ((imm >> 4) & 1u));
@@ -3486,13 +3289,13 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         case 0: a64_vf3(A, A64_V_FCMEQ, dbl, 2, 0, 1); break;
         case 1: a64_vf3(A, A64_V_FCMGT, dbl, 2, 1, 0); break;
         case 2: a64_vf3(A, A64_V_FCMGE, dbl, 2, 1, 0); break;
-        default:    /* ordered */
+        default:
             a64_vf3(A, A64_V_FCMEQ, dbl, 2, 0, 0);
             a64_vf3(A, A64_V_FCMEQ, dbl, 3, 1, 1);
             a64_v3(A, A64_V_AND, 2, 2, 3);
             break;
         }
-        /* 3 UNORD and 4..6 are the complements of 7 ORD and 0..2 */
+
         if (p == 3u || (p >= 4u && p <= 6u)) v2op(x, V_NOT, 2, 2);
         xst(x, sz, 2, G, 0);
         break;
@@ -3506,9 +3309,6 @@ static void e_sse_native(jx_t *x, const ji_t *d)
     }
 }
 
-/* ---- integer instructions ------------------------------------------------------------------------ */
-
-/* rd = rn <op> rm/imm, sized (sf: 64-bit); op as x86 0..6 */
 static void alu_op(jx_t *x, unsigned op, bool sf, unsigned rd, unsigned rn, unsigned rm, uint64_t imm)
 {
     uint32_t enc = 0;
@@ -3556,8 +3356,6 @@ static void e_alu(jx_t *x, const ji_t *d)
     const unsigned pk = pk_of(d);
     mref_t mr = { X16, MR_NOIDX, 0, 0 };
 
-    /* the carry in stays in S4 until the last memory access is done: a
-     * fault there must still find the previous flags where they were */
     if (op == 2u || op == 3u) {
         emit_cf(x, S4);
     }
@@ -3590,14 +3388,12 @@ static void e_alu(jx_t *x, const ji_t *d)
     if (pk == PK_TEST && same) {
         np.kind = PK_LOGIC;
     }
-    /* a register destination: keep a and b before the result overwrites
-     * them (there is no memory access after this); a memory one: after the
-     * store */
+
     unsigned rr = LOC_NONE;
     if (!regdst && writes) {
         rr = S2;
-        if (op == 2u) a64_addsub_imm(A, false, true, true, ZR, S4, 1, false);   /* C = carry in */
-        else if (op == 3u) a64_addsub(A, false, true, true, ZR, ZR, S4, 0, 0); /* C = !borrow in */
+        if (op == 2u) a64_addsub_imm(A, false, true, true, ZR, S4, 1, false);
+        else if (op == 3u) a64_addsub(A, false, true, true, ZR, ZR, S4, 0, 0);
         alu_op(x, op, wide ? sf : false, rr, ra, rb, bimm);
         emit_store(x, sz, rr, &mr);
     }
@@ -3706,7 +3502,7 @@ static void e_mov(jx_t *x, const ji_t *d)
         emit_store(x, sz, v, &m);
         break;
     }
-    default: {   /* K_MOV_MI */
+    default: {
         const uint64_t v = d->imm & szmask((int)sz);
         unsigned r = ZR;
         if (v != 0u) {
@@ -3756,7 +3552,6 @@ static void e_movx(jx_t *x, const ji_t *d)
     }
 }
 
-/* A stack slot: 8 bytes, or 4 in 32-bit code. */
 static inline unsigned stk(const jx_t *x)
 {
     return x->m32 ? 4u : 8u;
@@ -3769,7 +3564,7 @@ static void e_push_pop(jx_t *x, const ji_t *d)
     switch (d->kind) {
     case K_PUSH_R:
         if (d->src == RSP) {
-            a64_mov(A, true, S0, sp);       /* the value before the push */
+            a64_mov(A, true, S0, sp);
             emit_push_store(x, ss, S0);
         } else {
             emit_push_store(x, ss, HR[d->src]);
@@ -3784,7 +3579,7 @@ static void e_push_pop(jx_t *x, const ji_t *d)
         emit_push_store(x, ss, r);
         break;
     }
-    default:   /* K_POP_R */
+    default:
         if (d->dst == RSP) {
             site(x);
             if (x->rc) {
@@ -3816,7 +3611,7 @@ static void e_incdec(jx_t *x, const ji_t *d)
     const unsigned need = live ? d->need : 0u;
     unsigned rr;
     if (need & N_C) {
-        emit_cf(x, S4);     /* into FC only after the store (see e_alu) */
+        emit_cf(x, S4);
     }
     if (d->kind == K_INCDEC_R) {
         if (sz >= 4u) {
@@ -3911,7 +3706,7 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
     const unsigned need = live ? d->need : 0u;
     const bool rotfl = kind < 2u && d->fw == FW_FULL;
     if (rotfl) {
-        flags_to_fr(x);     /* ROL/ROR change CF and OF only */
+        flags_to_fr(x);
     }
     const unsigned v = rd_reg(x, d->dst, sz, rex, S0);
     const unsigned rr = wide ? HR[d->dst] : S2;
@@ -3919,20 +3714,20 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
         a64_mov(A, true, FA, v);
     }
     switch (kind) {
-    case 0:     /* ROL (wide only) */
+    case 0:
         if (cnt % bits == 0u) a64_mov(A, sf, rr, v);
         else a64_ror_imm(A, sf, rr, v, bits - cnt % bits);
         break;
-    case 1:     /* ROR */
+    case 1:
         if (cnt % bits == 0u) a64_mov(A, sf, rr, v);
         else a64_ror_imm(A, sf, rr, v, cnt % bits);
         break;
-    case 5:     /* SHR */
+    case 5:
         if (wide) a64_lsr_imm(A, sf, rr, v, cnt);
         else if (cnt >= bits) a64_movz(A, false, rr, 0, 0);
         else a64_ubfx(A, false, rr, v, cnt, bits - cnt);
         break;
-    case 7: {   /* SAR */
+    case 7: {
         if (wide) {
             a64_asr_imm(A, sf, rr, v, cnt);
         } else {
@@ -3941,7 +3736,7 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
         }
         break;
     }
-    default:    /* SHL/SAL */
+    default:
         a64_lsl_imm(A, wide ? sf : false, rr, v, cnt);
         break;
     }
@@ -3949,7 +3744,7 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
         wr_reg(x, d->dst, sz, rex, rr);
     }
     if (rotfl) {
-        /* ROL: CF = r<0>, OF = r<msb> ^ CF; ROR: CF = r<msb>, OF = r<msb> ^ r<msb-1> */
+
         if (kind == 0u) {
             a64_ubfx(A, true, X16, rr, 0, 1);
             a64_ubfx(A, true, X17, rr, bits - 1u, 1);
@@ -3987,17 +3782,12 @@ static void e_shift_ri(jx_t *x, const ji_t *d)
     x->pf = np;
 }
 
-/* shift by CL, flags not needed */
-/* SHL/SHR/SAR by CL whose flags are used: the lazy form the interpreter
- * writes (operand, count, result), stored only for a non-zero count -- a
- * zero count leaves the flags and the register alone (but zero-extends a
- * 32-bit one). Rotates by CL with live flags still go to the interpreter. */
 static void e_shift_rc_flags(jx_t *x, const ji_t *d)
 {
     const unsigned sz = d->sz, kind = d->op, bits = 8u * sz;
     const bool rex = d->rex != 0u, sf = sz == 8u;
     materialize(x);
-    if (sz == 4u) a64_mov(A, false, HR[d->dst], HR[d->dst]);   /* zero-extended for any count */
+    if (sz == 4u) a64_mov(A, false, HR[d->dst], HR[d->dst]);
     uint32_t enc = 0;
     (void)a64_logical_imm(sf ? 63u : 31u, false, &enc);
     a64_logic_imm_enc(A, false, A64_ANDS, X17, HR[RCX], enc);
@@ -4025,11 +3815,6 @@ static void e_shift_rc_flags(jx_t *x, const ji_t *d)
     x->pf.kind = PK_MEM;
 }
 
-/* SHLD/SHRD r32/r64, r, imm8/CL: the double-width shift is EXTR,
- *   SHRD d, s, n = (s:d) >> n,  SHLD d, s, n = (d:s) >> (bits - n).
- * Flags, when used, in the lazy CC_SHLD/CC_SHRD form; a zero count (CL)
- * leaves them and the register alone, except that a 32-bit register is
- * zero-extended. */
 static void e_shd(jx_t *x, const ji_t *d)
 {
     const unsigned sz = d->sz, bits = 8u * sz;
@@ -4038,21 +3823,21 @@ static void e_shd(jx_t *x, const ji_t *d)
     const bool fl = d->live && d->fw == FW_FULL;
     uint32_t *skip = NULL;
     if (d->kind == K_SHD_RI) {
-        const unsigned n = (unsigned)d->imm;    /* 1 .. bits-1 */
+        const unsigned n = (unsigned)d->imm;
         if (fl) mask_into(x, S2, dst, sz);
         if (left) a64_extr(A, sf, dst, dst, src, bits - n);
         else a64_extr(A, sf, dst, src, dst, n);
         if (fl) a64_movz(A, true, X17, n, 0);
     } else {
         if (fl) materialize(x);
-        if (!sf) a64_mov(A, false, dst, dst);   /* zero-extended for any count */
+        if (!sf) a64_mov(A, false, dst, dst);
         uint32_t enc = 0;
         (void)a64_logical_imm(sf ? 63u : 31u, false, &enc);
         a64_logic_imm_enc(A, false, A64_ANDS, X17, HR[RCX], enc);
         skip = x->a.p;
         a64_bcond(A, A64_EQ, x->a.p);
         if (fl) mask_into(x, S2, dst, sz);
-        /* the count is 1..bits-1 here, so -n taken mod bits is bits - n */
+
         a64_addsub(A, sf, true, false, X16, ZR, X17, 0, 0);
         a64_dp2(A, sf, left ? A64_LSLV : A64_LSRV, S3, dst, X17);
         a64_dp2(A, sf, left ? A64_LSRV : A64_LSLV, X16, src, X16);
@@ -4090,8 +3875,7 @@ static void e_shift_rc(jx_t *x, const ji_t *d)
         return;
     }
     if (sz == 4u) {
-        /* the W forms take the count mod 32, as x86 does, and a zero count
-         * still zero-extends the register, as on the hardware */
+
         unsigned cnt = cl;
         if (kind == 0u) {
             a64_addsub(A, false, true, false, X17, ZR, cl, 0, 0);
@@ -4142,7 +3926,7 @@ static void e_imul(jx_t *x, const ji_t *d)
         mov_imm(x, S1, d->imm);
         rb = S1;
         break;
-    default: {  /* K_IMUL_RMI */
+    default: {
         mref_t m = ea_mem(x, d, sz);
         emit_load(x, sz, A64_LDZ, S0, &m);
         ra = S0;
@@ -4250,9 +4034,6 @@ static void e_mul1(jx_t *x, const ji_t *d)
     x->pf = np;
 }
 
-/* DIV/IDIV r/m32, r/m64: the common cases natively; the rest (a divide
- * error, a 128-bit dividend) leave the block and the interpreter runs the
- * instruction */
 static void e_div1(jx_t *x, const ji_t *d)
 {
     const unsigned sz = d->sz;
@@ -4275,10 +4056,10 @@ static void e_div1(jx_t *x, const ji_t *d)
         }
         (void)cbz_cold(x, true, false, v, CS_STEPEXIT);
         if (sgn) {
-            /* INT64_MIN / -1 overflows */
+
             mov_imm(x, X17, 0x8000000000000000ULL);
-            a64_addsub_imm(A, true, false, true, ZR, v, 1, false);       /* cmn v, #1 */
-            a64_ccmp(A, true, rax, X17, 0u, A64_EQ);    /* v == -1: rax == INT64_MIN? */
+            a64_addsub_imm(A, true, false, true, ZR, v, 1, false);
+            a64_ccmp(A, true, rax, X17, 0u, A64_EQ);
             (void)br_cold(x, A64_EQ, CS_STEPEXIT);
             a64_dp2(A, true, A64_SDIV, S2, rax, v);
         } else {
@@ -4405,8 +4186,7 @@ static void e_bsx(jx_t *x, const ji_t *d)
         v = S1;
     }
     if (d->fw == FW_FULL) {
-        /* flags wanted: ZF = (source == 0), the rest undefined -- as a
-         * logic op on the source */
+
         a64_mov(A, true, FR, v);
         if (d->live && d->need != 0u) {
             pf_t np = { PK_LOGIC, (uint8_t)sz, LOC_NONE, LOC_NONE, FR, LOC_NONE, { 0, 0 }, 0 };
@@ -4438,7 +4218,7 @@ static void e_bt(jx_t *x, const ji_t *d)
     const unsigned dst = HR[d->dst];
     static const unsigned k_lop[4] = { 0, A64_L_ORR, A64_L_BIC, A64_L_EOR };
     if (d->fw == FW_FULL) {
-        /* CF = the bit; ZF kept, OF SF AF PF undefined (kept) */
+
         flags_to_fr(x);
         if (d->kind == K_BT_RI) {
             a64_ubfx(A, true, X16, dst, d->imm & (sf ? 63u : 31u), 1);
@@ -4454,7 +4234,7 @@ static void e_bt(jx_t *x, const ji_t *d)
         }
     }
     if (d->op == 0u) {
-        return;             /* BT */
+        return;
     }
     if (d->kind == K_BT_RI) {
         mov_imm(x, X17, 1ULL << (d->imm & (sf ? 63u : 31u)));
@@ -4483,8 +4263,6 @@ static void e_push_m(jx_t *x, const ji_t *d)
     emit_push_store(x, ss, S0);
 }
 
-/* The memory operand's full address into X16; a misaligned one leaves the
- * block for the interpreter (exclusive accesses must be aligned). */
 static void atom_addr(jx_t *x, const ji_t *d, unsigned sz)
 {
     mref_t m = ea_mem(x, d, sz);
@@ -4501,8 +4279,6 @@ static void atom_addr(jx_t *x, const ji_t *d, unsigned sz)
     }
 }
 
-/* LOCKed read-modify-write: LDAXR/STLXR, then a full barrier (x86 LOCK
- * orders everything) */
 static void e_atomic(jx_t *x, const ji_t *d)
 {
     const unsigned sz = d->sz, k = d->kind, op = d->op;
@@ -4519,8 +4295,7 @@ static void e_atomic(jx_t *x, const ji_t *d)
         emit_cf(x, S4);
         carry = true;
     }
-    /* the register operand (or immediate) into S1, the accumulator for
-     * CMPXCHG into S3 */
+
     unsigned rb = S1;
     if (k == K_ATOM_ALU && d->src == NOREG) {
         mov_imm(x, S1, d->imm & szmask((int)sz));
@@ -4553,7 +4328,7 @@ static void e_atomic(jx_t *x, const ji_t *d)
     case K_XCHG_M:
         nv = S1;
         break;
-    default:    /* K_CMPXCHG */
+    default:
         a64_cmp(A, sz == 8u, S2, S3);
         fail = x->a.p;
         a64_bcond(A, A64_NE, x->a.p);
@@ -4567,14 +4342,13 @@ static void e_atomic(jx_t *x, const ji_t *d)
         uint32_t *done = x->a.p;
         a64_b(A, x->a.p);
         a64_patch_b(fail, x->a.p);
-        a64_put(A, 0xD503305Fu);            /* CLREX */
+        a64_put(A, 0xD503305Fu);
         a64_patch_b(done, x->a.p);
     }
     a64_dmb_ish(A);
 
-    /* registers (all memory accesses are done) */
     if (k == K_CMPXCHG) {
-        /* NZCV still holds the comparison: on failure RAX = the old value */
+
         if (sz >= 4u) {
             a64_csel(A, true, HR[RAX], HR[RAX], S2, A64_EQ);
         } else {
@@ -4610,10 +4384,10 @@ static void e_atomic(jx_t *x, const ji_t *d)
         np.lr = FR;
         break;
     default:
-        if (k == K_CMPXCHG) {           /* CMP accumulator, old */
+        if (k == K_CMPXCHG) {
             a64_mov(A, true, FA, S3);
             a64_mov(A, true, FB, S2);
-        } else {                        /* old op operand */
+        } else {
             a64_mov(A, true, FA, S2);
             if (k != K_XADD) a64_mov(A, true, FB, S1);
             a64_mov(A, true, FR, S0);
@@ -4653,7 +4427,7 @@ static void e_jcc(jx_t *x, const ji_t *d)
         return;
     }
     if (d->imm == x->block_pc && !x->entry_live) {
-        a64_bcond(A, c, x->entry);          /* a loop: straight back to the top */
+        a64_bcond(A, c, x->entry);
         return;
     }
     jcold_t *cs = br_cold(x, c, CS_SIDE);
@@ -4699,7 +4473,7 @@ static void e_branch(jx_t *x, const ji_t *d)
         exit_indirect(x);
         break;
     }
-    default:    /* K_SYSCALL */
+    default:
         materialize(x);
         mov_imm(x, S0, d->next);
         a64_movz(A, false, S1, XL_EV_SYSCALL, 0);
@@ -4814,8 +4588,6 @@ static void emit_insn_body(jx_t *x, ji_t *d)
     }
 }
 
-/* ---- cold code ------------------------------------------------------------------------------------- */
-
 static void emit_cold(jx_t *x)
 {
     for (int k = 0; k < x->ncold; ++k) {
@@ -4842,7 +4614,7 @@ static void emit_cold(jx_t *x)
             a64_movz(A, false, S1, c->type == CS_SIGNAL ? XL_EV_SIGNAL : JX_INVAL, 0);
             a64_b(A, x->jc->tramp[2]);
             break;
-        case CS_SSESLOW: {      /* the SSE instruction through the interpreter, then back */
+        case CS_SSESLOW: {
             const ji_t *d = &x->ins[c->insn];
             const pf_t save = x->pf;
             x->pf = c->pf;
@@ -4868,7 +4640,7 @@ static void emit_cold(jx_t *x)
             a64_b(A, x->jc->tramp[3]);
             break;
         }
-        default: {  /* CS_STEPEXIT: leave; the dispatcher runs the instruction in the interpreter */
+        default: {
             const pf_t save = x->pf;
             x->pf = c->pf;
             materialize(x);
@@ -4882,14 +4654,12 @@ static void emit_cold(jx_t *x)
     }
 }
 
-/* ---- blocks ------------------------------------------------------------------------------------------ */
-
 static void emit_tramp(jit_cache_t *jc)
 {
     a64_t aa = { (uint32_t *)(void *)jc->code_cur, (uint32_t *)(void *)jc->code_cur,
                  (uint32_t *)(void *)jc->code_end, false };
     a64_t *a = &aa;
-    /* int enter(x86cpu_t *c, gthread_t *t, void *code) */
+
     jc->tramp[0] = a->p;
     a64_stp_pre(a, 29, 30, A64_SP, -112);
     a64_stp(a, 19, 20, A64_SP, 16);
@@ -4901,16 +4671,16 @@ static void emit_tramp(jit_cache_t *jc)
     a64_mov(a, true, RT, 1);
     reload_all(a);
     a64_br(a, 2);
-    /* exit, chainable: x0 = rip, w1 = event, x2 = the branch to patch */
+
     jc->tramp[1] = a->p;
     a64_ls_imm(a, 8, A64_LDZ, X16, RT, (int64_t)__builtin_offsetof(gthread_t, engine));
     a64_ls_imm(a, 8, A64_ST, 2, X16, 0);
-    /* exit: x0 = rip, w1 = event */
+
     jc->tramp[2] = a->p;
     spill_all(a);
     a64_ls_imm(a, 8, A64_ST, 0, RC, CPU_OFF(rip));
     a64_mov(a, false, 0, 1);
-    /* exit, registers already in memory: w0 = event */
+
     jc->tramp[3] = a->p;
     a64_ldp(a, 19, 20, A64_SP, 16);
     a64_ldp(a, 21, 22, A64_SP, 32);
@@ -4928,7 +4698,6 @@ static void emit_tramp(jit_cache_t *jc)
     }
 }
 
-/* compare the block's guest code against the bytes it was translated from */
 static void emit_self_check(jx_t *x, uint64_t start, uint64_t len)
 {
     const uint8_t *g = (const uint8_t *)(uintptr_t)start;
@@ -4943,7 +4712,7 @@ static void emit_self_check(jx_t *x, uint64_t start, uint64_t len)
         return;
     }
     for (uint64_t off = 0; off < len; off += 8u) {
-        const uint64_t o = off + 8u <= len ? off : len - 8u;   /* the last chunk may overlap */
+        const uint64_t o = off + 8u <= len ? off : len - 8u;
         uint64_t v;
         memcpy(&v, g + o, 8);
         unsigned base = X16;
@@ -4991,15 +4760,13 @@ retry:
             d->base = d->index = d->dst = d->src = NOREG;
             d->ends = ends;
             if (len <= 0) {
-                d->next = cur + 1u;     /* the interpreter decides (SIGILL) */
+                d->next = cur + 1u;
                 d->ends = 1;
             } else {
                 d->next = cur + (uint64_t)len;
             }
             if (x->m32) {
-                /* x86_insn_len() measures 64-bit encodings: in 32-bit code
-                 * the length may be wrong, so nothing is decoded after it
-                 * (the RIP check after the step still finds the next one) */
+
                 d->ends = 1;
             }
         }
@@ -5037,7 +4804,7 @@ retry:
         a64_ls_imm(A, 8, A64_ST, X17, X16, 0);
     }
 #endif
-    /* entry: pending signals, then (code that may change) the self check */
+
     a64_ls_imm(A, 4, A64_LDZ, X16, RT, 8);
     cbz_cold(x, false, true, X16, CS_SIGNAL);
     if (!ro) {
@@ -5118,12 +4885,10 @@ retry:
     return b;
 }
 
-/* ---- XL_JIT_DEBUG=v: every instruction checked against the interpreter ---------------------------------- */
-
 typedef struct {
     x86cpu_t pre;
     bool ok;
-    uint64_t mask;                  /* flags defined after the instruction */
+    uint64_t mask;
 } jverify_t;
 #define g_vpre (VER(t)->pre)
 #define g_vok (VER(t)->ok)
@@ -5144,13 +4909,13 @@ static void verify_prepare(gthread_t *t, x86cpu_t *c, uint64_t pc)
     ji_t d;
     g_vok = false;
     if (jdecode((const uint8_t *)(uintptr_t)pc, pc, &d, c->mode32 != 0) <= 0) {
-        return;                 /* the interpreter runs it anyway */
+        return;
     }
     set_effects(&d);
     switch (d.kind) {
     case K_ALU_MR: case K_ALU_MI:
         if (d.op == 7u || d.op == 8u) break;
-        return;                 /* read-modify-write: not repeatable */
+        return;
     case K_INCDEC_M: case K_NOT_M: case K_NEG_M: case K_ATOM_ALU: case K_ATOM_INCDEC:
     case K_CMPXCHG: case K_XADD: case K_XCHG_M: case K_SYSCALL: case K_FALLBACK:
         return;
@@ -5166,7 +4931,7 @@ static void verify_prepare(gthread_t *t, x86cpu_t *c, uint64_t pc)
     case K_IMUL_RR: case K_IMUL_RRI: case K_IMUL_RM: case K_IMUL_RMI:
     case K_MUL1_R: case K_MUL1_M: g_vmask = F_CF | F_OF; break;
     case K_SHIFT_RI: if (d.imm != 1u) g_vmask &= ~(uint64_t)F_OF; if (d.op < 2u) g_vmask &= F_CF | F_OF; break;
-    case K_SHIFT_RC: if (d.op < 4u) g_vmask = 0; break;    /* written out in full (or not at all) */
+    case K_SHIFT_RC: if (d.op < 4u) g_vmask = 0; break;
     case K_SHD_RI: case K_SHD_RC: break;
     case K_BT_RR: case K_BT_RI: g_vmask = F_CF; break;
     default: break;
@@ -5216,14 +4981,9 @@ static void verify_check(gthread_t *t, x86cpu_t *c, uint64_t pc)
         if (jit.mm[k] != c->mm[k]) xl_log("  mm%u jit %lx interp %lx", k, jit.mm[k], c->mm[k]);
     }
     if (flagbad) xl_log("  flags jit %lx interp %lx", fj, fi);
-    /* carry on with the interpreter's result */
+
 }
 
-/* ---- the dispatcher ------------------------------------------------------------------------------------ */
-
-/* The cache for 32-bit (WoW64) code: the same bytes decode differently
- * there, so its translations, its indirect-branch table and its chaining
- * stay apart from the 64-bit ones (gthread_t.engine32). */
 static jit_cache_t *jit_cache32(gthread_t *t)
 {
     jit_cache_t *jc = t->engine32;
@@ -5260,7 +5020,7 @@ int x86_run_jit(gthread_t *t)
         }
         jit_cache_t *const want = XL_UNLIKELY(c->mode32) ? jit_cache32(t) : jc64;
         if (want != jc) {
-            /* first time round, or the code switched between 32 and 64 bits */
+
             jc = want;
             patch = 0;
             if (XL_UNLIKELY(jc->mt != g_xl_mt)) {
@@ -5328,8 +5088,6 @@ int x86_run_jit(gthread_t *t)
     }
 }
 
-/* ---- faults in generated code ---------------------------------------------------------------------------- */
-
 static uint64_t uc_loc(void *uc, unsigned loc, uint64_t imm)
 {
     if (loc == LOC_IMM) return imm;
@@ -5349,7 +5107,7 @@ static void rebuild_flags(x86cpu_t *c, const pf_t *p, void *uc)
     switch (p->kind) {
     case PK_ADD: case PK_SUB: case PK_ADC: case PK_SBB:
         if (p->la == LOC_NONE || p->lb == LOC_NONE) {
-            /* only the result was kept: enough for ZF/SF/PF */
+
             setcc(c, CC_SUB, sz, r, 0, r);
             return;
         }
@@ -5381,7 +5139,7 @@ static void rebuild_flags(x86cpu_t *c, const pf_t *p, void *uc)
         x86_set_flags(c, uc_loc(uc, p->lr, 0));
         return;
     default:
-        return;     /* PK_MEM: already there; PK_NONE: dead */
+        return;
     }
 }
 
@@ -5394,7 +5152,7 @@ bool guest_jit_fault(gthread_t *t, void *uc)
     const uint64_t hpc = *host_uc_pc_ptr(uc);
     if (jc == NULL || hpc < (uint64_t)(uintptr_t)jc->code ||
         hpc >= (uint64_t)(uintptr_t)jc->code_end) {
-        jc = t->engine32;               /* or a block of 32-bit code */
+        jc = t->engine32;
         if (jc == NULL || hpc < (uint64_t)(uintptr_t)jc->code ||
             hpc >= (uint64_t)(uintptr_t)jc->code_end) {
             return false;
@@ -5438,7 +5196,7 @@ bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
     if (g_engine != 0) {
         return false;
     }
-    /* LDAPR{B,H}/STLR{B,H}, or FEAT_LRCPC2's LDAPUR/STLUR family */
+
     const uint32_t insn = *(const uint32_t *)(uintptr_t)host_pc;
     if ((insn & 0x3FFFFC00u) != 0x38BFC000u && (insn & 0x3FFFFC00u) != 0x089FFC00u &&
         (insn & 0x3F200C00u) != 0x19000000u) {
@@ -5457,9 +5215,9 @@ bool guest_jit_align_fault(gthread_t *t, uint64_t host_pc)
     if (b == NULL) {
         return false;
     }
-    ua_add(X86(t)->rip);    /* guest_jit_fault left the instruction's address there */
+    ua_add(X86(t)->rip);
     jit_kill(jc, b);
     return true;
 }
 
-#endif /* __aarch64__ */
+#endif

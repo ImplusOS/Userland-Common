@@ -30,18 +30,13 @@ wm_state_t g_wm_state;
 #define WM_POINTER_IDLE_POLL_MS 0u
 #define WM_POINTER_ACTIVE_POLL_MS 0u
 #define WM_POINTER_ACTIVE_WINDOW_MS 96u
-/* Every sleep here is rounded up to a scheduler tick (250 Hz -> 4 ms), so
- * these are "yield at least once per loop" values, not busy-spins: a longer
- * idle sleep only adds its own remainder to pointer latency, because input is
- * harvested solely when a process reads it (TIMER_RUN_DRIVER_POLLS_IN_IRQ is
- * off), and a 30 ms sleep here used to hold a click for most of that time. */
+
 #define WM_IDLE_SLEEP_MS 1u
 #define WM_ACTIVE_SLEEP_MS 1u
 #define WM_DEFERRED_START_DELAY_MS 500u
 #define WM_DEFERRED_STEP_DELAY_MS 50u
 #define WM_FRAME_INTERVAL_MS 16u
-/* How often windows are checked for an owner that has died without closing
- * them (wm_scene_reap_orphaned_windows). */
+
 #define WM_OWNER_CHECK_MS 1000u
 
 static const char *const WM_FONT_PATH =
@@ -98,21 +93,16 @@ static bool wm_service_do_deferred_work(wm_state_t *state)
 
     if (!state->font.loaded) {
         (void)wm_font_init(&state->font, WM_FONT_PATH);
-        wm_compositor_generate_background(state);   /* now with desktop-icon labels */
+        wm_compositor_generate_background(state);
         wm_compositor_damage_all(state);
         return true;
     }
 
-    /* The spatial wallpaper's layers, one PNG per step. */
     if (wm_spatial_load_step(state)) return true;
 
     if (state->assets.metadata_loaded && !state->assets.icons_loaded) {
         bool loaded_one = wm_assets_load_next_icon(&state->assets);
-        /* The desktop-icon grid is painted into the static background, and
-         * it draws each icon with the artwork of the launcher entry it
-         * points at -- which only exists once the icons have been loaded.
-         * Regenerate once, when the last one lands, or the desktop keeps
-         * the generic glyphs it was drawn with at startup. */
+
         if (state->assets.icons_loaded) {
             wm_compositor_generate_background(state);
             wm_compositor_damage_all(state);
@@ -134,17 +124,13 @@ void wm_service_init(wm_state_t *state)
     state->launcher_hover_index = -1;
     state->launcher_selected_index = -1;
     state->wifi_panel.selected_index = -1;
-    /* Sentinel: no valid search_len can ever equal this, so the Start Menu's
-     * filter cache is always (re)built the first time it's needed instead
-     * of matching zero-initialized state and staying empty. */
+
     state->filter_generation = UINT32_MAX;
     state->running = true;
     wm_scene_init(&state->scene);
     wm_event_queue_init(&state->event_queue);
     wm_theme_set_defaults(&state->theme);
 
-    /* The shipped theme, then the user's choice (written by Settings) on
-     * top of it. If neither can be read the defaults above stand. */
     (void)wm_theme_load(&state->theme,
         "/Userland/com.ImplusOS.windowmanager/Resource/Themes/Default.theme");
     (void)wm_theme_load(&state->theme, "/var/System/shell.theme");
@@ -179,9 +165,6 @@ void wm_service_init(wm_state_t *state)
     wm_compositor_damage_all(state);
     state->compositor.next_frame_ms = get_uptime_ms();
 
-    /* Claims exclusive ownership of the raw keyboard/mouse stream from the
-     * kernel (see Kernel/Core/syscall/Syscall_InputOwner.h) -- without it
-     * we'd be a compositor with no input. */
     if (window_register_service() != 0) {
         state->running = false;
     }
@@ -203,9 +186,7 @@ void wm_service_main_loop(void)
 
     while (g_wm_state.running) {
         bool did_work = false;
-        /* The loop's single clock read. get_uptime_ms() is a syscall; one read
-         * per iteration keeps every decision in it (poll interval, frame
-         * deadline, clock update) on the same timestamp. */
+
         uint64_t iter_ms = get_uptime_ms();
         ipc_message_t incoming;
         uint32_t ipc_drained = 0u;
@@ -290,27 +271,13 @@ void wm_service_main_loop(void)
         bool notifications = wm_notification_tick(&g_wm_state, now_ms);
 
         bool pending_frame = wm_compositor_has_pending_frame(&g_wm_state);
-        /* The pointer bypasses the frame cadence below. Every other kind of
-         * damage is batched to a 60 Hz-ish cadence on purpose (repainting a
-         * window at 250 Hz is pure waste), but the cursor is what the user
-         * is looking at while it moves, and waiting out the cadence is what
-         * makes it trail the hand. Only when nothing *else* needs the frame
-         * does it take the fast path, so a moving pointer can never starve a
-         * real repaint. */
+
         bool cursor_only = pending_frame && !animating && !notifications &&
             wm_compositor_pending_is_cursor_only(&g_wm_state);
         if ((cursor_only || now_ms >= g_wm_state.compositor.next_frame_ms) &&
             (animating || notifications || pending_frame)) {
             wm_compositor_render(&g_wm_state, now_ms);
-            /* Fixed cadence: advance the previous deadline instead of
-             * scheduling from "now". Measuring from now lets every frame's
-             * lateness (a slow render, a long syscall, the scheduler) add to
-             * the next interval, so the effective period is really
-             * interval + jitter and it drifts out of step with the display
-             * underneath it. Catching up is rate-limited though: once a
-             * frame is more than a whole interval late, re-basing on now
-             * keeps the compositor from trying to "pay back" missed frames
-             * with a burst of back-to-back renders. */
+
             uint64_t base_frame_ms = g_wm_state.compositor.next_frame_ms;
             if (base_frame_ms == 0u ||
                 base_frame_ms + WM_FRAME_INTERVAL_MS < now_ms) {

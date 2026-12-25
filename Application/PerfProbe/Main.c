@@ -1,36 +1,3 @@
-/*
- * PerfProbe -- a once-a-second reading of what the machine is doing, on COM1.
- *
- * Why this exists: every cost question about a Linux program running here
- * (Chromium above all) needs two numbers nobody was producing -- how much of
- * the CPU is really burning, and where it is going. The GUI process manager
- * shows both, but only to a human with a mouse; a headless QEMU run has the
- * serial log instead, and that is what gets measured.
- *
- * So this is the process manager's accounting with a serial printer on the
- * end of it:
- *
- *   busy%   1 - (sum of per-CPU hlt time / wall time), which is what the
- *           kernel accumulates in process_scheduler_add_idle_ns()
- *   mem     physical pages in use / total, from os_get_memory_info() (the
- *           same PMM numbers /proc/meminfo reports)
- *   heap    get_used_memory() -- the kernel malloc arena, kept as a separate
- *           number because it used to be the only one and the change of
- *           meaning has to be visible in an old log against a new one
- *   per-process CPU share   delta of process_perf_info_t.runtime_ns between
- *           two polls, exactly as the process manager does it
- *
- * Two lines per second at most, and the detail table only every fifth round,
- * because COM1 is 115200 baud and serial_write_char busy-waits: a chatty
- * probe would show up in the very CPU number it is reporting. Rounds are
- * anchored to the sample interval rather than slept for, so the drift in
- * sleep_ms() does not accumulate into the rate.
- *
- * Autostart it next to whatever is being measured:
- *   make image_livecd AUTOSTART="/Userland/PerfProbe/PerfProbe.ELF ..."
- * It runs until the machine is turned off.
- */
-
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -40,17 +7,13 @@
 #include "Serial.h"
 #include "SystemInfo.h"
 
-/* pids index the kernel's process table, which is bounded by
- * OS_CONFIG_PROCESS_MAX_COUNT_MAX (1024), so enumeration is a scan. */
 #define PID_SCAN_MAX  1024
 #define SAMPLE_MS     1000u
 #define DETAIL_EVERY  5u
 #define MAX_DETAIL    16u
-/* Nothing below this share of the CPU is interesting in the detail table;
- * keeps the line count (and so the serial time) proportional to real work. */
+
 #define DETAIL_CPU_PERMILLE 10u
-/* ...unless it is holding this much memory, which is worth naming even when
- * it is asleep. */
+
 #define DETAIL_RSS_MB 64u
 
 typedef struct {
@@ -83,8 +46,7 @@ static void trim_name(const char *src, char *dst, uint32_t cap)
 {
     uint32_t i = 0;
     for (; i + 1u < cap && src[i] != '\0'; ++i) {
-        /* The Linux ABI keeps the module path in the name; only the last
-         * component is of any use on one serial line. */
+
         dst[i] = src[i];
     }
     dst[i] = '\0';
@@ -103,7 +65,6 @@ static uint64_t sample_idle_total(const system_cpu_usage_t *u)
     return total;
 }
 
-/* Delta of two "percent of wall clock" quantities, as parts per thousand. */
 static uint32_t idle_permille(uint64_t idle_delta, uint64_t wall_delta,
                               uint32_t cpu_count)
 {
@@ -117,13 +78,6 @@ static uint32_t idle_permille(uint64_t idle_delta, uint64_t wall_delta,
     return (uint32_t)(((busy - idle_delta) * 1000u) / busy);
 }
 
-/*
- * Boot phase timings, printed once before the first sample. The kernel
- * records a duration for each phase of kernel_main (boot_profile_begin/end);
- * serial is the only place they come out, and a boot-time change is only
- * meaningful against them -- especially the IO phases, which run before any
- * of the once-a-second numbers below exist.
- */
 static void dump_boot_profile(void)
 {
     int32_t count = get_boot_profile_count();
@@ -185,9 +139,6 @@ static void emit_detail(const detail_t *rows, uint32_t count, uint32_t round)
     }
 }
 
-/* Top MAX_DETAIL rows by CPU share, best first; ties broken by pid so
- * successive rounds are comparable. Selection rather than a full sort: the
- * candidate list can be as long as the process table. */
 static uint32_t select_top(const detail_t *rows, uint32_t count,
                            detail_t *out, uint32_t max_out)
 {
@@ -220,11 +171,7 @@ static uint32_t select_top(const detail_t *rows, uint32_t count,
 static void round_once(uint32_t detail)
 {
     system_cpu_usage_t now = {0};
-    /* mem = physical pages in use / total (os_get_memory_info, the PMM's
-     * numbers). heap = the kernel malloc arena, kept so an old log's mem=
-     * can still be compared against this run's heap=. The two were conflated
-     * before, and the heap figure was over-counted on top of that (see the
-     * realloc shrink path in Memory_Main.c). */
+
     system_memory_info_t mem_info = {0};
     (void)os_get_memory_info(&mem_info);
     uint64_t used = mem_info.used_bytes;
@@ -307,8 +254,6 @@ void _start(void)
     g_prev_count = 0;
     g_round = 0;
 
-    /* The first round only records the baseline: with no previous sample the
-     * rates would all read as zero. */
     round_once(0u);
 
     for (;;) {

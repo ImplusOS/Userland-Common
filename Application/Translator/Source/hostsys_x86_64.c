@@ -1,8 +1,3 @@
-/*
- * Canonical system calls on an x86_64 host: the canonical ABI is the
- * host's own, so a call goes through unchanged.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -20,4 +15,4 @@ long xl_host_syscall_plain(long nr, uint64_t a[6])
                          (long)a[4], (long)a[5]);
 }
 
-#endif /* __x86_64__ */
+#endif

@@ -1,28 +1,9 @@
-/*
- * Everything the file manager draws.
- *
- * One canvas, painted immediate-mode like the task manager: each paint lays
- * the window out from scratch and records the rectangles it made clickable
- * (g.hot), and the pointer handler in Main.c looks clicks up there. The
- * shape is Windows 11's File Explorer:
- *
- *   [<][>][^][R]  ( PC > tmp > Downloads ............ )  ( Search ...... )
- *   [+ 新規 v] | [cut][copy][paste][rename][delete] | [並べ替え v] [表示 v] [...]
- *   +------------+-------------------------------------------+-------------+
- *   | ホーム      |  名前           更新日時      種類   サイズ | preview     |
- *   | ダウンロード  |  ...                                      |             |
- *   +------------+-------------------------------------------+-------------+
- *   12 個の項目  |  1 個の項目を選択  2,325 KB                  [=] [#]
- */
-
 #include "FM.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "Process.h"
-
-/* ------------------------------------------------------------ kit */
 
 const theme_t *fm_theme(void) { return &g.app->theme; }
 #define TH fm_theme()
@@ -73,7 +54,6 @@ static int32_t prefix_width(const char *s, uint32_t n, float px)
     return ui_text_width(tmp, px);
 }
 
-/* Text cut to `width` with an ellipsis, as Explorer cuts long names. */
 static void text_fit(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char *s,
                      float px, uint32_t col, int32_t width)
 {
@@ -94,7 +74,6 @@ static void text_fit(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char
     text_mid(c, x, y, h, buf, px, col, 0);
 }
 
-/* An icon button (navigation bar, command bar). */
 static void icon_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
                         ui_icon_t icon, bool enabled, fm_hot_kind_t kind, int32_t a,
                         const char *tip, const char **tip_out)
@@ -108,7 +87,6 @@ static void icon_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
     if (enabled) hot_add(x, y, w, h, kind, a, 0);
 }
 
-/* A labelled command-bar button; `drop` adds a chevron. Returns its width. */
 static int32_t label_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char *label,
                             ui_icon_t icon, uint32_t icon_col, bool drop, bool enabled,
                             fm_cmd_t cmd)
@@ -134,13 +112,12 @@ static void vrule(ui_canvas_t *c, int32_t x, int32_t y, int32_t h)
     ui_draw_fill(c, x, y, 1, h, TH->border);
 }
 
-/* An edit field's text with selection and caret. */
 static void paint_edit_text(ui_canvas_t *c, const fm_edit_t *e, int32_t x, int32_t y,
                             int32_t w, int32_t h, float px, bool focused)
 {
     int32_t full = ui_text_width(e->buf, px);
     int32_t caret_x = prefix_width(e->buf, e->caret, px);
-    /* keep the caret in view by sliding the text left */
+
     int32_t shift = 0;
     if (caret_x > w - 4) shift = caret_x - (w - 4);
     if (full - shift < w - 4 && full > w - 4) shift = full - (w - 4);
@@ -153,10 +130,10 @@ static void paint_edit_text(ui_canvas_t *c, const fm_edit_t *e, int32_t x, int32
         if (b > w) b = w;
         if (b > a) ui_draw_fill(c, x + a, y + 5, b - a, h - 10, color_alpha(TH->accent, 30u));
     }
-    /* drawn from the shifted origin, clipped to the field */
+
     if (shift == 0) text_mid(c, x, y, h, e->buf, px, TH->text, w);
     else {
-        /* find the first character at or after `shift` */
+
         uint32_t i = 0;
         while (i < e->len && prefix_width(e->buf, i, px) < shift) {
             ++i;
@@ -169,12 +146,10 @@ static void paint_edit_text(ui_canvas_t *c, const fm_edit_t *e, int32_t x, int32
         ui_draw_fill(c, x + caret_x - shift, y + 7, 2, h - 14, TH->text);
 }
 
-/* ------------------------------------------------------------ top bar */
-
 static void paint_breadcrumbs(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     float px = THEME_FONT_BODY;
-    /* segments: "PC" for "/", then each component */
+
     const char *seg[64];
     uint32_t seglen[64], segend[64], n = 0;
     seg[n] = "PC"; seglen[n] = 2; segend[n] = 1; ++n;
@@ -189,7 +164,7 @@ static void paint_breadcrumbs(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
         segend[n] = (uint32_t)(p - g.cwd);
         ++n;
     }
-    /* measure from the end; drop leading segments until it fits */
+
     int32_t widths[64], total = 24;
     for (uint32_t i = 0; i < n; ++i) {
         char tmp[FM_NAME_MAX];
@@ -266,8 +241,6 @@ static void paint_top(ui_canvas_t *c, int32_t w, const char **tip)
     }
 }
 
-/* ------------------------------------------------------------ command bar */
-
 static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
 {
     int32_t y = FM_TOP_H + 6, h = FM_CMD_H - 12;
@@ -296,7 +269,6 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
                       TH->text, true, true, CMD_VIEW_MENU) + 4;
     icon_button(c, x, y, 40, h, UI_ICON_MORE, true, HOT_CMD, CMD_MORE_MENU, "もっと見る", tip);
 
-    /* the preview pane switch sits at the far right, as "詳細" does in Windows */
     const char *pl = "プレビュー";
     int32_t pw = ui_text_width(pl, THEME_FONT_BODY) + 44;
     int32_t pxx = w - pw - 12;
@@ -305,8 +277,6 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
         label_button(c, pxx, y, h, pl, UI_ICON_INFO, TH->text, false, true, CMD_TOGGLE_PREVIEW);
     }
 }
-
-/* ------------------------------------------------------------ navigation pane */
 
 static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
 {
@@ -331,11 +301,8 @@ static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
     }
 }
 
-/* ------------------------------------------------------------ list */
-
 typedef struct { int32_t x, w; } col_t;
 
-/* name | date | type | size, Explorer's widths; the name takes the rest. */
 static void columns(int32_t w, col_t out[4])
 {
     int32_t date_w = 150, type_w = 190, size_w = 96;
@@ -421,7 +388,6 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     static const fm_sort_t key[4] = { SORT_NAME, SORT_MTIME, SORT_KIND, SORT_SIZE };
     float px = THEME_FONT_BODY;
 
-    /* header */
     for (int i = 0; i < 4; ++i) {
         if (col[i].w <= 0) continue;
         int32_t hx = x + col[i].x, hw = col[i].w;
@@ -431,7 +397,7 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         if (i == 3) text_right(c, hx + hw - 14, y, FM_HEAD_H, head[i], px, TH->text_dim);
         else text_mid(c, hx + 10, y, FM_HEAD_H, head[i], px, TH->text_dim, hw - 30);
         if (g.sort == key[i]) {
-            /* Explorer's small chevron above the sorted column's title */
+
             int32_t cx = hx + hw / 2, cy = y + 6;
             int32_t tip = g.sort_desc ? cy + 2 : cy - 1, base = g.sort_desc ? cy - 1 : cy + 2;
             ui_draw_line(c, cx - 4, base, cx, tip, 1, TH->text_dim);
@@ -467,7 +433,7 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         if (v == g.focus_index && g.focus == FOCUS_LIST)
             ui_draw_frame(c, rx, ry + 1, rw, FM_ROW_H - 2, color_alpha(TH->text, 35u));
 
-        hot_add(rx, ry, rw, FM_ROW_H, HOT_ITEM, v, 0);   /* under the rename box */
+        hot_add(rx, ry, rw, FM_ROW_H, HOT_ITEM, v, 0);
         bool cut = entry_is_cut(e);
         ui_draw_icon(c, x + col[0].x + 8, ry + (FM_ROW_H - 20) / 2, 20,
                      fm_kind_icon((fm_kind_t)e->kind), item_icon_color(e, cut));
@@ -497,7 +463,6 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     paint_scrollbar(c, x + w - FM_SCROLLBAR_W - 4, ly + 2, lh - 4, fm_rows_total(), g.visible_rows);
 }
 
-/* Up to two lines of a name under a tile, centred. */
 static void tile_label(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, const char *s,
                        uint32_t col)
 {
@@ -508,7 +473,7 @@ static void tile_label(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, const ch
         ui_draw_text(c, x + (w - tw) / 2, y, s, px, col, 0);
         return;
     }
-    /* longest prefix that fits on the first line */
+
     size_t cut = 0;
     char line[FM_NAME_MAX];
     for (size_t i = 1; i <= n; ++i) {
@@ -578,8 +543,6 @@ static void paint_icons(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
     paint_scrollbar(c, x + w - FM_SCROLLBAR_W - 4, ly + 2, lh - 4, fm_rows_total(), g.visible_rows);
 }
 
-/* ------------------------------------------------------------ preview */
-
 static void kv(ui_canvas_t *c, int32_t x, int32_t *y, int32_t w, const char *k, const char *v)
 {
     ui_draw_text(c, x, *y, k, THEME_FONT_SMALL, TH->text_dim, w);
@@ -614,7 +577,6 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     fm_entry_t *e = fm_single_selection();
     if (!e) return;
 
-    /* the picture area: the image itself, or the type's icon */
     int32_t art_h = 150;
     if (pv->kind == PV_IMAGE && pv->pixels) {
         art_h = pv->ph + 16;
@@ -636,7 +598,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     cy += 28;
 
     if (pv->kind == PV_TEXT && pv->text) {
-        /* the file's first lines on a sheet */
+
         int32_t sh = y + h - cy - 16;
         ui_draw_round(c, ix - 6, cy, iw + 12, sh, 6, TH->surface_alt);
         int32_t ty = cy + 8;
@@ -675,7 +637,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         }
         kv(c, ix, &cy, iw, "種類", sub);
         if (pv->pe.machine == 0x014c) {
-            /* a box saying what to expect of this one */
+
             int32_t bh = 92;
             ui_draw_round(c, ix - 6, cy, iw + 12, bh, 6, color_alpha(0xFF3A7BD5u, 22u));
             ui_draw_icon(c, ix, cy + 10, 20, UI_ICON_INFO, 0xFF3A7BD5u);
@@ -705,8 +667,6 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         kv(c, ix, &cy, iw, "リンク先", pv->info.link_target);
 }
 
-/* ------------------------------------------------------------ status bar */
-
 static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
 {
     int32_t y = h - FM_STATUS_H;
@@ -723,7 +683,7 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
             snprintf(buf, sizeof(buf), "%s: %s  (%u 個完了)", verb, j->current, j->items_done);
         else
             snprintf(buf, sizeof(buf), "%s: %s  (%u 個完了, %s)", verb, j->current, j->items_done, sz);
-        /* an indeterminate bar: a block sliding along a track */
+
         int32_t bw = 140, bx = x, by = y + FM_STATUS_H / 2 - 2;
         ui_draw_round(c, bx, by, bw, 4, 2, color_alpha(TH->text, 15u));
         int32_t seg = 40, pos = (int32_t)((get_uptime_ms() / 8u) % (uint64_t)(bw + seg)) - seg;
@@ -755,7 +715,7 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
         }
         text_fit(c, x, y, FM_STATUS_H, buf, px, TH->text_dim, w - x - 100);
     }
-    /* view switches, bottom right as in Windows */
+
     int32_t bx = w - 76;
     for (int i = 0; i < 2; ++i) {
         int32_t sx = bx + i * 32;
@@ -768,8 +728,6 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
         hot_add(sx, y + 3, 28, FM_STATUS_H - 6, HOT_VIEW_TOGGLE, i, 0);
     }
 }
-
-/* ------------------------------------------------------------ menu, dialog */
 
 static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
 {
@@ -799,12 +757,6 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
         iy += ih;
     }
 }
-
-/* ------------------------------------------------------------ dialog window
- *
- * The dialog (g.dlg) is a window of its own, modal to the file manager's
- * (Main.c opens it); this paints its whole content area, which is the card
- * the dialog used to be drawn as over the list. */
 
 static bool dialog_props(void) { return g.dlg.kind == DLG_PROPERTIES; }
 static int32_t dialog_line_h(void) { return dialog_props() ? 30 : 22; }
@@ -891,8 +843,6 @@ static void paint_tooltip(ui_canvas_t *c, const char *tip, int32_t cw)
     ui_draw_round(c, x + 1, y + 1, tw - 2, th - 2, 3, TH->bg);
     text_mid(c, x + 8, y, th, tip, THEME_FONT_SMALL, TH->text, 0);
 }
-
-/* ------------------------------------------------------------ paint */
 
 void fm_paint(ui_widget_t *w, ui_canvas_t *c)
 {

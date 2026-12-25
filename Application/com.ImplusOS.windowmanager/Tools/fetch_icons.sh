@@ -1,14 +1,5 @@
 #!/bin/bash
-#
-# Fetch the shell icon set from external icon libraries and pre-render it to
-# anti-aliased white RGBA PNGs (the shell tints them at runtime).
-#
-#   glyphs  : @material-design-icons  (Apache-2.0)  -- "round" style
-#   cursor  : @mdi/svg  (Apache-2.0)  -- cursor-default
-#
-# Output: Resource/Icons/md/<name>.png  (referenced by WM_Icons.c / ImUI.c /
-# com.ImplusOS.loginui). Re-run to refresh.
-#
+
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,7 +10,6 @@ CURSOR_SIZE=48
 MDI_VER=0.14.13
 mkdir -p "$OUT"
 
-# name -> material-design-icons round svg
 GLYPHS="
 menu apps search wifi wifi_off volume_up volume_off keyboard notifications
 settings power_settings_new restart_alt folder folder_open description person

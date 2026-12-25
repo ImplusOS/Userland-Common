@@ -1,36 +1,3 @@
-/*
- * WifiProbe -- a headless Wi-Fi bring-up and link test, reported on COM1.
- *
- * On a desktop the Wi-Fi panel issues the scan and the connect (the
- * firmware download and the station bring-up run on their own, from the
- * network poll). None of that can be watched in a headless QEMU run or on
- * a machine whose display does not come up, so this program does what the
- * user would do through the panel, in order, and prints every step:
- *
- *   0. wait 30 s without any Wi-Fi call: the driver has to load its
- *      firmware and bring the station up by itself (network poll), as it
- *      must when nobody opens the panel -- then check it is READY
- *   1. poll wifi_get_status() until the adapter reports READY
- *      (firmware loaded, station interface up)
- *   2. scan, and list what was found
- *   3. connect to the configured network and wait for ASSOCIATED
- *      (for WPA2 that means the 4-way handshake finished and keys are in)
- *   4. wait for a DHCP lease (the kernel starts DHCP on link-up)
- *   5. UDP echo (port 7) and TCP echo (port 7) to the DHCP server's DNS
- *      address, which on the simulator is the access point itself
- *
- * and ends with one "[wifiprobe] RESULT: PASS" or "RESULT: FAIL <step>"
- * line, which is what Tools/AIC8800Sim/run_qemu.sh waits for.
- *
- * The network comes from /Userland/wifiprobe.conf when it exists
- *   ssid=<name>
- *   psk=<passphrase>      (omit for an open network)
- * and otherwise defaults to the AIC8800 simulator's access point.
- *
- * Autostart it:
- *   make image_livecd AUTOSTART=/Userland/WifiProbe/WifiProbe.ELF
- */
-
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -149,8 +116,6 @@ static void load_conf(void)
     say("network taken from " CONF_PATH);
 }
 
-/* Polls the status (which is also what steps the driver) until `want` or a
- * terminal failure; logs every state change. */
 static bool wait_state(uint32_t want, uint32_t timeout_ms, wifi_status_t *st)
 {
     uint64_t start = get_uptime_ms();
@@ -255,9 +220,6 @@ void _start(void)
     say("start");
     load_conf();
 
-    /* 0. Hands off: no Wi-Fi call at all for a while. The driver must load
-     * its firmware and bring the station up on its own (from the network
-     * poll), exactly as when nobody opens the Wi-Fi panel. */
     say("hands-off wait: no Wi-Fi calls for 30 s");
     sleep_ms(HANDS_OFF_MS);
     wifi_get_status(&st);
@@ -268,7 +230,6 @@ void _start(void)
         fail("autonomous-bring-up");
     }
 
-    /* 1. firmware + station bring-up */
     if (!wait_state(WIFI_STATE_READY, READY_TIMEOUT_MS, &st)) {
         fail("bring-up");
     }
@@ -276,7 +237,6 @@ void _start(void)
              st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5]);
     say(line);
 
-    /* 2. scan */
     if (!wifi_scan_start()) {
         fail("scan-start");
     }
@@ -284,7 +244,7 @@ void _start(void)
     while (get_uptime_ms() - start < SCAN_WINDOW_MS) {
         wifi_get_status(&st);
         if (st.state == WIFI_STATE_READY && get_uptime_ms() - start > 500u) {
-            break; /* scan finished */
+            break;
         }
         sleep_ms(POLL_MS);
     }
@@ -308,7 +268,6 @@ void _start(void)
         fail("target-not-in-scan");
     }
 
-    /* 3. associate */
     snprintf(line, sizeof(line), "connecting to \"%s\" (%s)", g_ssid, g_have_psk ? "wpa2-psk" : "open");
     say(line);
     if (!wifi_connect(g_ssid, g_have_psk ? g_psk : NULL)) {
@@ -318,8 +277,6 @@ void _start(void)
         fail("associate");
     }
 
-    /* 4. DHCP: the kernel starts it on link-up; the lease's DNS option is
-     * the one value userland can read back. */
     uint32_t server = 0u;
     start = get_uptime_ms();
     while ((server = net_get_dhcp_dns_server()) == 0u) {
@@ -338,7 +295,6 @@ void _start(void)
              (unsigned long long)(get_uptime_ms() - start), line);
     say(line2);
 
-    /* 5. traffic */
     if (!udp_echo(server)) {
         fail("udp-echo");
     }

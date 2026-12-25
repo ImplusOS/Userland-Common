@@ -109,14 +109,6 @@ wm_window_t *wm_scene_find(wm_scene_t *scene, uint32_t id)
     return scene->id_table[id];
 }
 
-/* ------------------------------------------------------------ dialogs
- *
- * A window may belong to another one (WM_SET_WINDOW_PARENT): a dialog and
- * the window it was opened from. A parent and everything under it is a
- * family that is raised, minimized and restored together, with the
- * dialogs always above the parent; a modal dialog also takes the parent's
- * input for as long as it is shown. */
-
 static bool window_shown(const wm_window_t *window)
 {
     return window->visible && !window->minimized && !window->close_requested &&
@@ -131,7 +123,7 @@ wm_window_t *wm_scene_parent(wm_state_t *state, const wm_window_t *window)
 
 wm_window_t *wm_scene_group_root(wm_state_t *state, wm_window_t *window)
 {
-    /* wm_scene_set_parent() refuses a cycle; the bound is only a guard. */
+
     for (uint32_t depth = 0u; window && depth < WM_MAX_WINDOWS; ++depth) {
         wm_window_t *parent = wm_scene_parent(state, window);
         if (!parent) return window;
@@ -148,7 +140,6 @@ bool wm_scene_group_has_focus(wm_state_t *state, wm_window_t *window)
            wm_scene_group_root(state, focused) == wm_scene_group_root(state, window);
 }
 
-/* The topmost shown modal dialog of `parent`, or NULL. */
 static wm_window_t *modal_child(wm_state_t *state, const wm_window_t *parent)
 {
     for (int layer = (int)WM_LAYER_COUNT - 1; layer >= 0; --layer) {
@@ -262,17 +253,6 @@ static bool window_should_animate_show(wm_rect_t frame)
     return pixels < WM_LARGE_WINDOW_ANIMATION_PIXELS;
 }
 
-/*
- * Put a new window somewhere it is entirely usable.
- *
- * A client asks for a size and, almost always, the default position every
- * one of them asks for -- so without this they all land in the same place,
- * and any window taller than the work area runs under the taskbar with its
- * status bar and last row of controls off the screen. The frame is shrunk
- * to what the work area can hold (title bar included, since that is part of
- * what is on screen) and then nudged inside it, cascading so the second
- * window does not land exactly on the first.
- */
 static void fit_into_work_area(wm_state_t *state, wm_rect_t *frame)
 {
     static uint32_t cascade;
@@ -358,8 +338,6 @@ int32_t wm_scene_create_window(wm_state_t *state, int32_t owner_pid,
     return (int32_t)id;
 }
 
-/* Where the focus goes when `window`, already closing, gives it up: back to
- * the window it is a dialog of, else to the topmost other window. */
 static void focus_after_close(wm_state_t *state, uint32_t id, wm_window_t *parent)
 {
     if (parent && window_shown(parent)) wm_scene_focus(state, parent);
@@ -375,8 +353,7 @@ void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id)
     layer_remove(&state->scene, window);
     state->scene.id_table[id] = NULL;
     --state->scene.window_count;
-    /* Its dialogs become top-levels: the id is free to be reused, and a
-     * dialog must not end up belonging to whatever window gets it next. */
+
     for (uint32_t i = 1u; i <= WM_MAX_WINDOWS; ++i) {
         wm_window_t *child = state->scene.id_table[i];
         if (child && child->parent_id == id) {
@@ -395,8 +372,7 @@ void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id)
     }
     if (state->scene.focused_id == id) state->scene.focused_id = 0u;
     int32_t owner_pid = window->owner_pid;
-    /* An owner that hosts other programs' windows outlives any one of them:
-     * it has its own cleanup to do (the X server behind them, say). */
+
     bool spare_owner = window->owner_handles_close;
     if (window->owner_pid > 0) {
         wm_msg_header_t destroyed = {
@@ -431,12 +407,6 @@ void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id)
     }
 }
 
-/* A window outlives its owner when the owner dies without destroying it --
- * killed, or crashed. Such a window can never be closed again: its close
- * button goes to the owner (WM_CLOSE_REQUESTED, for a launcher that hosts
- * another program) and nobody is there to answer. Close it ourselves. The
- * owner pid is cleared first, so the close neither messages nor kills a
- * process that has since been given the same pid. */
 void wm_scene_reap_orphaned_windows(wm_state_t *state)
 {
     if (!state) return;
@@ -450,9 +420,9 @@ void wm_scene_reap_orphaned_windows(wm_state_t *state)
         process_info_t owner;
         bool gone = get_process_info(window->owner_pid, &owner) < 0 ||
                     owner.pid != window->owner_pid ||
-                    owner.state == 0u /* unused */ ||
-                    owner.state == 3u /* dead */ ||
-                    owner.state == 5u /* zombie */ ||
+                    owner.state == 0u   ||
+                    owner.state == 3u   ||
+                    owner.state == 5u   ||
                     (window->owner_name[0] != '\0' &&
                      strncmp(owner.name, window->owner_name,
                              sizeof(window->owner_name)) != 0);
@@ -469,9 +439,7 @@ void wm_scene_destroy_window(wm_state_t *state, uint32_t id)
     if (!window || window->close_requested) return;
     if (window->owner_handles_close && !window->owner_destroying &&
         window->owner_pid > 0) {
-        /* The owner decides: it may ask the program inside to close, which
-         * may in turn ask the user whether to save. It destroys the window
-         * itself once that has happened. */
+
         wm_msg_header_t request = {
             .type = WM_CLOSE_REQUESTED,
             .request_id = 0u,
@@ -495,9 +463,6 @@ bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
     uint32_t max_height = wm_max_u32(state->compositor.framebuffer_height * 2u, 4096u);
     if (frame.w > max_width) frame.w = max_width;
     if (frame.h > max_height) frame.h = max_height;
-    /* Deliberately not fitted to the work area: this is the explicit
-     * move/resize path, and a window the user has dragged half off the edge
-     * is where the user put it. */
 
     bool size_changed = frame.w != window->frame.w || frame.h != window->frame.h;
 
@@ -508,11 +473,7 @@ bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
     wm_region_reset(&window->damage);
     wm_region_add_full(&window->damage);
     wm_window_mark_visual_damage(state, window);
-    /* allocate_surface() replaced the shared-memory object the owner mapped:
-     * its handle is closed and the surface the compositor now reads from is a
-     * different one. A client that is not told keeps drawing into the buffer
-     * it mapped at creation time and its window stops updating for good, so
-     * this is the one part of a resize the owner must hear about. */
+
     if (size_changed && window->owner_pid > 0) {
         wm_window_resized_t resized = {
             .header = {
@@ -537,8 +498,6 @@ void wm_scene_show(wm_state_t *state, wm_window_t *window)
     wm_animation_start(state, window, WM_TRANSITION_SHOW, WM_ANIM_SHOW_MS);
 }
 
-/* A window goes down with its family: minimizing a dialog minimizes the
- * window it belongs to, and that window takes all of its dialogs along. */
 void wm_scene_minimize(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window || window->minimized) return;
@@ -553,8 +512,7 @@ void wm_scene_minimize(wm_state_t *state, wm_window_t *window)
             continue;
         wm_animation_start(state, member, WM_TRANSITION_MINIMIZE, WM_ANIM_HIDE_MS);
     }
-    /* After the transitions have started: wm_scene_focus_next() passes over
-     * a window on its way down, so no member of the family takes it. */
+
     if (had_focus) wm_scene_focus_next(state, 0u);
 }
 
@@ -588,8 +546,6 @@ static void raise_one(wm_state_t *state, wm_window_t *window)
     wm_window_mark_frame_damage(state, window);
 }
 
-/* Bring the dialogs of `parent` (and theirs) above it, keeping their
- * order among themselves. */
 static void raise_children(wm_state_t *state, const wm_window_t *parent,
                            uint32_t depth)
 {
@@ -610,8 +566,6 @@ static void raise_children(wm_state_t *state, const wm_window_t *parent,
     }
 }
 
-/* Raising any member raises the whole family, parent first and dialogs
- * above it; the window asked for ends up on top of its siblings. */
 void wm_scene_raise(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window) return;
@@ -627,7 +581,7 @@ void wm_scene_raise(wm_state_t *state, wm_window_t *window)
 void wm_scene_focus(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window || window->close_requested) return;
-    /* A window with a modal dialog open hands the focus on to the dialog. */
+
     window = wm_scene_input_target(state, window);
     wm_window_t *old = wm_scene_find(&state->scene, state->scene.focused_id);
     if (old == window) return;
@@ -688,22 +642,22 @@ bool wm_scene_set_parent(wm_state_t *state, wm_window_t *window,
 {
     if (!state || !window) return false;
     if (parent) {
-        /* Not under itself, directly or through its own dialogs. */
+
         uint32_t depth = 0u;
         for (wm_window_t *p = parent; p; p = wm_scene_parent(state, p)) {
             if (p == window || ++depth > WM_MAX_WINDOWS) return false;
         }
     }
-    wm_window_mark_frame_damage(state, window);  /* the taskbar entry too */
+    wm_window_mark_frame_damage(state, window);
     window->parent_id = parent ? parent->id : 0u;
     window->modal = parent != NULL && (flags & WM_PARENT_MODAL) != 0u;
     window->fixed_size = (flags & WM_PARENT_FIXED_SIZE) != 0u;
     if (parent) {
-        /* A dialog is neither maximized nor snapped. */
+
         window->maximized = false;
         center_on_parent(state, window, parent);
         wm_scene_raise(state, window);
-        /* A modal dialog takes the focus from the family it now blocks. */
+
         wm_window_t *focused = wm_scene_find(&state->scene, state->scene.focused_id);
         if (focused && wm_scene_input_target(state, focused) != focused)
             wm_scene_focus(state, focused);
@@ -712,18 +666,6 @@ bool wm_scene_set_parent(wm_state_t *state, wm_window_t *window,
     return true;
 }
 
-/*
- * "System" means chrome: no decoration and no taskbar entry, for a surface
- * that is not an application window -- the Wayland session's output is the
- * one thing in the tree that is.
- *
- * It does NOT mean unreachable. This used to push such a window onto the
- * panel layer and refuse it focus, which pinned it above every application
- * and, because the compositor only routes input to the focused window, cut
- * it off from the keyboard and mouse entirely: a hosted Wayland session
- * came up visible and dead. A system window stacks and focuses like any
- * other; it just is not drawn a frame or listed on the bar.
- */
 void wm_scene_set_system(wm_state_t *state, wm_window_t *window, bool system)
 {
     if (!state || !window || window->is_system == system) return;
@@ -765,14 +707,12 @@ static wm_hit_zone_t window_zone(const wm_state_t *state,
     if (top_edge) return WM_HIT_RESIZE_TOP;
     if (bottom_edge) return WM_HIT_RESIZE_BOTTOM;
     if (local_y < (int32_t)state->theme.title_height) {
-        /* The controls are wherever the decoration paints them -- both
-         * sides ask wm_decoration_title_button_rect(), so a button cannot
-         * end up drawn in one place and clicked in another. */
+
         wm_rect_t bar = {window->frame.x, window->frame.y, window->frame.w,
                          state->theme.title_height};
         uint32_t buttons = wm_decoration_title_button_count(window);
         if (wm_decoration_has_title_buttons(bar.w, buttons)) {
-            /* In wm_title_button_t order: a dialog has the first only. */
+
             static const struct {
                 wm_title_button_t button;
                 wm_hit_zone_t zone;
@@ -821,4 +761,3 @@ void wm_window_damage_content(wm_state_t *state, wm_window_t *window, wm_rect_t 
     wm_region_add(&window->damage, clipped, content_bounds(window));
     mark_content_damage_on_screen(state, window, clipped);
 }
-

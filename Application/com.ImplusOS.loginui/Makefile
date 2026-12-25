@@ -9,9 +9,6 @@ ELF      := $(BUILD_DIR)/$(APP_NAME).ELF
 APP_SRC := $(shell find $(SRC_DIR) -name '*.c')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
-# The login screen draws with the window manager's own rasteriser, font
-# renderer (FreeType), icons and theme, so that it looks like the desktop
-# it leads to. Those sources are compiled in from the WM's tree.
 WM_DIR := ../com.ImplusOS.windowmanager
 WM_SRC := Compositor/WM_Raster.c Compositor/WM_Damage.c Font/WM_Font.c \
           UI/WM_Icons.c Theme/WM_Theme.c

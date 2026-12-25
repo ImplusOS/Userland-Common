@@ -5,13 +5,6 @@
 
 #include <stddef.h>
 
-/*
- * Icons are external Material Design assets, pre-rendered to anti-aliased
- * white RGBA PNGs by Tools/fetch_icons.sh into Resource/Icons/md/. They are
- * loaded once and tinted at blit time (the source is white, so the tint is
- * just the requested RGB with alpha = source_coverage * tint_alpha).
- */
-
 #define ICON_DIR "/Userland/com.ImplusOS.windowmanager/Resource/Icons/md/"
 
 static const char *const k_icon_file[] = {
@@ -64,10 +57,9 @@ static const icon_cache_t *icon_get(wm_icon_kind_t kind)
     return c->px ? c : NULL;
 }
 
-/* bilinear sample of the source alpha channel; u_fp,v_fp are .16 in [0,65536) */
 static uint32_t sample_a(const icon_cache_t *ic, uint32_t u_fp, uint32_t v_fp)
 {
-    uint32_t fx = (uint32_t)(((uint64_t)u_fp * (ic->w - 1u)) >> 0);   /* pixel .16 */
+    uint32_t fx = (uint32_t)(((uint64_t)u_fp * (ic->w - 1u)) >> 0);
     uint32_t fy = (uint32_t)(((uint64_t)v_fp * (ic->h - 1u)) >> 0);
     uint32_t x0 = fx >> 16, y0 = fy >> 16;
     uint32_t x1 = x0 + 1u < ic->w ? x0 + 1u : x0;
@@ -132,7 +124,7 @@ void wm_icon_draw_cursor(wm_canvas_t *canvas, int32_t x, int32_t y,
         if (g_cursor.px) {
             uint32_t h = 22u;
             uint32_t w = g_cursor.h ? (g_cursor.w * h / g_cursor.h) : h;
-            /* dark halo, then white body */
+
             static const int8_t off[8][2] =
                 { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} };
             for (int i = 0; i < 8; ++i)
@@ -141,7 +133,7 @@ void wm_icon_draw_cursor(wm_canvas_t *canvas, int32_t x, int32_t y,
             blit_tinted(canvas, (wm_rect_t){x, y, w, h}, &g_cursor, fill);
             return;
         }
-        /* asset missing -> simple triangle fallback */
+
         for (int32_t r = 0; r < 18; ++r)
             for (int32_t c = 0; c <= r && c < 12; ++c)
                 wm_canvas_put(canvas, x + c, y + r, (c == r) ? edge : fill);
@@ -180,11 +172,7 @@ int32_t wm_icon_kind_from_name(const char *name)
         {"preferences-desktop",         WM_ICON_SETTINGS},
         {"utilities-system-monitor",    WM_ICON_MEMORY},
         {"system-monitor",              WM_ICON_MEMORY},
-        /* A browser is not a network indicator. These used to map to the
-         * Wi-Fi glyph, which is why Chromium sat in the Start menu wearing
-         * one. Nothing in the drawn set is a browser, so they fall through
-         * to whatever icon file the entry names -- which for Chromium is
-         * its own product logo, in Resource/Icons/Apps. */
+
         {"network-wireless",            WM_ICON_WIFI},
         {"network-workgroup",           WM_ICON_WIFI},
         {"multimedia-volume-control",   WM_ICON_VOLUME},

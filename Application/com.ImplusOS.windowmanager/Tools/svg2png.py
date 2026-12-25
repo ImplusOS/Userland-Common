@@ -15,8 +15,6 @@ No third-party deps -- PNG is emitted with the stdlib zlib.
 """
 import sys, re, math, zlib, struct
 
-# ---------------------------------------------------------------- path parse
-
 _TOK = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|-?\d*\.?\d+(?:[eE][-+]?\d+)?")
 
 def parse_path(d):
@@ -28,7 +26,7 @@ def parse_path(d):
     subpaths = []
     cur = []
     x = y = sx = sy = 0.0
-    px = py = 0.0          # last control point for S/T
+    px = py = 0.0
     cmd = None
     prev_cmd = None
     while i < len(toks):
@@ -36,7 +34,7 @@ def parse_path(d):
         if re.match(r"[A-Za-z]", t):
             cmd = t; i += 1
         else:
-            # implicit repeat of previous command (M->L, m->l)
+
             cmd = prev_cmd
             if cmd == 'M': cmd = 'L'
             elif cmd == 'm': cmd = 'l'
@@ -149,8 +147,6 @@ def _arc(out, x0, y0, rx, ry, phi_deg, laf, sf, x, y, n=24):
         ey = sinp * rx * math.cos(th) + cosp * ry * math.sin(th) + cy
         out.append((ex, ey))
 
-# ---------------------------------------------------------------- rasterise
-
 def winding(subpaths, x, y):
     w = 0
     for sp in subpaths:
@@ -191,8 +187,6 @@ def rasterise(paths, vb, size, ss=4):
             out[o + 3] = a
     return bytes(out), W, H
 
-# ---------------------------------------------------------------- PNG
-
 def write_png(path, data, w, h):
     def chunk(tag, payload):
         return (struct.pack(">I", len(payload)) + tag + payload +
@@ -207,8 +201,6 @@ def write_png(path, data, w, h):
     png += chunk(b"IEND", b"")
     with open(path, "wb") as f:
         f.write(png)
-
-# ---------------------------------------------------------------- main
 
 def main():
     src, dst = sys.argv[1], sys.argv[2]

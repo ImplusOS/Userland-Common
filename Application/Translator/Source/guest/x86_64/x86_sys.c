@@ -1,22 +1,13 @@
-/*
- * The x86_64 guest's interface to the rest of the translator: its
- * descriptor, CPUID, the system call front end (the canonical ABI is the
- * x86_64 one, so a call goes through as it is), signal frames in the
- * x86_64 rt_sigframe layout, arch_prctl and the state of a cloned thread.
- */
-
 #include "jit.h"
 #include "x86_ops.h"
 #include "x86.h"
 #include "host.h"
 
-/* CPUID.1:EDX -- FPU TSC MSR PSE PAE CX8 APIC SEP PGE CMOV PAT CLFSH MMX
- * FXSR SSE SSE2. Linux reports this word as AT_HWCAP. */
 #define X86_CPUID1_EDX 0x0789AB79u
 
 const xl_guest_desc_t g_xl_guest = {
     .name = "x86_64",
-    .elf_machine = 62,          /* EM_X86_64 */
+    .elf_machine = 62,
     .platform = "x86_64",
     .hwcap = X86_CPUID1_EDX,
     .hwcap2 = 0,
@@ -25,8 +16,6 @@ const xl_guest_desc_t g_xl_guest = {
     .lib_path = "/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib",
 };
 
-/* ---- CPUID ------------------------------------------------------------------ */
-
 static void cpuid_str(const char *s, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
 {
     uint32_t w[4] = { 0, 0, 0, 0 };
@@ -34,10 +23,6 @@ static void cpuid_str(const char *s, uint32_t *a, uint32_t *b, uint32_t *c, uint
     *a = w[0]; *b = w[1]; *c = w[2]; *d = w[3];
 }
 
-/* AES-NI and PCLMULQDQ: the JIT runs them as the host's AES and PMULL
- * instructions, so they are reported only when the host has those. The
- * interpreter's forms are references: code that went by them would be
- * slower than the software AES it picks when they are absent. */
 bool x86_host_aes(void)
 {
 #if defined(__aarch64__)
@@ -48,11 +33,6 @@ bool x86_host_aes(void)
 #endif
 }
 
-/* CPUID.1:ECX: SSE3 and SSSE3, AES-NI and PCLMULQDQ when the host can run
- * them (above). Not SSE4.x: those are the next level up and run only
- * through the interpreter (the inserts and extracts AES-NI code relies on).
- * XL_NOSSSE3=1 reports SSE3 alone, as before SSSE3 was implemented -- for
- * telling a program's SSSE3 path from the translator's. */
 static uint32_t cpuid1_ecx(void)
 {
     static uint32_t ecx;
@@ -60,22 +40,21 @@ static uint32_t cpuid1_ecx(void)
     if (v != 0u) {
         return v;
     }
-    v = 1u;                                     /* SSE3 */
+    v = 1u;
     bool base = false;
     for (char **p = g_xl_envp; p != NULL && *p != NULL; ++p) {
         if (strcmp(*p, "XL_NOSSSE3=1") == 0) base = true;
     }
     if (!base) {
-        v |= 1u << 9;                           /* SSSE3 */
+        v |= 1u << 9;
         if (x86_host_aes()) {
-            v |= (1u << 1) | (1u << 25);        /* PCLMULQDQ, AES */
+            v |= (1u << 1) | (1u << 25);
         }
     }
     __atomic_store_n(&ecx, v, __ATOMIC_RELAXED);
     return v;
 }
 
-/* deterministic cache parameters (leaf 4) */
 static void cache_leaf(unsigned type, unsigned level, unsigned ways, unsigned size_kb,
                        unsigned sharing, uint32_t *a, uint32_t *b, uint32_t *c)
 {
@@ -94,23 +73,19 @@ void x86_cpuid(x86cpu_t *c)
     switch (leaf) {
     case 0:
         a = 7;
-        b = 0x756E6547u;    /* "GenuineIntel" */
+        b = 0x756E6547u;
         d = 0x49656E69u;
         cx = 0x6C65746Eu;
         break;
     case 1:
-        /* Family 6, model 0x2C: Westmere, which has the features reported
-         * (and SSE4.x) but not AVX. glibc tunes by the model, and for this
-         * one -- not for an AVX-less Sandy Bridge -- it keeps the plain
-         * unaligned-SSE2 memcpy that runs best here rather than the SSSE3 one
-         * (PALIGNR loops) that a CPU with SSSE3 would otherwise get. */
+
         a = 0x000206C2u;
-        b = 0x00010800u;    /* 64-byte CLFLUSH line, 1 logical processor */
+        b = 0x00010800u;
         cx = cpuid1_ecx();
         d = X86_CPUID1_EDX;
         break;
     case 2:
-        a = 0x0000FF01u;    /* "see leaf 4" */
+        a = 0x0000FF01u;
         break;
     case 4:
         switch (sub) {
@@ -125,8 +100,8 @@ void x86_cpuid(x86cpu_t *c)
         a = 0x80000008u;
         break;
     case 0x80000001u:
-        cx = 1u;                                    /* LAHF/SAHF */
-        d = (1u << 11) | (1u << 20) | (1u << 29);   /* SYSCALL, NX, LM */
+        cx = 1u;
+        d = (1u << 11) | (1u << 20) | (1u << 29);
         break;
     case 0x80000002u: case 0x80000003u: case 0x80000004u:
         cpuid_str(brand + 16u * (leaf - 0x80000002u), &a, &b, &cx, &d);
@@ -145,8 +120,6 @@ void x86_cpuid(x86cpu_t *c)
     c->r[RCX] = cx;
     c->r[RDX] = d;
 }
-
-/* ---- CPU state ------------------------------------------------------------------- */
 
 void guest_cpu_init(gthread_t *t, uint64_t pc, uint64_t sp)
 {
@@ -167,18 +140,13 @@ void guest_thread_enter(gthread_t *t)
 
 uint64_t guest_pc(gthread_t *t) { return X86(t)->rip; }
 
-/* A fault in 32-bit (WoW64) code: the first few per thread are logged --
- * Windows code catches its own access violations, so a fault an
- * interpreter bug caused would otherwise go unseen. */
 void guest_fault_note(gthread_t *t)
 {
     x86cpu_t *c = X86(t);
     if (t->wow_faults >= 16u) {
         return;
     }
-    /* Always for 32-bit code; for 64-bit code only with XL_FAULT_LOG=1, and
-     * then only a near-NULL access -- the faults a program handles itself
-     * (Wine's guard pages, write watches) are elsewhere and would bury it. */
+
     if (!c->mode32 && (!g_xl_fault_log || t->fault_addr >= 0x10000u)) {
         return;
     }
@@ -214,13 +182,6 @@ void guest_dump(gthread_t *t)
            c->mode32 ? X86_CS32 : X86_CS64);
 }
 
-/* XL_DUMP: one thread's state for a stall report. A thread blocked in a
- * system call is in 64-bit code, so the 64-bit registers say which call
- * (rax) on what (rdi, rsi, rdx, r10); a WoW64 thread also gets the 32-bit
- * stack it left at its last switch out of 32-bit code -- the return
- * addresses into the Windows code that made the call. Stack words are read
- * only between sp and the frame-pointer chain's end: that much of a stack
- * is always mapped. */
 static void dump_words(uint64_t sp, int size, int count)
 {
     char line[160];
@@ -316,17 +277,15 @@ long guest_arch_syscall(gthread_t *t, long nr, uint64_t a[6])
     x86cpu_t *c = X86(t);
     (void)nr;
     switch (a[0]) {
-    /* as on Linux, setting a base this way leaves a null selector behind */
-    case 0x1001: c->gs_base = a[1]; c->gs_sel = 0; return 0;        /* ARCH_SET_GS */
-    case 0x1002: c->fs_base = a[1]; c->fs_sel = 0; return 0;        /* ARCH_SET_FS */
-    case 0x1003: mwr(a[1], 8, c->fs_base); return 0;                /* ARCH_GET_FS */
-    case 0x1004: mwr(a[1], 8, c->gs_base); return 0;                /* ARCH_GET_GS */
-    case 0x1011: return 1;                                          /* ARCH_GET_CPUID */
+
+    case 0x1001: c->gs_base = a[1]; c->gs_sel = 0; return 0;
+    case 0x1002: c->fs_base = a[1]; c->fs_sel = 0; return 0;
+    case 0x1003: mwr(a[1], 8, c->fs_base); return 0;
+    case 0x1004: mwr(a[1], 8, c->gs_base); return 0;
+    case 0x1011: return 1;
     default: return -XL_EINVAL;
     }
 }
-
-/* ---- system calls ------------------------------------------------------------------ */
 
 void guest_syscall(gthread_t *t)
 {
@@ -335,7 +294,7 @@ void guest_syscall(gthread_t *t)
     uint64_t a[6] = { c->r[RDI], c->r[RSI], c->r[RDX], c->r[R10], c->r[R8], c->r[R9] };
     long r = xl_syscall(t, nr, a);
     if (r == XL_ERESTART) {
-        c->rip -= 2;            /* back onto the SYSCALL; RAX still holds nr */
+        c->rip -= 2;
         return;
     }
     if (r == XL_EJUSTRETURN) {
@@ -344,11 +303,6 @@ void guest_syscall(gthread_t *t)
     c->r[RAX] = (uint64_t)r;
 }
 
-/* ---- signal frames ------------------------------------------------------------------- */
-
-/* struct rt_sigframe (arch/x86/include/asm/sigframe.h):
- *   char *pretcode; struct ucontext uc; struct siginfo info;
- * struct ucontext: flags, link, stack_t (24), sigcontext (256), sigmask (8). */
 #define UC_OFF        8u
 #define UC_STACK      16u
 #define UC_MCONTEXT   40u
@@ -357,7 +311,6 @@ void guest_syscall(gthread_t *t)
 #define INFO_OFF      (UC_OFF + UC_SIZE)
 #define FRAME_SIZE    (INFO_OFF + 128u)
 
-/* sigcontext slots (u64) */
 enum { SC_R8, SC_R9, SC_R10, SC_R11, SC_R12, SC_R13, SC_R14, SC_R15, SC_RDI, SC_RSI,
        SC_RBP, SC_RBX, SC_RDX, SC_RAX, SC_RCX, SC_RSP, SC_RIP, SC_EFLAGS, SC_SEGS,
        SC_ERR, SC_TRAPNO, SC_OLDMASK, SC_CR2, SC_FPSTATE };
@@ -382,7 +335,7 @@ bool guest_signal_setup(gthread_t *t, int sig, const xl_siginfo_t *info,
 {
     x86cpu_t *c = X86(t);
     const uint64_t old_sp = c->r[RSP];
-    uint64_t sp = old_sp - 128u;    /* the red zone */
+    uint64_t sp = old_sp - 128u;
     uint64_t top = xl_signal_frame_top(t, sig, act->flags, sp);
     const bool on_alt = top != sp || xl_signal_on_altstack(t, old_sp);
     sp = top;
@@ -416,9 +369,7 @@ bool guest_signal_setup(gthread_t *t, int sig, const xl_siginfo_t *info,
     sc[SC_RDX] = c->r[RDX]; sc[SC_RAX] = c->r[RAX]; sc[SC_RCX] = c->r[RCX];
     sc[SC_RSP] = old_sp;    sc[SC_RIP] = c->rip;
     sc[SC_EFLAGS] = x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH) | 0x202u;
-    /* cs, gs, fs, ss. A signal in 32-bit code (WoW64) reports CS 0x23 --
-     * how Wine's handlers tell -- and the handler runs as 64-bit code; FS
-     * and its base stay as they are, as on Linux. */
+
     sc[SC_SEGS] = (c->mode32 ? X86_CS32 : X86_CS64) | ((uint64_t)c->gs_sel << 16) |
                   ((uint64_t)c->fs_sel << 32) | ((uint64_t)X86_DS32 << 48);
     if (c->mode32) {
@@ -470,8 +421,7 @@ long guest_rt_sigreturn(gthread_t *t)
     c->r[RDX] = sc[SC_RDX]; c->r[RAX] = sc[SC_RAX]; c->r[RCX] = sc[SC_RCX];
     c->r[RSP] = sc[SC_RSP];
     c->rip = sc[SC_RIP];
-    /* back to the code segment the frame names (Linux restores CS from it,
-     * not FS or GS: a handler that wants FS reloads it itself, as Wine's do) */
+
     if ((sc[SC_SEGS] & 0xFFFFu) == X86_CS32) {
         c->mode32 = 1;
         c->rip = (uint32_t)c->rip;

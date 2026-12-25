@@ -18,7 +18,6 @@
 #include "Crypto/Crypto.h"
 #include <Identifier/Identifier.h>
 
-
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #define STBTT_malloc(x,u)  ((void)(u),malloc(x))
@@ -81,18 +80,6 @@ static int32_t spawn_with_fallbacks(const char *const *paths, uint32_t path_coun
     return -1;
 }
 
-/*
- * Bring-up / unattended autostart.
- *
- * /Userland/autostart.list holds one ELF path per line ('#' comments and blank
- * lines ignored). Init spawns each after the session owner is up. It exists so
- * a headless QEMU run can exercise a GUI-less program (the Chromium launcher,
- * say) without anyone clicking the window manager's launcher, and so an image
- * can be built that boots straight into one app.
- *
- * The file is absent from the default image, so this is a no-op unless an
- * image was mastered with AUTOSTART= set (see the top-level Makefile).
- */
 #define AUTOSTART_LIST_PATH "/Userland/autostart.list"
 
 static void run_autostart_list(void)
@@ -106,18 +93,13 @@ static void run_autostart_list(void)
     int32_t fd = file_open(AUTOSTART_LIST_PATH, 0);
     if (fd < 0) return;
 
-    /* Wait for the window manager before spawning anything. An autostarted app
-     * that wants a window has to find one -- the X11 launchers in particular
-     * fall back to letting Xorg scan out to the panel directly when there is
-     * no compositor to host them, and then the two draw over each other. The
-     * bound is a timeout, not a delay: it ends as soon as the WM registers. */
     for (int i = 0; i < 500; ++i) {
         if (window_get_wm_pid() >= 0) break;
         sleep_ms(20);
     }
 
     char buf[8192];
-    int64_t n = file_read(fd, buf, (uint64_t)st.size);   /* < sizeof(buf) */
+    int64_t n = file_read(fd, buf, (uint64_t)st.size);
     file_close(fd);
     if (n <= 0) return;
     buf[n] = '\0';
@@ -129,7 +111,6 @@ static void run_autostart_list(void)
         char terminator = *nl;
         *nl = '\0';
 
-        /* trim leading blanks */
         while (*line == ' ' || *line == '\t') line++;
         if (*line != '\0' && *line != '#') {
             serial_write_string("[autostart] ");
@@ -1012,37 +993,11 @@ static bool run_user_login_flow(char *current_username, size_t current_username_
     return user_login_authenticate(current_username, current_username_size);
 }
 
-/* ---- first-screen intro transition ---------------------------------------
- *
- * The other half of the kernel's hand-off animation (Kernel/Source/Boot/
- * BootAnim.c): the kernel leaves the panel black after pushing its own boot
- * screen out to 150%, and this picks the motion up where that left off. The
- * composed first screen is copied, then two animations play together on one
- * ease-in-out curve:
- *
- *   1. scale   50% -> 100%  (about the screen centre)
- *   2. opacity  0% -> 100%
- *
- * so the screen appears to come towards the viewer as it resolves out of the
- * black the kernel handed over.
- *
- * This replaces the old fade_in(): that one stepped a fixed number of frames
- * on a linear ramp, multiplied every channel by a float per pixel, and -- the
- * visible part -- was called after the finished screen had already been
- * presented, so the fade started with a full-brightness flash. The opacity is
- * now a 256-entry table rebuilt once per frame (three lookups per pixel, no
- * float, consistent rounding across the whole frame), the curve is the same
- * ease-in-out the kernel half uses, and the first thing presented is the
- * fully transparent frame.
- */
-
 #define INTRO_DURATION_MS       420u
 #define INTRO_FRAME_MS          16u
-#define INTRO_SCALE_START_Q16   32768u  /* 0.5 in Q16 */
+#define INTRO_SCALE_START_Q16   32768u
 #define INTRO_Q16_ONE           65536u
 
-/* Cubic ease-in-out, Q16 in / Q16 out: 4t^3 below the midpoint, 1-4(1-t)^3
- * above it. 64-bit intermediates so the cubing cannot overflow. */
 static uint32_t intro_ease_in_out(uint32_t t_q16) {
     if (t_q16 >= INTRO_Q16_ONE) return INTRO_Q16_ONE;
 
@@ -1062,17 +1017,6 @@ static void intro_build_alpha_lut(uint8_t lut[256], uint32_t alpha) {
     }
 }
 
-/* Draw the captured screen scaled about the centre and dimmed to alpha/255.
- *
- * Nearest-neighbour: the source is only ever minified here, and the frames
- * where that drops pixels are the early ones, which are also the dim ones --
- * by the time the opacity is up the scale is back at 1:1 and the sampling is
- * exact. Anything filtered costs several texel fetches per pixel, which at
- * panel resolution would cost frames rather than quality.
- *
- * Whatever falls outside the source is left black rather than clamped to the
- * edge pixel, so the shrunken screen sits on the kernel's black panel instead
- * of smearing its border across it. */
 static void intro_draw_frame(uint32_t *fb,
                              const uint32_t *snapshot,
                              int32_t *x_map,
@@ -1134,9 +1078,6 @@ static void intro_draw_frame(uint32_t *fb,
     }
 }
 
-/* Copy the screen as composed, then play it back in from 50% / fully
- * transparent. Driven by the clock, not by a frame counter, so a panel too
- * large to redraw at 60 Hz loses frames instead of stretching the boot. */
 static void intro_transition(uint32_t duration_ms) {
     uint32_t width  = get_display_width();
     uint32_t height = get_display_height();
@@ -1195,9 +1136,6 @@ static void intro_transition(uint32_t duration_ms) {
         }
     }
 
-    /* Land on the untouched copy: the last eased step is 1.0, but round-trip
-     * through the scaler is not bit-exact, and this is the image every app
-     * spawned next draws on top of. */
     memcpy(fb, g_fb_snapshot, (size_t)pixels * sizeof(uint32_t));
     draw_present();
 
@@ -1242,9 +1180,7 @@ static void serial_write_dec(uint32_t value)
 int Enable_Login = false;
 
 void _start(void) {
-    /* System services first. Address configuration is the DHCP client's
-     * (the kernel only starts the stack on its static address), and the
-     * sooner it runs the sooner the lease and /etc/resolv.conf are there. */
+
     static const char *const dhcp_paths[] = {
         "/Userland/com.ImplusOS.dhcpclient/com.ImplusOS.dhcpclient.ELF",
     };
@@ -1299,10 +1235,6 @@ void _start(void) {
     snprintf(boot_msg, sizeof(boot_msg), "今回は、%d回目の起動です。", boot_count);
     draw_text_centered(boot_msg, 100, 25.0f, 0xFFFFFF);
 
-    /* The first screen is composed but deliberately not presented yet: the
-     * transition copies it and presents the 50% / fully transparent frame
-     * first, so it grows out of the black panel the kernel handed over
-     * instead of flashing at full size and then fading up. */
     intro_transition(INTRO_DURATION_MS);
 
     static const char *const login_paths[] = {

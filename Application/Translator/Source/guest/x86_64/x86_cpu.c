@@ -1,20 +1,6 @@
-/*
- * x86_64 interpreter: prefixes, ModRM, the integer instruction set, the
- * lazily computed arithmetic flags, and the run loop.
- *
- * One instruction at a time, straight from guest memory (no decode cache:
- * code the guest writes or maps later needs no invalidation). cpu->rip
- * still holds the instruction's address until the instruction completes,
- * so a fault anywhere inside it (xl_fault_resume) is reported at the
- * instruction, as the CPU would. Memory is written before registers where
- * an instruction does both.
- */
-
 #include "x86.h"
 #include "x86_ops.h"
 #include "host.h"
-
-/* ---- flags ------------------------------------------------------------ */
 
 uint64_t x86_get_flags(x86cpu_t *c)
 {
@@ -75,7 +61,7 @@ uint64_t x86_get_flags(x86cpu_t *c)
     case CC_MUL:
         cf = of = b != 0u;
         break;
-    case CC_SHLD:       /* the JIT's SHLD/SHRD; OF is the sign change, as below */
+    case CC_SHLD:
         cf = (a >> (bits - b)) & 1u;
         of = ((r ^ a) & sign) != 0u;
         break;
@@ -95,8 +81,6 @@ void x86_set_flags(x86cpu_t *c, uint64_t f)
     c->eflags = (c->eflags & ~(uint64_t)F_ARITH) | (f & F_ARITH);
     c->cc_op = CC_EFLAGS;
 }
-
-/* ---- decoding ---------------------------------------------------------- */
 
 void x86_modrm(insn_t *i)
 {
@@ -129,7 +113,7 @@ void x86_modrm(insn_t *i)
             i->ea_base = (int8_t)(base | (REX_B(i) ? 8u : 0u));
         }
     } else if (rm == 5 && i->mod == 0) {
-        /* RIP-relative in 64-bit code, an absolute disp32 in 32-bit code */
+
         i->riprel = i->m32 ? 0u : 1u;
         i->ea_disp = (int32_t)fetch32(i);
         return;
@@ -176,10 +160,7 @@ uint64_t x86_ea(insn_t *i)
 
 int x86_fault(insn_t *i, int sig, int code, uint64_t addr)
 {
-    /* What 32-bit (WoW64) code trips over is worth a line: Windows programs
-     * catch their own exceptions, so an instruction this interpreter gets
-     * wrong would otherwise only show as a failure much later. The first
-     * few per thread, with the bytes. */
+
     if (i->m32 && i->t->wow_faults < 16u) {
         const uint8_t *p = (const uint8_t *)(uintptr_t)i->start;
         ++i->t->wow_faults;
@@ -189,8 +170,6 @@ int x86_fault(insn_t *i, int sig, int code, uint64_t addr)
     xl_signal_raise_sync(i->t, sig, code, addr);
     return XL_EV_SIGNAL;
 }
-
-/* ---- registers and operands --------------------------------------------- */
 
 static inline uint64_t getreg(insn_t *i, int r, int sz)
 {
@@ -204,7 +183,7 @@ static inline void setreg(insn_t *i, int r, int sz, uint64_t v)
 
 typedef struct {
     uint64_t addr;
-    int reg;        /* >= 0: a register */
+    int reg;
 } loc_t;
 
 static inline loc_t rm_loc(insn_t *i)
@@ -239,7 +218,7 @@ static inline uint64_t fetch_imm(insn_t *i, int sz)
     switch (sz) {
     case 1: return (uint64_t)(int64_t)(int8_t)fetch8(i);
     case 2: return (uint64_t)(int64_t)(int16_t)fetch16(i);
-    default: return (uint64_t)(int64_t)(int32_t)fetch32(i);   /* Iz */
+    default: return (uint64_t)(int64_t)(int32_t)fetch32(i);
     }
 }
 
@@ -264,13 +243,10 @@ static inline int stack_sz(insn_t *i)
     return i->p66 ? 2 : (i->m32 ? 4 : 8);
 }
 
-/* the size of a near return address / branch target */
 static inline int ip_sz(insn_t *i)
 {
     return i->m32 ? 4 : 8;
 }
-
-/* ---- atomics for LOCK-prefixed and implicitly locked instructions -------- */
 
 static xl_lock_t g_misaligned_atomic;
 
@@ -334,9 +310,6 @@ static uint64_t xchg_mem(uint64_t addr, int sz, uint64_t v)
     return old;
 }
 
-/* ---- ALU ----------------------------------------------------------------- */
-
-/* Read-modify-write of an ALU op on `l`, atomically under LOCK. */
 static void alu_rmw(insn_t *i, const loc_t *l, int op, int sz, uint64_t b)
 {
     x86cpu_t *c = i->c;
@@ -368,7 +341,7 @@ uint64_t x86_shift(x86cpu_t *c, int kind, int sz, uint64_t v, unsigned count)
     }
     uint64_t r;
     switch (kind) {
-    case 0: case 1: {   /* ROL, ROR */
+    case 0: case 1: {
         unsigned n = count % bits;
         if (kind == 0) {
             r = n == 0u ? v : ((v << n) | (v >> (bits - n))) & m;
@@ -387,7 +360,7 @@ uint64_t x86_shift(x86cpu_t *c, int kind, int sz, uint64_t v, unsigned count)
         x86_set_flags(c, f | (cf ? F_CF : 0u) | (of ? F_OF : 0u));
         return r;
     }
-    case 2: case 3: {   /* RCL, RCR */
+    case 2: case 3: {
         unsigned n = sz < 4 ? count % (bits + 1u) : count;
         uint64_t f = x86_get_flags(c);
         uint64_t cf = f & F_CF;
@@ -414,22 +387,20 @@ uint64_t x86_shift(x86cpu_t *c, int kind, int sz, uint64_t v, unsigned count)
         x86_set_flags(c, f | (cf ? F_CF : 0u) | (of ? F_OF : 0u));
         return r;
     }
-    case 4: case 6:     /* SHL/SAL */
+    case 4: case 6:
         r = count >= 64u ? 0u : (v << count) & m;
         setcc(c, CC_SHL, sz, v, count, r);
         return r;
-    case 5:             /* SHR */
+    case 5:
         r = count >= 64u ? 0u : v >> count;
         setcc(c, CC_SHR, sz, v, count, r);
         return r;
-    default:            /* SAR */
+    default:
         r = (uint64_t)(sx(v, sz) >> (count > 63u ? 63u : count)) & m;
         setcc(c, CC_SAR, sz, v, count, r);
         return r;
     }
 }
-
-/* ---- string instructions --------------------------------------------------- */
 
 static int string_op(insn_t *i, uint8_t op)
 {
@@ -448,7 +419,7 @@ static int string_op(insn_t *i, uint8_t op)
         return 0;
     }
     switch (base) {
-    case 0xA4: /* MOVS */
+    case 0xA4:
         if (!down && cnt > 1u) {
             uint64_t n = cnt * (uint64_t)sz;
             uint64_t s = sbase + si;
@@ -468,7 +439,7 @@ static int string_op(insn_t *i, uint8_t op)
             --cnt;
         }
         break;
-    case 0xAA: { /* STOS */
+    case 0xAA: {
         uint64_t v = c->r[RAX] & szmask(sz);
         if (!down && sz == 1 && cnt > 1u) {
             if (XL_UNLIKELY(g_xl_mt)) X86_STORE_FENCE();
@@ -484,15 +455,15 @@ static int string_op(insn_t *i, uint8_t op)
         }
         break;
     }
-    case 0xAC: /* LODS */
+    case 0xAC:
         while (cnt != 0u) {
             setreg(i, RAX, sz, mrd(sbase + si, sz));
             si = (si + (uint64_t)step) & amask;
             --cnt;
         }
         break;
-    case 0xA6:   /* CMPS */
-    case 0xAE: { /* SCAS */
+    case 0xA6:
+    case 0xAE: {
         while (cnt != 0u) {
             uint64_t a, b;
             if (base == 0xA6) {
@@ -507,8 +478,8 @@ static int string_op(insn_t *i, uint8_t op)
             --cnt;
             uint64_t r = x86_alu(c, 7, sz, a, b, 0);
             if (rep) {
-                if (i->rep == 0xF3 && r != 0u) break;   /* REPE: stop on difference */
-                if (i->rep == 0xF2 && r == 0u) break;   /* REPNE: stop on equality */
+                if (i->rep == 0xF3 && r != 0u) break;
+                if (i->rep == 0xF2 && r == 0u) break;
             }
         }
         break;
@@ -527,8 +498,6 @@ static int string_op(insn_t *i, uint8_t op)
     }
     return 0;
 }
-
-/* ---- group 3: TEST/NOT/NEG/MUL/IMUL/DIV/IDIV ------------------------------ */
 
 static int group3(insn_t *i, int sz)
 {
@@ -569,7 +538,7 @@ static int group3(insn_t *i, int sz)
     }
     const uint64_t v = ld(i, &l, sz);
     switch (sub) {
-    case 4: { /* MUL */
+    case 4: {
         if (sz == 8) {
             unsigned __int128 p = (unsigned __int128)c->r[RAX] * v;
             uint64_t lo = (uint64_t)p, hi = (uint64_t)(p >> 64);
@@ -589,7 +558,7 @@ static int group3(insn_t *i, int sz)
         }
         return 0;
     }
-    case 5: { /* IMUL */
+    case 5: {
         if (sz == 8) {
             __int128 p = (__int128)(int64_t)c->r[RAX] * (int64_t)v;
             uint64_t lo = (uint64_t)p, hi = (uint64_t)((unsigned __int128)p >> 64);
@@ -609,7 +578,7 @@ static int group3(insn_t *i, int sz)
         }
         return 0;
     }
-    case 6: { /* DIV */
+    case 6: {
         if ((v & m) == 0u) {
             return x86_fault(i, XL_SIGFPE, XL_FPE_INTDIV, i->start);
         }
@@ -643,7 +612,7 @@ static int group3(insn_t *i, int sz)
         }
         return 0;
     }
-    default: { /* IDIV */
+    default: {
         int64_t d = sx(v, sz);
         if (d == 0) {
             return x86_fault(i, XL_SIGFPE, XL_FPE_INTDIV, i->start);
@@ -678,9 +647,6 @@ static int group3(insn_t *i, int sz)
     }
 }
 
-/* ---- bit tests --------------------------------------------------------------- */
-
-/* op: 0 BT, 1 BTS, 2 BTR, 3 BTC */
 static void bit_op(insn_t *i, int op, int sz, uint64_t off, bool reg_off)
 {
     x86cpu_t *c = i->c;
@@ -710,12 +676,10 @@ static void bit_op(insn_t *i, int op, int sz, uint64_t off, bool reg_off)
     x86_set_flags(c, f | ((v & mask) ? F_CF : 0u));
 }
 
-/* ---- the 0F xx integer instructions ----------------------------------------- */
-
 static uint64_t host_tsc(void)
 {
     struct { int64_t s, ns; } ts = { 0, 0 };
-    (void)host_clock_gettime(1 /* CLOCK_MONOTONIC */, &ts);
+    (void)host_clock_gettime(1  , &ts);
     return (uint64_t)ts.s * 1000000000ULL + (uint64_t)ts.ns;
 }
 
@@ -726,23 +690,23 @@ static int op_0f(insn_t *i)
     const int sz = i->opsz;
 
     switch (op) {
-    case 0x05:  /* SYSCALL */
+    case 0x05:
         if (i->m32) {
-            return X86_UD(i);   /* 32-bit Windows code never makes Linux calls */
+            return X86_UD(i);
         }
         c->r[RCX] = i->pc;
         c->r[R11] = x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH) | 0x202u;
         c->rip = i->pc;
         return XL_EV_SYSCALL;
-    case 0x0B:  /* UD2 */
+    case 0x0B:
         return X86_UD(i);
     case 0x0D: case 0x18: case 0x19: case 0x1A: case 0x1B:
-    case 0x1C: case 0x1D: case 0x1E: case 0x1F:   /* prefetch, hint NOPs, ENDBR */
+    case 0x1C: case 0x1D: case 0x1E: case 0x1F:
         x86_modrm(i);
         break;
     case 0x01:
         x86_modrm(i);
-        if (i->modrm == 0xF9) {  /* RDTSCP */
+        if (i->modrm == 0xF9) {
             uint64_t t = host_tsc();
             c->r[RAX] = (uint32_t)t;
             c->r[RDX] = t >> 32;
@@ -750,13 +714,13 @@ static int op_0f(insn_t *i)
             break;
         }
         return X86_UD(i);
-    case 0x31: { /* RDTSC */
+    case 0x31: {
         uint64_t t = host_tsc();
         c->r[RAX] = (uint32_t)t;
         c->r[RDX] = t >> 32;
         break;
     }
-    case 0xA2:  /* CPUID */
+    case 0xA2:
         x86_cpuid(c);
         break;
     case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
@@ -800,7 +764,7 @@ static int op_0f(insn_t *i)
         bit_op(i, (int)sub - 4, sz, imm, false);
         break;
     }
-    case 0xA4: case 0xA5: case 0xAC: case 0xAD: { /* SHLD/SHRD */
+    case 0xA4: case 0xA5: case 0xAC: case 0xAD: {
         x86_modrm(i);
         unsigned cnt = (op & 1u) ? (unsigned)c->r[RCX] : fetch8(i);
         loc_t l = rm_loc(i);
@@ -808,7 +772,7 @@ static int op_0f(insn_t *i)
         cnt &= sz == 8 ? 63u : 31u;
         if (cnt == 0u) {
             if (sz == 4 && l.reg >= 0) {
-                st(i, &l, 4, ld(i, &l, 4));     /* zero-extended all the same */
+                st(i, &l, 4, ld(i, &l, 4));
             }
             break;
         }
@@ -833,9 +797,9 @@ static int op_0f(insn_t *i)
         unsigned sub = i->reg & 7u;
         if (i->mod == 3) {
             if (i->rep != 0u) {
-                return X86_UD(i);   /* RD/WRFSBASE: not reported by CPUID */
+                return X86_UD(i);
             }
-            if (sub >= 5u) {        /* LFENCE, MFENCE, SFENCE */
+            if (sub >= 5u) {
                 __atomic_thread_fence(__ATOMIC_SEQ_CST);
                 break;
             }
@@ -843,7 +807,7 @@ static int op_0f(insn_t *i)
         }
         uint64_t a = x86_ea(i);
         switch (sub) {
-        case 0: case 1: {   /* FXSAVE, FXRSTOR */
+        case 0: case 1: {
             int ev = sub == 0u ? x86_fxsave(i, a) : x86_fxrstor(i, a);
             if (ev != 0) {
                 return ev;
@@ -863,7 +827,7 @@ static int op_0f(insn_t *i)
             x86_mxcsr_collect(c);
             mwr(a, 4, c->mxcsr);
             break;
-        case 7:     /* CLFLUSH */
+        case 7:
             break;
         default:
             return X86_UD(i);
@@ -889,7 +853,7 @@ static int op_0f(insn_t *i)
         setcc(c, CC_MUL, sz, 0, ovf, r);
         break;
     }
-    case 0xB0: case 0xB1: { /* CMPXCHG */
+    case 0xB0: case 0xB1: {
         const int s = op == 0xB0 ? 1 : sz;
         x86_modrm(i);
         loc_t l = rm_loc(i);
@@ -914,7 +878,7 @@ static int op_0f(insn_t *i)
         }
         break;
     }
-    case 0xC0: case 0xC1: { /* XADD */
+    case 0xC0: case 0xC1: {
         const int s = op == 0xC0 ? 1 : sz;
         x86_modrm(i);
         loc_t l = rm_loc(i);
@@ -940,10 +904,10 @@ static int op_0f(insn_t *i)
         x86_modrm(i);
         unsigned sub = i->reg & 7u;
         if (sub != 1u || i->mod == 3) {
-            return X86_UD(i);   /* RDRAND/RDSEED are not reported */
+            return X86_UD(i);
         }
         uint64_t a = x86_ea(i);
-        if (REX_W(i)) {     /* CMPXCHG16B */
+        if (REX_W(i)) {
             if ((a & 15u) != 0u) {
                 return x86_fault(i, XL_SIGSEGV, XL_SI_KERNEL, 0);
             }
@@ -961,7 +925,7 @@ static int op_0f(insn_t *i)
             }
             uint64_t f = x86_get_flags(c) & ~(uint64_t)F_ZF;
             x86_set_flags(c, f | (eq ? F_ZF : 0u));
-        } else {            /* CMPXCHG8B */
+        } else {
             uint64_t exp = (c->r[RDX] << 32) | (uint32_t)c->r[RAX];
             uint64_t cur = exp;
             bool eq = cas(a, 8, &cur, (c->r[RCX] << 32) | (uint32_t)c->r[RBX]);
@@ -985,7 +949,7 @@ static int op_0f(insn_t *i)
         setreg(i, i->reg, sz, v & szmask(sz));
         break;
     }
-    case 0xB8: { /* POPCNT */
+    case 0xB8: {
         if (i->rep != 0xF3) {
             return X86_UD(i);
         }
@@ -997,7 +961,7 @@ static int op_0f(insn_t *i)
         x86_set_flags(c, v == 0u ? F_ZF : 0u);
         break;
     }
-    case 0xBC: case 0xBD: { /* BSF/BSR (also F3-prefixed: no BMI here) */
+    case 0xBC: case 0xBD: {
         x86_modrm(i);
         loc_t l = rm_loc(i);
         uint64_t v = ld(i, &l, sz);
@@ -1032,22 +996,11 @@ static int op_0f(insn_t *i)
     return 0;
 }
 
-/* ---- segments and the two code segments (WoW64) ----------------------------------
- *
- * A Linux process has one 64-bit code segment (0x33), one 32-bit code segment
- * (0x23), the flat data segment 0x2B and up to three per-thread descriptors
- * from set_thread_area() (GDT entries 12..14). Wine's WoW64 uses all of them:
- * it far-jumps to 0x23 to run 32-bit Windows code, which far-jumps back to
- * 0x33 for every system call, and it keeps the 32-bit TEB's address in a
- * set_thread_area() descriptor whose selector it loads into FS.
- */
-
-/* The base a data selector loads, 0 if it would fault (-1). */
 static int sel_base(const x86cpu_t *c, uint16_t sel, uint64_t *base)
 {
     *base = 0;
-    if ((sel & 0xFFFCu) == 0u) return 0;                     /* null */
-    if ((sel & 3u) != 3u || (sel & 4u) != 0u) return -1;     /* RPL 3, GDT only */
+    if ((sel & 0xFFFCu) == 0u) return 0;
+    if ((sel & 3u) != 3u || (sel & 4u) != 0u) return -1;
     if (sel == X86_DS32 || sel == X86_CS32 || sel == X86_CS64) return 0;
     const unsigned idx = sel >> 3;
     if (idx >= 12u && idx < 15u && c->tls_used[idx - 12u]) {
@@ -1057,9 +1010,6 @@ static int sel_base(const x86cpu_t *c, uint16_t sel, uint64_t *base)
     return -1;
 }
 
-/* MOV Sreg / POP Sreg. FS and GS take the selector's base (a null selector
- * leaves the base alone, so 64-bit code that set it with arch_prctl keeps
- * it); DS, ES and SS are flat whatever is loaded. */
 static int load_seg(insn_t *i, unsigned sreg, uint16_t sel)
 {
     x86cpu_t *c = i->c;
@@ -1086,9 +1036,9 @@ static int load_seg(insn_t *i, unsigned sreg, uint16_t sel)
 static uint16_t read_seg(const insn_t *i, unsigned sreg)
 {
     switch (sreg & 7u) {
-    case 0: case 3: return i->m32 ? X86_DS32 : 0u;     /* ES, DS: null in 64-bit code */
+    case 0: case 3: return i->m32 ? X86_DS32 : 0u;
     case 1: return i->m32 ? X86_CS32 : X86_CS64;
-    case 2: return X86_DS32;                           /* SS */
+    case 2: return X86_DS32;
     case 4: return i->c->fs_sel;
     case 5: return i->c->gs_sel;
     default: return 0;
@@ -1101,7 +1051,6 @@ static bool far_cs_ok(uint64_t cs)
     return cs == X86_CS32 || cs == X86_CS64;
 }
 
-/* Land on cs:ip: 0x23 is 32-bit code, 0x33 64-bit code. */
 static void far_commit(x86cpu_t *c, uint64_t cs, uint64_t ip)
 {
     if ((cs & 0xFFFFu) == X86_CS32) {
@@ -1119,17 +1068,12 @@ static void far_commit(x86cpu_t *c, uint64_t cs, uint64_t ip)
     }
 }
 
-/* INT 0x80: the i386 system call gate, open to 64-bit processes too. WoW64
- * makes exactly one call through it, set_thread_area() (243), for the
- * descriptor that points FS at the 32-bit TEB (alloc_fs_sel() in Wine's
- * dlls/ntdll/unix/signal_x86_64.c: entry -1 = any free one, written back);
- * get_thread_area() (244) comes with it. Everything else is ENOSYS. */
 static void int80(insn_t *i)
 {
     x86cpu_t *c = i->c;
     const uint32_t nr = (uint32_t)c->r[RAX];
     const uint64_t ud = (uint32_t)c->r[RBX];
-    int32_t r = -38;    /* ENOSYS */
+    int32_t r = -38;
     if (nr == 243u || nr == 244u) {
         uint32_t d[4];
         mrd_n(ud, d, sizeof(d));
@@ -1142,20 +1086,18 @@ static void int80(insn_t *i)
                 }
             }
             if (entry == 0xFFFFFFFFu) {
-                c->r[RAX] = (uint32_t)-3;   /* ESRCH */
+                c->r[RAX] = (uint32_t)-3;
                 return;
             }
             mwr(ud, 4, entry);
         }
         if (entry < 12u || entry > 14u) {
-            c->r[RAX] = (uint32_t)-22;      /* EINVAL */
+            c->r[RAX] = (uint32_t)-22;
             return;
         }
         const unsigned k = entry - 12u;
         if (nr == 243u) {
-            /* user_desc.flags: seg_32bit 0, contents 1-2, read_exec_only 3,
-             * limit_in_pages 4, seg_not_present 5, useable 6. Linux's "empty"
-             * descriptor clears the entry. */
+
             const bool empty = d[1] == 0u && d[2] == 0u &&
                                (d[3] & ((1u << 3) | (1u << 5))) == ((1u << 3) | (1u << 5));
             c->tls_used[k] = empty ? 0u : 1u;
@@ -1180,20 +1122,18 @@ static void set_szp8(x86cpu_t *c, uint64_t keep, uint8_t v)
     x86_set_flags(c, f);
 }
 
-/* Opcodes that are different, or only exist, in 32-bit code. -1: not one
- * of them -- the common decoder goes on. */
 static int step32(insn_t *i, uint8_t op)
 {
     x86cpu_t *c = i->c;
     const int sz = i->opsz;
     switch (op) {
-    case 0x06: case 0x0E: case 0x16: case 0x1E:     /* PUSH ES / CS / SS / DS */
+    case 0x06: case 0x0E: case 0x16: case 0x1E:
         push(i, stack_sz(i), read_seg(i, op >> 3));
         break;
-    case 0x07: case 0x17: case 0x1F:                /* POP ES / SS / DS: flat */
+    case 0x07: case 0x17: case 0x1F:
         (void)pop(i, stack_sz(i));
         break;
-    case 0x27: case 0x2F: {                         /* DAA, DAS (Intel SDM pseudocode) */
+    case 0x27: case 0x2F: {
         const uint64_t f = x86_get_flags(c);
         const uint8_t al = (uint8_t)c->r[RAX];
         const bool cf0 = (f & F_CF) != 0u, af0 = (f & F_AF) != 0u;
@@ -1203,7 +1143,7 @@ static int step32(insn_t *i, uint8_t op)
             if (op == 0x27) {
                 r = (uint8_t)(r + 6u);
             } else {
-                cf = cf0 || al < 6u;    /* DAS keeps the borrow; DAA's carry is overridden below */
+                cf = cf0 || al < 6u;
                 r = (uint8_t)(r - 6u);
             }
             af = true;
@@ -1217,7 +1157,7 @@ static int step32(insn_t *i, uint8_t op)
         x86_set_flags(c, x86_get_flags(c) | (cf ? F_CF : 0u) | (af ? F_AF : 0u));
         break;
     }
-    case 0x37: case 0x3F: {                         /* AAA, AAS */
+    case 0x37: case 0x3F: {
         const uint64_t f = x86_get_flags(c);
         uint16_t ax = (uint16_t)c->r[RAX];
         uint64_t nf = f & ~(uint64_t)(F_AF | F_CF);
@@ -1235,13 +1175,13 @@ static int step32(insn_t *i, uint8_t op)
     case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C: case 0x4D: case 0x4E: case 0x4F:
         setreg(i, op & 7, sz, x86_inc_dec(c, sz, getreg(i, op & 7, sz), op >= 0x48));
         break;
-    case 0x60: {                                    /* PUSHA / PUSHAD */
+    case 0x60: {
         const uint64_t sp0 = c->r[RSP];
         static const int order[8] = { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI };
         for (int k = 0; k < 8; ++k) push(i, sz, order[k] == RSP ? sp0 : c->r[order[k]]);
         break;
     }
-    case 0x61: {                                    /* POPA / POPAD */
+    case 0x61: {
         static const int order[8] = { RDI, RSI, RBP, RSP, RBX, RDX, RCX, RAX };
         for (int k = 0; k < 8; ++k) {
             const uint64_t v = pop(i, sz);
@@ -1249,7 +1189,7 @@ static int step32(insn_t *i, uint8_t op)
         }
         break;
     }
-    case 0x62: {                                    /* BOUND */
+    case 0x62: {
         x86_modrm(i);
         if (i->mod == 3) return X86_UD(i);
         const uint64_t a = x86_ea(i);
@@ -1259,16 +1199,16 @@ static int step32(insn_t *i, uint8_t op)
         }
         break;
     }
-    case 0x63:                                      /* ARPL: not for user code */
+    case 0x63:
         return X86_UD(i);
-    case 0x82: {                                    /* the 32-bit alias of 0x80 */
+    case 0x82: {
         x86_modrm(i);
         const uint64_t imm = fetch_imm(i, 1);
         loc_t l = rm_loc(i);
         alu_rmw(i, &l, i->reg & 7, 1, imm);
         break;
     }
-    case 0x9A: case 0xEA: {                         /* CALLF / JMPF ptr16:32 */
+    case 0x9A: case 0xEA: {
         const uint64_t ip = sz == 2 ? fetch16(i) : fetch32(i);
         const uint64_t cs = fetch16(i);
         if (!far_cs_ok(cs)) return x86_fault(i, XL_SIGSEGV, XL_SI_KERNEL, 0);
@@ -1279,19 +1219,19 @@ static int step32(insn_t *i, uint8_t op)
         far_commit(c, cs, ip);
         return 0;
     }
-    case 0xC4: case 0xC5: {                         /* LES / LDS: the offset only */
+    case 0xC4: case 0xC5: {
         x86_modrm(i);
         if (i->mod == 3) return X86_UD(i);
         setreg(i, i->reg, sz, mrd(x86_ea(i), sz));
         break;
     }
-    case 0xCE:                                      /* INTO */
+    case 0xCE:
         if (x86_get_flags(c) & F_OF) {
             c->rip = i->pc;
             return x86_fault(i, XL_SIGSEGV, XL_SI_KERNEL, 0);
         }
         break;
-    case 0xD4: case 0xD5: {                         /* AAM, AAD */
+    case 0xD4: case 0xD5: {
         const uint8_t base = fetch8(i);
         uint8_t al = (uint8_t)c->r[RAX], ah = (uint8_t)(c->r[RAX] >> 8);
         if (op == 0xD4) {
@@ -1306,7 +1246,7 @@ static int step32(insn_t *i, uint8_t op)
         set_szp8(c, 0, al);
         break;
     }
-    case 0xD6:                                      /* SALC */
+    case 0xD6:
         setreg(i, RAX, 1, get_cf(c) ? 0xFFu : 0u);
         break;
     default:
@@ -1316,16 +1256,6 @@ static int step32(insn_t *i, uint8_t op)
     return 0;
 }
 
-/* ---- 32-bit code -------------------------------------------------------------------
- *
- * A thread whose code segment is 0x23 runs here, one instruction at a time,
- * until it far-jumps back to 64-bit code (or something needs the run loop:
- * a signal, an event). The block engine and the JIT call this when they
- * find the mode set; neither decodes 32-bit code. */
-/* Debugging WoW64 programs: XL_WOW_BP=<hex EIP> logs the registers each
- * time 32-bit code reaches that address, and XL_WOW_DUMP=<hex>[,<hex>...]
- * 32 bytes at each address there ("*<hex>": at the 32-bit pointer stored at
- * that address). Parsed once. */
 static uint32_t g_wow_bp, g_wow_dump[4];
 static uint8_t g_wow_dump_ind[4], g_wow_dump_n, g_wow_bp_parsed, g_wow_bp_hits;
 
@@ -1406,8 +1336,6 @@ int x86_run32(gthread_t *t)
     return 0;
 }
 
-/* ---- one instruction --------------------------------------------------------- */
-
 int x86_step(gthread_t *t, x86cpu_t *c)
 {
     insn_t I;
@@ -1424,16 +1352,13 @@ int x86_step(gthread_t *t, x86cpu_t *c)
     i->seg = 0;
     i->m32 = c->mode32;
     if (i->m32) {
-        i->adsz32 = 1;          /* 32-bit code: 32-bit addresses */
+        i->adsz32 = 1;
     }
 
-    /* A REX prefix counts only right before the opcode: one followed by
-     * another prefix, REX included, is ignored. Steam's client jumps
-     * through r10 with 48 41 FF E2. */
     uint8_t op;
     for (;;) {
         op = fetch8(i);
-        if (!i->m32 && (op & 0xF0u) == 0x40u) {     /* in 32-bit code: INC / DEC */
+        if (!i->m32 && (op & 0xF0u) == 0x40u) {
             i->rex = op;
             continue;
         }
@@ -1443,7 +1368,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         case 0x66: i->p66 = 1; continue;
         case 0x67:
             if (i->m32) {
-                return X86_UD(i);   /* 16-bit addressing: not modelled */
+                return X86_UD(i);
             }
             i->adsz32 = 1;
             continue;
@@ -1466,7 +1391,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         }
     }
 
-    if (op < 0x40u && (op & 7u) < 6u) {     /* ADD OR ADC SBB AND SUB XOR CMP */
+    if (op < 0x40u && (op & 7u) < 6u) {
         const int aop = op >> 3;
         const int s = (op & 1u) ? sz : 1;
         switch (op & 7u) {
@@ -1522,7 +1447,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         }
         break;
     }
-    case 0x63: { /* MOVSXD */
+    case 0x63: {
         x86_modrm(i);
         loc_t l = rm_loc(i);
         uint64_t v = ld(i, &l, 4);
@@ -1604,13 +1529,13 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         setreg(i, i->reg, s, ld(i, &l, s));
         break;
     }
-    case 0x8C: { /* MOV r/m, Sreg */
+    case 0x8C: {
         x86_modrm(i);
         loc_t l = rm_loc(i);
         st(i, &l, l.reg >= 0 ? sz : 2, read_seg(i, i->reg & 7u));
         break;
     }
-    case 0x8D: { /* LEA: the offset, no segment base */
+    case 0x8D: {
         x86_modrm(i);
         if (i->mod == 3) {
             return X86_UD(i);
@@ -1618,7 +1543,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         setreg(i, i->reg, sz, ea_offset(i));
         break;
     }
-    case 0x8E: { /* MOV Sreg, r/m: flat but for FS / GS (load_seg) */
+    case 0x8E: {
         x86_modrm(i);
         loc_t l = rm_loc(i);
         const int ev = load_seg(i, i->reg & 7u, (uint16_t)ld(i, &l, 2));
@@ -1629,7 +1554,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         x86_modrm(i);
         int s = stack_sz(i);
         uint64_t v = mrd(c->r[RSP], s);
-        /* the address uses RSP as already incremented */
+
         c->r[RSP] += (uint64_t)s;
         loc_t l = rm_loc(i);
         st(i, &l, s, v);
@@ -1659,7 +1584,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         else if (sz == 4) c->r[RDX] = (int32_t)c->r[RAX] < 0 ? 0xFFFFFFFFu : 0u;
         else setreg(i, RDX, 2, (int16_t)c->r[RAX] < 0 ? 0xFFFFu : 0u);
         break;
-    case 0x9B:  /* FWAIT */
+    case 0x9B:
         break;
     case 0x9C: {
         uint64_t f = x86_get_flags(c) | (c->eflags & ~(uint64_t)F_ARITH) | 0x202u;
@@ -1673,12 +1598,12 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         x86_set_flags(c, f);
         break;
     }
-    case 0x9E: { /* SAHF */
+    case 0x9E: {
         uint64_t f = x86_get_flags(c) & ~(uint64_t)0xD5u;
         x86_set_flags(c, f | ((c->r[RAX] >> 8) & 0xD5u));
         break;
     }
-    case 0x9F: /* LAHF */
+    case 0x9F:
         c->r[RAX] = (c->r[RAX] & ~0xFF00ULL) | ((x86_get_flags(c) | 2u) & 0xFFu) << 8;
         break;
     case 0xA0: case 0xA1: case 0xA2: case 0xA3: {
@@ -1718,8 +1643,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         loc_t l = rm_loc(i);
         uint64_t v = ld(i, &l, s);
         uint64_t r = x86_shift(c, i->reg & 7, s, v, cnt);
-        /* A zero count changes nothing -- but a 32-bit register is still
-         * written, so its upper half is cleared, as on the hardware. */
+
         if ((cnt & (s == 8 ? 63u : 31u)) != 0u || (s == 4 && l.reg >= 0)) {
             st(i, &l, s, r);
         }
@@ -1739,14 +1663,14 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         const int s = op == 0xC6 ? 1 : sz;
         x86_modrm(i);
         if ((i->reg & 7u) != 0u) {
-            return X86_UD(i);   /* XABORT/XBEGIN: no TSX */
+            return X86_UD(i);
         }
         uint64_t imm = fetch_imm(i, s == 8 ? 4 : s);
         loc_t l = rm_loc(i);
         st(i, &l, s, imm);
         break;
     }
-    case 0xC8: { /* ENTER */
+    case 0xC8: {
         uint64_t frame = fetch16(i);
         unsigned level = fetch8(i) & 31u;
         const int ss = stack_sz(i);
@@ -1764,7 +1688,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         if (i->m32) c->r[RSP] = (uint32_t)c->r[RSP];
         break;
     }
-    case 0xC9: { /* LEAVE */
+    case 0xC9: {
         const int ss = stack_sz(i);
         c->r[RSP] = i->m32 ? (uint32_t)c->r[RBP] : c->r[RBP];
         const uint64_t v = pop(i, ss);
@@ -1772,7 +1696,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         else setreg(i, RBP, ss, v);
         break;
     }
-    case 0xCA: case 0xCB: { /* RETF: to either code segment */
+    case 0xCA: case 0xCB: {
         const int s = REX_W(i) ? 8 : (i->p66 ? 2 : 4);
         const uint64_t n = op == 0xCA ? fetch16(i) : 0u;
         const uint64_t sp = c->r[RSP];
@@ -1785,14 +1709,8 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         far_commit(c, cs, rip);
         return 0;
     }
-    case 0xCF: { /* IRETQ from user mode, to the same privilege level: pops
-                  * RIP, CS, RFLAGS, RSP, SS. Wine's x86_64 syscall dispatcher
-                  * returns to Windows code this way (a full context restore
-                  * in one instruction), so without it no PE code ran at all. */
-        /* WoW64 enters 32-bit code this way too (CS 0x23 in the frame,
-         * wow64cpu's syscall_32to64_return). In 64-bit code the frame
-         * always has SS:RSP; IRETD from 32-bit code to the same privilege
-         * level has only EIP, CS, EFLAGS. */
+    case 0xCF: {
+
         const int s = REX_W(i) ? 8 : (i->p66 ? 2 : 4);
         const uint64_t sp = c->r[RSP];
         const uint64_t rip = mrd(sp, s);
@@ -1814,16 +1732,16 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         far_commit(c, cs, rip);
         return 0;
     }
-    case 0xCC: /* INT3: reported after the instruction */
+    case 0xCC:
         c->rip = i->pc;
         return x86_fault(i, XL_SIGTRAP, XL_SI_KERNEL, 0);
     case 0xCD:
-        if (fetch8(i) == 0x80u) {   /* the i386 system call gate (int80()) */
+        if (fetch8(i) == 0x80u) {
             int80(i);
             break;
         }
         return x86_fault(i, XL_SIGSEGV, XL_SI_KERNEL, 0);
-    case 0xD7: { /* XLAT */
+    case 0xD7: {
         uint64_t a = c->r[RBX] + (c->r[RAX] & 0xFFu);
         if (i->seg == 4) a += c->fs_base;
         if (i->seg == 5) a += c->gs_base;
@@ -1835,7 +1753,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
         if (ev != 0) return ev;
         break;
     }
-    case 0xE0: case 0xE1: case 0xE2: { /* LOOPNE, LOOPE, LOOP */
+    case 0xE0: case 0xE1: case 0xE2: {
         int64_t rel = (int8_t)fetch8(i);
         uint64_t cnt = (i->adsz32 ? (uint32_t)c->r[RCX] : c->r[RCX]) - 1u;
         c->r[RCX] = i->adsz32 ? (uint32_t)cnt : cnt;
@@ -1870,7 +1788,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
     }
     case 0xF4: case 0xFA: case 0xFB: case 0xE4: case 0xE5: case 0xE6: case 0xE7:
     case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0x6C: case 0x6D: case 0x6E: case 0x6F:
-        /* HLT, CLI, STI, IN, OUT: privileged */
+
         return x86_fault(i, XL_SIGSEGV, XL_SI_KERNEL, 0);
     case 0xF5: {
         uint64_t f = x86_get_flags(c);
@@ -1915,19 +1833,19 @@ int x86_step(gthread_t *t, x86cpu_t *c)
             return X86_UD(i);
         }
         switch (sub) {
-        case 2: { /* CALL r/m64 (r/m32 in 32-bit code) */
+        case 2: {
             loc_t l = rm_loc(i);
             uint64_t target = ld(i, &l, ip_sz(i));
             push(i, ip_sz(i), i->pc);
             c->rip = target;
             return 0;
         }
-        case 4: { /* JMP r/m64 (r/m32) */
+        case 4: {
             loc_t l = rm_loc(i);
             c->rip = ld(i, &l, ip_sz(i));
             return 0;
         }
-        case 3: case 5: { /* CALLF / JMPF m16:32 (m16:64 with REX.W) */
+        case 3: case 5: {
             if (i->mod == 3) {
                 return X86_UD(i);
             }
@@ -1945,7 +1863,7 @@ int x86_step(gthread_t *t, x86cpu_t *c)
             far_commit(c, cs, ip);
             return 0;
         }
-        case 6: { /* PUSH r/m */
+        case 6: {
             loc_t l = rm_loc(i);
             int ss = stack_sz(i);
             push(i, ss, ld(i, &l, ss));
@@ -1991,7 +1909,6 @@ void guest_prof_dump(void)
 #endif
 }
 
-/* XL_DUMP rounds: the profile of the interval since the last round. */
 void guest_prof_round(void);
 void guest_prof_round(void)
 {
@@ -2008,8 +1925,6 @@ void guest_prof_round(void)
 }
 #endif
 
-/* The plain interpreter: one decoded instruction at a time. guest_run()
- * (x86_block.c) runs this way when XL_NOBLOCKS=1. */
 int x86_run_interp(gthread_t *t)
 {
     x86cpu_t *c = X86(t);
@@ -2021,7 +1936,7 @@ int x86_run_interp(gthread_t *t)
             return XL_EV_SIGNAL;
         }
 #ifdef XL_WATCHDOG
-        /* debugging aid: where is a guest that stopped making system calls? */
+
         if (XL_UNLIKELY(++spin % XL_WATCHDOG == 0u)) {
             const uint8_t *p = (const uint8_t *)(uintptr_t)c->rip;
             xl_log("watchdog: %lu instructions without a system call; pc %lx: "

@@ -82,7 +82,7 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
     case WM_DESTROY_WINDOW:
         window = owned_window(state, message, header);
         if (window) {
-            /* The owner itself is closing it: no close request goes back. */
+
             window->owner_destroying = true;
             wm_scene_destroy_window(state, window->id);
         }
@@ -194,7 +194,7 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
         char title[WM_TITLE_MAX];
         size_t n = 0u;
         while (n < WM_SET_TITLE_MAX && command->title[n] != '\0') ++n;
-        /* Cut on a UTF-8 character boundary, not in the middle of one. */
+
         if (n > WM_TITLE_MAX - 1u) {
             n = WM_TITLE_MAX - 1u;
             while (n > 0u && ((uint8_t)command->title[n] & 0xC0u) == 0x80u) --n;
@@ -204,7 +204,7 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
         if (strcmp(window->title, title) != 0) {
             memcpy(window->title, title, n + 1u);
             wm_window_mark_frame_damage(state, window);
-            wm_compositor_damage_all(state); /* the taskbar shows it too */
+            wm_compositor_damage_all(state);
         }
         break;
     }
@@ -227,8 +227,7 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
         const wm_set_parent_t *command = (const void *)message->data;
         wm_window_t *parent = NULL;
         if (command->parent_id != 0u) {
-            /* Only a window of the same process: a dialog may not take
-             * another program's window out of the user's hands. */
+
             parent = wm_scene_find(&state->scene, command->parent_id);
             if (!parent || parent->owner_pid != message->sender_pid ||
                 parent->close_requested)

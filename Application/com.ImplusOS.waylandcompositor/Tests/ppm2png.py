@@ -11,7 +11,7 @@ def png(path,w,h,rgb):
     out+=chunk(b'IDAT',zlib.compress(raw,6))+chunk(b'IEND',b'')
     open(path,'wb').write(out)
 png(dst,w,h,px)
-# report non-background pixel count
+
 from collections import Counter
 c=Counter(px[i:i+3] for i in range(0,len(px),3))
 print(dst, w, h, "distinct colours:", len(c), "most common:", c.most_common(3))

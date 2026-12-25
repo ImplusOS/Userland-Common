@@ -1,20 +1,3 @@
-/*
- * Entry point: command line, loading the guest program and its dynamic
- * linker, and the initial stack -- what the kernel's exec does for a native
- * program.
- *
- *   <translator> [-0 argv0] [-d] [-strace] <program> [args...]
- *
- * The kernel runs foreign programs as
- *   <translator> -0 <argv[0]> <program path> <argv[1..]>
- * (the same command line qemu-user takes).
- *
- * The guest is loaded into one anonymous reservation: the whole pages of
- * each segment are mapped privately from the file over it (demand-paged),
- * the partial pages at the segment ends are copied in with pread, so
- * segments that share a page are still handled in one place.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -114,14 +97,6 @@ static bool read_full(int fd, void *buf, uint64_t len, uint64_t off)
     return true;
 }
 
-/* Bring a segment's file bytes [off, off + len) to address va, inside the
- * image's anonymous reservation. The whole pages in the middle are mapped
- * from the file, privately: the host kernel pages them in on first touch, so
- * a process pays only for the pages it uses. Copying them instead made every
- * process exec'd from Chromium's binary hold all ~350 MB of its segments --
- * half a dozen of them is 2 GB, and with Xorg, Wine and the browser running
- * an 8 GiB machine ran out of memory. The partial pages at either end, which
- * may share a page with a neighbouring segment or with .bss, are read in. */
 static bool load_segment(int fd, uint64_t va, uint64_t len, uint64_t off)
 {
     const uint64_t ms = XL_PAGE_UP(va), me = XL_PAGE_DOWN(va + len);
@@ -133,8 +108,7 @@ static bool load_segment(int fd, uint64_t va, uint64_t len, uint64_t off)
                    read_full(fd, (void *)(uintptr_t)me, va + len - me,
                              off + (me - va));
         }
-        /* A failed MAP_FIXED may have taken the reservation with it: put
-         * anonymous memory back, and copy the whole segment as before. */
+
         r = host_mmap(ms, me - ms, HOST_PROT_READ | HOST_PROT_WRITE,
                       HOST_MAP_PRIVATE | HOST_MAP_ANONYMOUS | HOST_MAP_FIXED, -1, 0);
         if (r != (long)ms) {
@@ -152,7 +126,6 @@ static int host_prot_of(uint32_t pf)
     return prot;
 }
 
-/* Load one ELF image. Returns 0 or a negative errno; *why gets a message. */
 static int load_elf(const char *path, elf_image_t *out, const char **why)
 {
     memset(out, 0, sizeof(*out));
@@ -214,8 +187,6 @@ static int load_elf(const char *path, elf_image_t *out, const char **why)
         goto out;
     }
 
-    /* One read-write reservation for the whole image, segments copied in,
-     * then each part given its own protection. */
     uint64_t span = hi - lo;
     long m;
     if (eh.e_type == ET_DYN) {
@@ -223,7 +194,7 @@ static int load_elf(const char *path, elf_image_t *out, const char **why)
                       HOST_MAP_PRIVATE | HOST_MAP_ANONYMOUS, -1, 0);
     } else {
         m = host_mmap(lo, span, HOST_PROT_READ | HOST_PROT_WRITE,
-                      HOST_MAP_PRIVATE | HOST_MAP_ANONYMOUS | 0x100000 /* FIXED_NOREPLACE */,
+                      HOST_MAP_PRIVATE | HOST_MAP_ANONYMOUS | 0x100000  ,
                       -1, 0);
         if (m >= 0 && (uint64_t)m != lo) {
             (void)host_munmap((uint64_t)m, span);
@@ -291,8 +262,6 @@ out:
     (void)host_close((int)fd);
     return rc;
 }
-
-/* ---- initial stack ---------------------------------------------------- */
 
 typedef struct {
     uint64_t top;
@@ -412,7 +381,7 @@ static void set_exe_path(const char *path)
     }
     char cwd[256];
     uint64_t a[6] = { (uint64_t)(uintptr_t)cwd, sizeof(cwd), 0, 0, 0, 0 };
-    if (xl_host_syscall_plain(79 /* getcwd */, a) < 0) {
+    if (xl_host_syscall_plain(79  , a) < 0) {
         cwd[0] = '\0';
     }
     xl_snprintf(g_xl_exe_path, sizeof(g_xl_exe_path), "%s/%s", cwd, path);
@@ -429,7 +398,6 @@ static bool ascii_prefix_ci(const char *a, const char *b, size_t n)
     return true;
 }
 
-/* Does any argument contain one of the '|'-separated texts in `want`? */
 static bool args_match(char **args, int n, const char *want)
 {
     while (*want != '\0') {
@@ -486,8 +454,6 @@ XL_NORETURN void xl_main(uint64_t *sp)
         }
     }
 
-    /* The main thread's record, first: the signal handlers find it through
-     * the thread pointer. */
     gthread_t *t = xl_thread_alloc();
     if (t == NULL) {
         xl_fatal("out of memory");
@@ -520,13 +486,6 @@ XL_NORETURN void xl_main(uint64_t *sp)
     const char *path = argv[i];
     set_exe_path(path);
 
-    /* XL_STRACE_MATCH=<text>: trace this process's system calls only when
-     * one of its arguments contains <text> -- one Wine program out of the
-     * dozen processes a Wine start makes. XL_JIT_DEBUG_MATCH=<text> limits
-     * XL_JIT_DEBUG the same way, and XL_DUMP_MATCH=<text> XL_DUMP. <text>
-     * may list alternatives separated by '|'. ASCII case is ignored: Wine
-     * passes a program's command line, which keeps whatever case its
-     * starter typed (steam.exe for Steam.exe). */
     unsigned dump_secs = 0;
     bool dump_ok = true;
     for (char **p = envp; *p != NULL; ++p) {
@@ -556,9 +515,7 @@ XL_NORETURN void xl_main(uint64_t *sp)
     }
 
     if (g_xl_strace) {
-        /* Say which process this is: the trace lines carry only a tid, and
-         * a browser's children all run the same file. In pieces short
-         * enough for a serial console line. */
+
         char line[200];
         size_t n = 0;
         for (int k = i; k < argc; ++k) {
@@ -600,7 +557,6 @@ XL_NORETURN void xl_main(uint64_t *sp)
         ip = &interp;
     }
 
-    /* Guest argv: argv[0] as the caller gave it, then the arguments. */
     int gargc = argc - i;
     char **gargv = &argv[i];
     if (argv0 != NULL) {
@@ -613,13 +569,10 @@ XL_NORETURN void xl_main(uint64_t *sp)
              ip != NULL ? prog.interp : "", gsp);
 
     xl_signal_init();
-    /* An x86_64 guest on arm64 whose kernel has the 4 GiB window
-     * (kernel/config.h, OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB): Wine's top
-     * reserved area is then kept from it -- see syscall.c. Without the
-     * window Wine cannot do without that area, so it is left alone. */
+
 #if defined(__aarch64__)
-    if (g_xl_guest.elf_machine == 62 /* EM_X86_64 */) {
-        const long probe = host_mmap(0x100000000ULL, 0x10000u, 0, 0x22 | 0x100000 /* NOREPLACE */,
+    if (g_xl_guest.elf_machine == 62  ) {
+        const long probe = host_mmap(0x100000000ULL, 0x10000u, 0, 0x22 | 0x100000  ,
                                      -1, 0);
         if (probe == 0x100000000L) {
             (void)host_munmap(0x100000000ULL, 0x10000u);

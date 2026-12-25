@@ -25,8 +25,6 @@ RESOURCE_DIR := Resource
 
 all: $(ELF) wad copy_resources
 
-# Doom shareware IWAD（自由再配布可・リポジトリ非コミット）。初回のみネットワーク。
-# 取得済みなら no-op。オフライン等で失敗しても Doom 以外のビルドは止めない。
 wad:
 	@sh $(RESOURCE_DIR)/fetch-wad.sh || \
 		echo "WARN: doom1.wad not fetched; Doom will exit with 'W_InitFiles: no files found'"

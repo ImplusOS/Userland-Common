@@ -1,32 +1,3 @@
-/*
- * Guest signals.
- *
- * The guest's dispositions live here (g_actions); the host only ever sees
- * one of three things for a signal: SIG_DFL, SIG_IGN, or host_handler(),
- * which runs whenever the guest has a handler of its own.
- *
- * host_handler() does not run guest code -- the interrupted host thread may
- * be anywhere in the translator. It queues the signal on the thread's
- * gthread_t and sets sig_pending_flag; the interpreter checks that flag
- * between instructions and returns to the run loop, which builds the
- * guest's signal frame (guest_signal_setup) at an instruction boundary.
- * If the thread was about to make, or was blocked in, a guest system call
- * (host_safe_syscall), the handler moves it to that call's -EINTR exit so
- * the guest handler is not held up until the call completes; whether the
- * call is then re-run follows the guest handler's SA_RESTART
- * (xl_signal_should_restart).
- *
- * The host's blocked mask mirrors the guest's, so a signal the guest blocks
- * stays pending in the kernel (sigwait, signalfd and sigpending see it as
- * they would natively) -- except the synchronous signals, which the host
- * never blocks: a guest fault must always reach the translator.
- *
- * A fault (SIGSEGV/SIGBUS) raised by the kernel while the translator
- * touched guest memory is not queued: the handler sends the thread to
- * xl_fault_resume(), which returns to the run loop, and the loop raises the
- * signal on the guest instruction being executed.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -64,12 +35,12 @@ void xl_host_signal(int sig, xl_siginfo_t *info, void *uc)
     }
     uint64_t pc = *host_uc_pc_ptr(uc);
     if ((XL_SIGBIT(sig) & XL_SYNC_SIGS) != 0u && info->si_code > 0) {
-        /* in generated code: put the guest state back first */
+
         const bool jit = guest_jit_fault(t, uc);
         t->fault_sig = sig;
         if (jit && sig == XL_SIGBUS && info->si_code == XL_BUS_ADRALN &&
             guest_jit_align_fault(t, pc)) {
-            t->fault_sig = 0;       /* nothing to raise: the instruction runs again */
+            t->fault_sig = 0;
         }
         t->fault_code = info->si_code;
         t->fault_addr = info->u.addr;
@@ -116,8 +87,7 @@ static void apply_host_action(int sig)
 void xl_signal_init(void)
 {
     gthread_t *t = xl_current();
-    /* What exec left us: ignored signals stay ignored, and the blocked
-     * mask is inherited. */
+
     for (int sig = 1; sig <= XL_NSIG; ++sig) {
         xl_ksigaction_t old;
         memset(&old, 0, sizeof(old));
@@ -229,7 +199,7 @@ long xl_sys_sigaltstack(gthread_t *t, uint64_t ss, uint64_t oss)
         if (on) {
             return -XL_EPERM;
         }
-        int32_t mode = req.flags & ~(int32_t)0x80000000; /* SS_AUTODISARM */
+        int32_t mode = req.flags & ~(int32_t)0x80000000;
         if (mode != 0 && mode != XL_SS_DISABLE && mode != XL_SS_ONSTACK) {
             return -XL_EINVAL;
         }
@@ -311,22 +281,6 @@ static const char *sig_name(int sig)
     }
 }
 
-/* A SIGILL the guest catches itself still says where it happened.
- *
- * Chromium-based programs install a crash handler (Crashpad) for SIGILL, which
- * writes its report and re-raises: the process just exits with status 132 and
- * nothing names the instruction. That is the one case worth knowing -- an
- * opcode the decoder lacks -- and it is otherwise invisible. A deliberate trap
- * (`ud2`, 0f 0b, from __builtin_trap() or a Rust abort) looks the same from
- * outside, so print the bytes too, and the mapping the pc is in. Rare by
- * nature; the first few per process are enough. */
-/* Which guest module holds `pc`, from the dynamic loader's own list:
- * the program's DT_DEBUG entry points at ld.so's r_debug, whose link_map
- * chain names every loaded object with its load bias. /proc/self/maps
- * cannot say -- the kernel copies a private file mapping into anonymous
- * memory, so no line there carries a path. Guest memory is this process's
- * memory, read directly; every pointer is range-checked first, since this
- * runs on a guest that is about to crash. NULL if not found. */
 static bool guest_ptr_ok(uint64_t p, uint64_t len)
 {
     return p >= 0x10000u && p + len > p && p + len < 0x800000000000ULL;
@@ -345,23 +299,21 @@ static const char *guest_module_of(uint64_t pc, uint64_t *bias_out)
     const phdr_t *ph = (const phdr_t *)(uintptr_t)g_xl_prog_phdr;
     const dyn_t *dyn = NULL;
     for (uint64_t i = 0; i < g_xl_prog_phnum && i < 128u; ++i) {
-        if (ph[i].type == 2u /* PT_DYNAMIC */) {
+        if (ph[i].type == 2u  ) {
             dyn = (const dyn_t *)(uintptr_t)(g_xl_prog_base + ph[i].vaddr);
         }
     }
     const rdebug_t *rd = NULL;
     for (int i = 0; dyn != NULL && i < 512 && guest_ptr_ok((uint64_t)(uintptr_t)&dyn[i], sizeof(dyn_t)); ++i) {
         if (dyn[i].tag == 0) break;
-        if (dyn[i].tag == 21 /* DT_DEBUG */) rd = (const rdebug_t *)(uintptr_t)dyn[i].val;
+        if (dyn[i].tag == 21  ) rd = (const rdebug_t *)(uintptr_t)dyn[i].val;
     }
     if (rd == NULL || !guest_ptr_ok((uint64_t)(uintptr_t)rd, sizeof(*rd))) {
         return NULL;
     }
     const lm_t *lm = rd->map;
     for (int n = 0; n < 1024 && lm != NULL && guest_ptr_ok((uint64_t)(uintptr_t)lm, sizeof(*lm)); ++n, lm = lm->next) {
-        /* The object's extent from its own program headers: its ELF header
-         * is at the start of its first segment, which for a shared object
-         * is at the load bias. The program itself is "" in the list. */
+
         const uint8_t *eh = (const uint8_t *)(uintptr_t)lm->addr;
         const phdr_t *p = NULL;
         uint64_t pn = 0;
@@ -375,7 +327,7 @@ static const char *guest_module_of(uint64_t pc, uint64_t *bias_out)
             }
         }
         for (uint64_t i = 0; p != NULL && i < pn && i < 128u; ++i) {
-            if (p[i].type == 1u /* PT_LOAD */ && pc >= lm->addr + p[i].vaddr &&
+            if (p[i].type == 1u   && pc >= lm->addr + p[i].vaddr &&
                 pc < lm->addr + p[i].vaddr + p[i].memsz) {
                 *bias_out = lm->addr;
                 const char *name = lm->name;
@@ -458,9 +410,7 @@ void xl_signal_raise_sync(gthread_t *t, int sig, int code, uint64_t addr)
     }
     if (act->handler == XL_SIG_DFL || act->handler == XL_SIG_IGN ||
         (t->guest_mask & XL_SIGBIT(sig)) != 0u) {
-        /* Nothing in the guest will catch it: the process dies of it, as
-         * it would natively. Say where first -- an illegal instruction is
-         * most likely one the interpreter does not know. */
+
         xl_log("%s %s (code %d) at pc %lx, address %lx%s",
                g_xl_exe_path, sig_name(sig), code, guest_pc(t), addr,
                sig == XL_SIGILL ? " -- instruction not supported?" : "");
@@ -547,8 +497,7 @@ void xl_signal_deliver(gthread_t *t)
             xl_unlock(&g_actions_lock);
         }
         xl_signal_set_guest_mask(t, m);
-        /* One handler per pass; anything else still pending interrupts the
-         * handler right away, as nested delivery would. */
+
         if ((t->sig_pending & ~t->guest_mask) != 0u) {
             t->sig_pending_flag = 1;
         }

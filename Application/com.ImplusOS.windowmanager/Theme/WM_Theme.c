@@ -5,13 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * The shell draws in white and greys only: the shared palette is built as
- * usual (so the light/dark surfaces stay the same), then theme_make_grey()
- * swaps the accent and the danger colour for fixed greys and strips every
- * entry of its hue. Applications drawing with UI.h keep the coloured accent
- * unless they ask for the same greys themselves.
- */
 static void wm_theme_set_accent(wm_theme_t *theme, uint32_t accent, bool dark)
 {
     if (!theme) return;
@@ -36,7 +29,6 @@ static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-/* `key = <unsigned>` anywhere in `text`; `fallback` when absent. */
 static uint32_t read_metric(const char *text, const char *key, uint32_t fallback)
 {
     size_t key_len = strlen(key);

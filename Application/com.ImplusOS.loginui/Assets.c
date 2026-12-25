@@ -1,10 +1,3 @@
-/*
- * The one piece of the window manager's Core/WM_Assets.c the login screen
- * needs: its PNG loader. The WM's icons (UI/WM_Icons.c, compiled in from the
- * window manager's tree) read their pointer image through it, and the
- * wallpaper and the Start-button logo come through it here too.
- */
-
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -28,8 +21,6 @@ static void *login_realloc_sized(void *pointer, size_t old_size, size_t new_size
     return replacement;
 }
 
-/* stb declares its unused entry points static; GCC reports those at the end
- * of the file, past any push/pop. */
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -50,7 +41,6 @@ static void *login_realloc_sized(void *pointer, size_t old_size, size_t new_size
 #include "Header/stb_image.h"
 #pragma GCC diagnostic pop
 
-/* ARGB pixels (free() them), as the window manager's loader returns. */
 uint32_t *wm_assets_load_png(const char *path, uint32_t *width, uint32_t *height)
 {
     if (!path || !width || !height) return NULL;

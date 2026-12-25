@@ -1,9 +1,3 @@
-/*
- * Host harness: builds the compositor's real Compositor.c + Wayland.c on
- * Linux by supplying the ImplusOS syscall surface they use, so the wire
- * protocol can be driven by a real libwayland client (the very gtk3-demo
- * binary the image ships) before any QEMU boot.
- */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,7 +77,7 @@ uint64_t syscall2(uint64_t n, uint64_t a, uint64_t b)
         ssize_t r = recvmsg((int)a, m, MSG_DONTWAIT);
         if (r < 0) return (uint64_t)(int64_t)(errno == EAGAIN ? -11 : -5);
         if (r == 0) return 0;
-        /* The ImplusOS kernel reports the used control length the same way. */
+
         return (uint64_t)r;
     }
     default: return 0;
@@ -101,7 +95,6 @@ uint64_t syscall3(uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     return 0;
 }
 
-/* ---- shared memory: an ImplusOS handle is just the fd here ---- */
 int32_t os_shared_memory_create(uint32_t size)
 {
     int fd = memfd_create("wlc", 0);
@@ -133,7 +126,6 @@ int32_t os_shared_memory_unmap(int32_t handle, void *address)
 }
 int32_t file_close(int32_t fd) { return close(fd); }
 
-/* ---- process / time ---- */
 void process_yield(void) { sched_yield(); }
 void process_exit(int32_t s) { exit(s); }
 void sleep_ms(uint64_t ms) { usleep((useconds_t)(ms * 1000u)); }
@@ -151,7 +143,6 @@ int32_t process_get_launch_argument(char *buf, uint32_t cap)
     return 0;
 }
 
-/* ---- display / input: a panel-mode output backed by plain memory ---- */
 #define OUT_W 1280u
 #define OUT_H 800u
 static uint32_t g_fake_fb[OUT_W * OUT_H];
@@ -177,11 +168,8 @@ void draw_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c)
 { (void)x; (void)y; (void)w; (void)h; (void)c; }
 
 int32_t window_register_service(void) { return 0; }
-int32_t window_get_wm_pid(void) { return -1; }          /* no WM -> panel mode */
-/* Scripted input: "<frame> m <dx> <dy> <buttons>" or "<frame> k <sc> <down>"
- * one per line in $WLC_INPUT, delivered once the given frame has been
- * presented. Lets a run exercise pointer and keyboard routing without a
- * human at the keyboard. */
+int32_t window_get_wm_pid(void) { return -1; }
+
 typedef struct { unsigned at; char kind; int a, b, c; int fired; } script_ev_t;
 static script_ev_t g_script[64];
 static unsigned g_script_n;
@@ -241,7 +229,6 @@ int32_t input_read_mouse(input_mouse_event_t *e)
     return 1;
 }
 
-/* hosted-mode entry points, unused in this harness */
 window_id_t window_create(uint32_t w, uint32_t h, const char *t)
 { (void)w; (void)h; (void)t; return 0; }
 void window_destroy(window_id_t w) { (void)w; }
@@ -254,8 +241,7 @@ void window_damage(window_id_t w, uint32_t a, uint32_t b, uint32_t c, uint32_t d
 void window_show(window_id_t w) { (void)w; }
 void window_raise(window_id_t w) { (void)w; }
 int32_t window_set_surface_opaque(window_id_t w, bool o) { (void)w; (void)o; return 0; }
-/* The hosted backend asks for a positioned, undecorated session surface;
- * on the host both are the same single buffer window_create() hands back. */
+
 window_id_t window_create_ex(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                              uint32_t bg, const char *t)
 {
@@ -268,14 +254,12 @@ int32_t window_subscribe_mouse(window_id_t w) { (void)w; return 0; }
 int32_t window_input_keyboard_poll(input_keyboard_event_t *e) { (void)e; return 0; }
 int32_t window_input_mouse_poll(input_mouse_event_t *e) { (void)e; return 0; }
 
-/* ---- harness driver ---- */
-void wlc_main(void);                      /* Compositor.c's _start, renamed */
+void wlc_main(void);
 extern uint32_t *wlc_test_canvas(void);
 extern uint32_t wlc_test_frames(void);
 
 uint32_t wlc_test_frames(void) { return g_frames; }
 
-/* Dump the scanout so the run can be inspected as an image. */
 static void dump_to(const char *p)
 {
     FILE *f = fopen(p, "wb");

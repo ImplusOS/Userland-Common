@@ -1,18 +1,3 @@
-/*
- * AArch64 scalar floating point and Advanced SIMD.
- *
- * Arithmetic runs on the host FP unit in the guest's rounding mode
- * (a64_fpcr_apply); what IEEE leaves open is done the ARM way explicitly,
- * so the same results come out on an x86_64 host:
- *   - NaN results: an SNaN operand wins over a QNaN, the first over the
- *     second, and an invalid operation gives the positive default NaN
- *     (always the default NaN with FPCR.DN);
- *   - FMAX/FMIN propagate NaNs and order -0 below +0; FMAXNM/FMINNM prefer
- *     a number to a quiet NaN;
- *   - float -> integer conversion saturates, and NaN converts to 0.
- * Rounding to integral (FRINT*) and FMA are computed without libm.
- */
-
 #include "a64_ops.h"
 #include "host.h"
 
@@ -23,8 +8,6 @@ static inline double u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); re
 
 #define FPCR_DN (1u << 25)
 #define FPCR_RMODE(c) (((c)->fpcr >> 22) & 3u)
-
-/* ---- NaN handling ---------------------------------------------------------------- */
 
 static inline bool snan_d(double x) { uint64_t u = d2u(x); return (u & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL && (u & 0x000FFFFFFFFFFFFFULL) != 0u && (u & 0x0008000000000000ULL) == 0u; }
 static inline bool snan_f(float x) { uint32_t u = f2u(x); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u && (u & 0x00400000u) == 0u; }
@@ -51,22 +34,19 @@ static float nan_f(const a64cpu_t *c, float r, float a, float b)
     return u2f(0x7FC00000u);
 }
 
-/* ---- rounding without libm ----------------------------------------------------------- */
-
 static double cpsign(double x, double s) { return u2d((d2u(x) & ~(1ULL << 63)) | (d2u(s) & (1ULL << 63))); }
 
 static double r_trunc(double x)
 {
-    if (!(x > -4503599627370496.0 && x < 4503599627370496.0)) return x;   /* NaN, inf, integral */
+    if (!(x > -4503599627370496.0 && x < 4503599627370496.0)) return x;
     return cpsign((double)(int64_t)x, x);
 }
 
-/* mode: 0 nearest-even, 1 +inf, 2 -inf, 3 zero, 4 nearest-away */
 static double r_round(double x, unsigned mode)
 {
     double t = r_trunc(x);
     if (t == x || x != x) return x;
-    double d = x - t;           /* exact, |d| < 1, same sign as x */
+    double d = x - t;
     double one = x < 0 ? -1.0 : 1.0;
     switch (mode) {
     case 1: return x > 0 ? t + 1.0 : cpsign(t, x);
@@ -84,7 +64,7 @@ static double r_round(double x, unsigned mode)
 
 static unsigned host_mode(unsigned rmode)
 {
-    /* FPCR.RMode: 0 RN, 1 RP, 2 RM, 3 RZ -- same numbering as r_round */
+
     return rmode;
 }
 
@@ -106,7 +86,6 @@ static float fma_f(float a, float b, float c)
 #endif
 }
 
-/* saturating float -> integer, `bits` wide, signed or not */
 static uint64_t f2int(double v, unsigned mode, bool is_signed, unsigned bits)
 {
     if (v != v) return 0;
@@ -124,15 +103,13 @@ static uint64_t f2int(double v, unsigned mode, bool is_signed, unsigned bits)
     return (uint64_t)r;
 }
 
-/* ---- half precision (FCVT only) ---------------------------------------------------- */
-
 static float h2f(uint16_t h)
 {
     uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
     if (e == 0x1Fu) return u2f(s | 0x7F800000u | (m << 13));
     if (e == 0u) {
         if (m == 0u) return u2f(s);
-        float v = (float)m * (1.0f / 16777216.0f);    /* m * 2^-24 */
+        float v = (float)m * (1.0f / 16777216.0f);
         return s ? -v : v;
     }
     return u2f(s | ((e + 112u) << 23) | (m << 13));
@@ -160,8 +137,6 @@ static uint16_t f2h(float f)
     return r;
 }
 
-/* ---- FPCR/FPSR <-> host ------------------------------------------------------------- */
-
 void a64_fpcr_apply(a64cpu_t *c)
 {
 #if defined(__aarch64__)
@@ -170,7 +145,7 @@ void a64_fpcr_apply(a64cpu_t *c)
     uint64_t s = c->fpsr & 0x9Fu;
     __asm__ volatile("msr fpsr, %0" :: "r"(s));
 #elif defined(__x86_64__)
-    static const uint32_t rc[4] = { 0u, 2u, 1u, 3u };   /* RN, RP, RM, RZ -> x86 RC */
+    static const uint32_t rc[4] = { 0u, 2u, 1u, 3u };
     uint32_t m = 0x1F80u | (rc[FPCR_RMODE(c)] << 13);
     if (c->fpcr & (1u << 24)) m |= 0x8040u;
     const uint32_t f = c->fpsr;
@@ -208,9 +183,6 @@ void a64_fpsr_collect(a64cpu_t *c)
 #endif
 }
 
-/* ---- scalar FP helpers -------------------------------------------------------------- */
-
-/* Write a scalar: the rest of the vector register is zeroed. */
 static inline void set_s(a64cpu_t *c, unsigned r, float v) { memset(&c->v[r], 0, 16); c->v[r].f[0] = v; }
 static inline void set_d(a64cpu_t *c, unsigned r, double v) { memset(&c->v[r], 0, 16); c->v[r].fd[0] = v; }
 
@@ -244,7 +216,6 @@ static float fmax_rule_f(const a64cpu_t *c, float a, float b, bool max, bool nm)
     return max ? (a > b ? a : b) : (a < b ? a : b);
 }
 
-/* binary op, opcode as in "FP data-processing (2 source)" */
 double a64_fop2_d(const a64cpu_t *c, unsigned op, double a, double b)
 {
     double r;
@@ -257,7 +228,7 @@ double a64_fop2_d(const a64cpu_t *c, unsigned op, double a, double b)
     case 5: return fmax_rule(c, a, b, false, false);
     case 6: return fmax_rule(c, a, b, true, true);
     case 7: return fmax_rule(c, a, b, false, true);
-    default: r = -(a * b); break;           /* 8: FNMUL */
+    default: r = -(a * b); break;
     }
     return nan_d(c, r, a, b);
 }
@@ -289,37 +260,35 @@ static uint32_t fcmp_flags(double a, double b)
 
 static double frint(const a64cpu_t *c, double v, unsigned op)
 {
-    /* opcode 001xxx: N P M Z A - X I */
+
     switch (op & 7u) {
     case 0: return r_round(v, 0);
     case 1: return r_round(v, 1);
     case 2: return r_round(v, 2);
     case 3: return r_round(v, 3);
     case 4: return r_round(v, 4);
-    default: return r_round(v, host_mode(FPCR_RMODE(c)));  /* X, I */
+    default: return r_round(v, host_mode(FPCR_RMODE(c)));
     }
 }
-
-/* ---- scalar floating point ------------------------------------------------------------ */
 
 static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
     const unsigned type = BITS(w, 23, 22), rd = w & 31u, rn = BITS(w, 9, 5), rm = BITS(w, 20, 16);
     const bool dbl = type == 1u;
 
-    if ((w & 0x5F20FC00u) == 0x1E200000u) {         /* FP <-> integer */
+    if ((w & 0x5F20FC00u) == 0x1E200000u) {
         const bool sf = BIT(w, 31);
         const unsigned rmode = BITS(w, 20, 19), opcode = BITS(w, 18, 16);
-        if (opcode == 6u || opcode == 7u) {          /* FMOV general <-> FP */
+        if (opcode == 6u || opcode == 7u) {
             if (rmode == 0u) {
-                if (opcode == 7u) {                  /* to FP */
+                if (opcode == 7u) {
                     uint64_t v = rn == 31u ? 0u : c->x[rn];
                     memset(&c->v[rd], 0, 16);
                     if (sf && type == 1u) c->v[rd].d[0] = v;
                     else if (!sf && type == 0u) c->v[rd].s[0] = (uint32_t)v;
                     else if (type == 3u) c->v[rd].h[0] = (uint16_t)v;
                     else return A64_UD(t);
-                } else {                             /* to general */
+                } else {
                     uint64_t v;
                     if (sf && type == 1u) v = c->v[rn].d[0];
                     else if (!sf && type == 0u) v = c->v[rn].s[0];
@@ -329,7 +298,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
                 }
                 return 0;
             }
-            if (rmode == 1u && sf && type == 2u) {   /* FMOV Vd.D[1] <-> Xn */
+            if (rmode == 1u && sf && type == 2u) {
                 if (opcode == 7u) c->v[rd].d[1] = rn == 31u ? 0u : c->x[rn];
                 else if (rd != 31u) c->x[rd] = c->v[rn].d[1];
                 return 0;
@@ -337,7 +306,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
             return A64_UD(t);
         }
         if (type > 1u) return A64_UD(t);
-        if (opcode == 2u || opcode == 3u) {          /* SCVTF, UCVTF */
+        if (opcode == 2u || opcode == 3u) {
             if (rmode != 0u) return A64_UD(t);
             uint64_t v = rn == 31u ? 0u : c->x[rn];
             if (!sf) v = opcode == 2u ? (uint64_t)(int64_t)(int32_t)v : (uint32_t)v;
@@ -345,7 +314,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
             else set_s(c, rd, opcode == 2u ? (float)(int64_t)v : (float)v);
             return 0;
         }
-        /* FCVT{N,P,M,Z}{S,U}, FCVTA{S,U} */
+
         unsigned mode;
         if (opcode == 0u || opcode == 1u) mode = rmode == 0u ? 0u : rmode == 1u ? 1u : rmode == 2u ? 2u : 3u;
         else if (opcode == 4u || opcode == 5u) { if (rmode != 0u) return A64_UD(t); mode = 4u; }
@@ -355,7 +324,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         if (rd != 31u) c->x[rd] = sf ? r : (uint32_t)r;
         return 0;
     }
-    if ((w & 0x5F200000u) == 0x1E000000u) {         /* FP <-> fixed point */
+    if ((w & 0x5F200000u) == 0x1E000000u) {
         const bool sf = BIT(w, 31);
         const unsigned rmode = BITS(w, 20, 19), opcode = BITS(w, 18, 16), scale = 64u - BITS(w, 15, 10);
         if (type > 1u || (!sf && scale > 32u)) return A64_UD(t);
@@ -376,9 +345,9 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         }
         return A64_UD(t);
     }
-    if ((w & 0xFF207C00u) == 0x1E204000u) {         /* FP data-processing, 1 source */
+    if ((w & 0xFF207C00u) == 0x1E204000u) {
         const unsigned opcode = BITS(w, 20, 15);
-        if (opcode >= 4u && opcode <= 7u) {          /* FCVT between precisions */
+        if (opcode >= 4u && opcode <= 7u) {
             unsigned to = opcode & 3u;
             double v;
             if (type == 0u) v = c->v[rn].f[0];
@@ -386,7 +355,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
             else if (type == 3u) v = h2f(c->v[rn].h[0]);
             else return A64_UD(t);
             if (v != v && !(c->fpcr & FPCR_DN)) {
-                /* keep the payload, quietened (the conversion does that) */
+
             }
             if (to == 0u) set_s(c, rd, (float)v);
             else if (to == 1u) set_d(c, rd, v);
@@ -398,9 +367,9 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         double a = dbl ? c->v[rn].fd[0] : (double)c->v[rn].f[0];
         double r;
         switch (opcode) {
-        case 0: r = a; break;                               /* FMOV */
-        case 1: r = u2d(d2u(a) & ~(1ULL << 63)); break;      /* FABS */
-        case 2: r = u2d(d2u(a) ^ (1ULL << 63)); break;       /* FNEG */
+        case 0: r = a; break;
+        case 1: r = u2d(d2u(a) & ~(1ULL << 63)); break;
+        case 2: r = u2d(d2u(a) ^ (1ULL << 63)); break;
         case 3:
             if (dbl) { double s = __builtin_sqrt(a); set_d(c, rd, nan_d(c, s, a, a)); }
             else { float af = c->v[rn].f[0], s = __builtin_sqrtf(af); set_s(c, rd, nan_f(c, s, af, af)); }
@@ -428,20 +397,20 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         }
         return 0;
     }
-    if ((w & 0xFF203C00u) == 0x1E202000u) {         /* FCMP, FCMPE */
+    if ((w & 0xFF203C00u) == 0x1E202000u) {
         if (type > 1u) return A64_UD(t);
         double a = dbl ? c->v[rn].fd[0] : (double)c->v[rn].f[0];
         double b = BIT(w, 3) ? 0.0 : (dbl ? c->v[rm].fd[0] : (double)c->v[rm].f[0]);
         c->nzcv = fcmp_flags(a, b);
         return 0;
     }
-    if ((w & 0xFF201C00u) == 0x1E201000u) {         /* FMOV (immediate) */
+    if ((w & 0xFF201C00u) == 0x1E201000u) {
         if (BITS(w, 9, 5) != 0u || type > 1u) return A64_UD(t);
         unsigned imm8 = BITS(w, 20, 13);
-        /* VFPExpandImm */
+
         unsigned sgn = imm8 >> 7, b6 = (imm8 >> 6) & 1u, low = imm8 & 0x3Fu;
         if (dbl) {
-            uint64_t e = ((uint64_t)(b6 ? 0xFFu : 0x100u)) << 2;   /* NOT(b):Replicate(b,8) */
+            uint64_t e = ((uint64_t)(b6 ? 0xFFu : 0x100u)) << 2;
             uint64_t exp = (((uint64_t)(!b6)) << 10) | ((b6 ? 0xFFULL : 0ULL) << 2) | ((low >> 4) & 3u);
             (void)e;
             uint64_t u = ((uint64_t)sgn << 63) | (exp << 52) | ((uint64_t)(low & 15u) << 48);
@@ -453,7 +422,7 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         }
         return 0;
     }
-    if ((w & 0xFF200C00u) == 0x1E200400u) {         /* FCCMP, FCCMPE */
+    if ((w & 0xFF200C00u) == 0x1E200400u) {
         if (type > 1u) return A64_UD(t);
         if (a64_cond(c->nzcv, BITS(w, 15, 12))) {
             double a = dbl ? c->v[rn].fd[0] : (double)c->v[rn].f[0];
@@ -464,26 +433,26 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
         }
         return 0;
     }
-    if ((w & 0xFF200C00u) == 0x1E200800u) {         /* FP data-processing, 2 sources */
+    if ((w & 0xFF200C00u) == 0x1E200800u) {
         unsigned op = BITS(w, 15, 12);
         if (type > 1u || op > 8u) return A64_UD(t);
         if (dbl) set_d(c, rd, a64_fop2_d(c, op, c->v[rn].fd[0], c->v[rm].fd[0]));
         else set_s(c, rd, a64_fop2_f(c, op, c->v[rn].f[0], c->v[rm].f[0]));
         return 0;
     }
-    if ((w & 0xFF200C00u) == 0x1E200C00u) {         /* FCSEL */
+    if ((w & 0xFF200C00u) == 0x1E200C00u) {
         if (type > 1u) return A64_UD(t);
         unsigned src = a64_cond(c->nzcv, BITS(w, 15, 12)) ? rn : rm;
         if (dbl) { uint64_t u = c->v[src].d[0]; memset(&c->v[rd], 0, 16); c->v[rd].d[0] = u; }
         else { uint32_t u = c->v[src].s[0]; memset(&c->v[rd], 0, 16); c->v[rd].s[0] = u; }
         return 0;
     }
-    if ((w & 0xFF000000u) == 0x1F000000u) {         /* FMADD, FMSUB, FNMADD, FNMSUB */
+    if ((w & 0xFF000000u) == 0x1F000000u) {
         if (type > 1u) return A64_UD(t);
         const unsigned ra = BITS(w, 14, 10);
         const bool o1 = BIT(w, 21), o0 = BIT(w, 15);
         if (dbl) {
-            /* FMADD a+nm, FMSUB a-nm, FNMADD -a-nm, FNMSUB -a+nm */
+
             double a = c->v[ra].fd[0], n = c->v[rn].fd[0], m = c->v[rm].fd[0];
             if (o0 != o1) n = -n;
             if (o1) a = -a;
@@ -503,9 +472,6 @@ static int fp_scalar(gthread_t *t, a64cpu_t *c, uint32_t w)
     return A64_UD(t);
 }
 
-/* ---- Advanced SIMD helpers ------------------------------------------------------------ */
-
-/* element e (size esize bits) of v, zero-extended */
 static inline uint64_t el(const vreg_t *v, unsigned esize, unsigned e)
 {
     switch (esize) {
@@ -559,8 +525,6 @@ static uint64_t sat_u(int64_t v, unsigned esize, bool *sat)
     return (uint64_t)v;
 }
 
-/* ---- vector: three same --------------------------------------------------------------- */
-
 static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
 {
     const bool q = BIT(w, 30) || scalar, u = BIT(w, 29);
@@ -570,9 +534,9 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     vreg_t r;
     memset(&r, 0, sizeof(r));
 
-    if (opcode >= 0x18u) {                          /* floating point */
+    if (opcode >= 0x18u) {
         const bool dbl = (size & 1u) != 0u;
-        const unsigned hi = size >> 1;                /* bit 23 */
+        const unsigned hi = size >> 1;
         const unsigned lanes = scalar ? 1u : (dbl ? (q ? 2u : 0u) : (q ? 4u : 2u));
         if (dbl && !q && !scalar) return A64_UD(t);
         const unsigned key = (u << 6) | (hi << 5) | opcode;
@@ -581,35 +545,35 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             double res = 0;
             bool is_mask = false, m = false;
             switch (key) {
-            case 0x18: res = dbl ? a64_fop2_d(c, 6, x, y) : a64_fop2_f(c, 6, (float)x, (float)y); break;   /* FMAXNM */
-            case 0x19: {                                                                         /* FMLA */
+            case 0x18: res = dbl ? a64_fop2_d(c, 6, x, y) : a64_fop2_f(c, 6, (float)x, (float)y); break;
+            case 0x19: {
                 double acc = dbl ? c->v[rd].fd[e] : c->v[rd].f[e];
                 res = dbl ? fma_d(x, y, acc) : fma_f((float)x, (float)y, (float)acc);
                 break;
             }
-            case 0x1A: res = dbl ? a64_fop2_d(c, 2, x, y) : a64_fop2_f(c, 2, (float)x, (float)y); break;   /* FADD */
-            case 0x1B: res = dbl ? x * y : (float)x * (float)y; break;                            /* FMULX */
-            case 0x1C: is_mask = true; m = x == y; break;                                          /* FCMEQ */
-            case 0x1E: res = dbl ? a64_fop2_d(c, 4, x, y) : a64_fop2_f(c, 4, (float)x, (float)y); break;   /* FMAX */
-            case 0x1F: res = dbl ? 2.0 - x * y : 2.0f - (float)x * (float)y; break;               /* FRECPS */
-            case 0x38: res = dbl ? a64_fop2_d(c, 7, x, y) : a64_fop2_f(c, 7, (float)x, (float)y); break;   /* FMINNM */
-            case 0x39: {                                                                         /* FMLS */
+            case 0x1A: res = dbl ? a64_fop2_d(c, 2, x, y) : a64_fop2_f(c, 2, (float)x, (float)y); break;
+            case 0x1B: res = dbl ? x * y : (float)x * (float)y; break;
+            case 0x1C: is_mask = true; m = x == y; break;
+            case 0x1E: res = dbl ? a64_fop2_d(c, 4, x, y) : a64_fop2_f(c, 4, (float)x, (float)y); break;
+            case 0x1F: res = dbl ? 2.0 - x * y : 2.0f - (float)x * (float)y; break;
+            case 0x38: res = dbl ? a64_fop2_d(c, 7, x, y) : a64_fop2_f(c, 7, (float)x, (float)y); break;
+            case 0x39: {
                 double acc = dbl ? c->v[rd].fd[e] : c->v[rd].f[e];
                 res = dbl ? fma_d(-x, y, acc) : fma_f(-(float)x, (float)y, (float)acc);
                 break;
             }
-            case 0x3A: res = dbl ? a64_fop2_d(c, 3, x, y) : a64_fop2_f(c, 3, (float)x, (float)y); break;   /* FSUB */
-            case 0x3E: res = dbl ? a64_fop2_d(c, 5, x, y) : a64_fop2_f(c, 5, (float)x, (float)y); break;   /* FMIN */
-            case 0x3F: res = dbl ? (3.0 - x * y) / 2.0 : (3.0f - (float)x * (float)y) / 2.0f; break; /* FRSQRTS */
-            case 0x7A: res = dbl ? a64_fop2_d(c, 3, x, y) : a64_fop2_f(c, 3, (float)x, (float)y);         /* FABD */
+            case 0x3A: res = dbl ? a64_fop2_d(c, 3, x, y) : a64_fop2_f(c, 3, (float)x, (float)y); break;
+            case 0x3E: res = dbl ? a64_fop2_d(c, 5, x, y) : a64_fop2_f(c, 5, (float)x, (float)y); break;
+            case 0x3F: res = dbl ? (3.0 - x * y) / 2.0 : (3.0f - (float)x * (float)y) / 2.0f; break;
+            case 0x7A: res = dbl ? a64_fop2_d(c, 3, x, y) : a64_fop2_f(c, 3, (float)x, (float)y);
                        res = res < 0 ? -res : res; break;
-            case 0x5B: res = dbl ? a64_fop2_d(c, 0, x, y) : a64_fop2_f(c, 0, (float)x, (float)y); break;   /* FMUL */
-            case 0x5C: is_mask = true; m = x >= y; break;                                          /* FCMGE */
-            case 0x5D: is_mask = true; m = (x < 0 ? -x : x) >= (y < 0 ? -y : y); break;            /* FACGE */
-            case 0x5F: res = dbl ? a64_fop2_d(c, 1, x, y) : a64_fop2_f(c, 1, (float)x, (float)y); break;   /* FDIV */
-            case 0x7C: is_mask = true; m = x > y; break;                                           /* FCMGT */
-            case 0x7D: is_mask = true; m = (x < 0 ? -x : x) > (y < 0 ? -y : y); break;             /* FACGT */
-            case 0x58: case 0x5A: case 0x5E: case 0x78: case 0x7E: {                              /* pairwise */
+            case 0x5B: res = dbl ? a64_fop2_d(c, 0, x, y) : a64_fop2_f(c, 0, (float)x, (float)y); break;
+            case 0x5C: is_mask = true; m = x >= y; break;
+            case 0x5D: is_mask = true; m = (x < 0 ? -x : x) >= (y < 0 ? -y : y); break;
+            case 0x5F: res = dbl ? a64_fop2_d(c, 1, x, y) : a64_fop2_f(c, 1, (float)x, (float)y); break;
+            case 0x7C: is_mask = true; m = x > y; break;
+            case 0x7D: is_mask = true; m = (x < 0 ? -x : x) > (y < 0 ? -y : y); break;
+            case 0x58: case 0x5A: case 0x5E: case 0x78: case 0x7E: {
                 unsigned half = lanes / 2u;
                 const vreg_t *src = e < half ? &a : &b;
                 unsigned k = (e % (half ? half : 1u)) * 2u;
@@ -633,11 +597,10 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         return 0;
     }
 
-    /* integer */
     const unsigned esize = 8u << size;
     const unsigned lanes = scalar ? 1u : (q ? 128u : 64u) / esize;
     if (!scalar && size == 3u && !q && opcode != 0x03u) return A64_UD(t);
-    if (opcode == 0x03u) {                          /* AND BIC ORR ORN EOR BSL BIT BIF */
+    if (opcode == 0x03u) {
         for (unsigned k = 0; k < 2u; ++k) {
             uint64_t x = a.d[k], y = b.d[k], d = c->v[rd].d[k], res;
             switch ((u << 2) | size) {
@@ -646,9 +609,9 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             case 2: res = x | y; break;
             case 3: res = x | ~y; break;
             case 4: res = x ^ y; break;
-            case 5: res = (d & x) | (~d & y); break;        /* BSL */
-            case 6: res = (y & x) | (~y & d); break;        /* BIT */
-            default: res = (~y & x) | (y & d); break;       /* BIF */
+            case 5: res = (d & x) | (~d & y); break;
+            case 6: res = (y & x) | (~y & d); break;
+            default: res = (~y & x) | (y & d); break;
             }
             r.d[k] = res;
         }
@@ -661,63 +624,63 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         int64_t sx_ = sel(&a, esize, e), sy = sel(&b, esize, e);
         const uint64_t m = emask(esize);
         switch ((u << 5) | opcode) {
-        case 0x01: res = sat_s(sx_ + sy, esize, &sat); break;                   /* SQADD */
-        case 0x21: res = sat_u((int64_t)(x + y), esize, &sat);                  /* UQADD */
+        case 0x01: res = sat_s(sx_ + sy, esize, &sat); break;
+        case 0x21: res = sat_u((int64_t)(x + y), esize, &sat);
                    if (esize == 64 && x + y < x) { res = ~0ULL; sat = true; } break;
-        case 0x05: res = sat_s(sx_ - sy, esize, &sat); break;                   /* SQSUB */
-        case 0x25: res = x < y ? (sat = true, 0u) : x - y; break;               /* UQSUB */
-        case 0x00: res = (uint64_t)((sx_ + sy) >> 1); break;                    /* SHADD */
-        case 0x20: res = (x + y) >> 1; break;                                   /* UHADD */
-        case 0x02: res = (uint64_t)((sx_ + sy + 1) >> 1); break;                /* SRHADD */
-        case 0x22: res = (x + y + 1u) >> 1; break;                              /* URHADD */
-        case 0x06: res = sx_ > sy ? m : 0u; break;                              /* CMGT */
-        case 0x26: res = x > y ? m : 0u; break;                                 /* CMHI */
-        case 0x07: res = sx_ >= sy ? m : 0u; break;                             /* CMGE */
-        case 0x27: res = x >= y ? m : 0u; break;                                /* CMHS */
-        case 0x08: case 0x28: {                                                 /* SSHL, USHL */
+        case 0x05: res = sat_s(sx_ - sy, esize, &sat); break;
+        case 0x25: res = x < y ? (sat = true, 0u) : x - y; break;
+        case 0x00: res = (uint64_t)((sx_ + sy) >> 1); break;
+        case 0x20: res = (x + y) >> 1; break;
+        case 0x02: res = (uint64_t)((sx_ + sy + 1) >> 1); break;
+        case 0x22: res = (x + y + 1u) >> 1; break;
+        case 0x06: res = sx_ > sy ? m : 0u; break;
+        case 0x26: res = x > y ? m : 0u; break;
+        case 0x07: res = sx_ >= sy ? m : 0u; break;
+        case 0x27: res = x >= y ? m : 0u; break;
+        case 0x08: case 0x28: {
             int8_t s = (int8_t)y;
             if (s >= 0) res = s >= (int)esize ? 0u : x << s;
             else if (u) res = -s >= (int)esize ? 0u : x >> -s;
             else res = (uint64_t)(sx_ >> (-s >= (int)esize ? (int)esize - 1 : -s));
             break;
         }
-        case 0x0C: res = sx_ > sy ? x : y; break;                               /* SMAX */
-        case 0x2C: res = x > y ? x : y; break;                                  /* UMAX */
-        case 0x0D: res = sx_ < sy ? x : y; break;                               /* SMIN */
-        case 0x2D: res = x < y ? x : y; break;                                  /* UMIN */
-        case 0x0E: res = (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break;     /* SABD */
-        case 0x2E: res = x > y ? x - y : y - x; break;                          /* UABD */
-        case 0x0F: res = el(&c->v[rd], esize, e) + (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break; /* SABA */
-        case 0x2F: res = el(&c->v[rd], esize, e) + (x > y ? x - y : y - x); break; /* UABA */
-        case 0x10: res = x + y; break;                                          /* ADD */
-        case 0x30: res = x - y; break;                                          /* SUB */
-        case 0x11: res = (x & y) != 0u ? m : 0u; break;                         /* CMTST */
-        case 0x31: res = x == y ? m : 0u; break;                                /* CMEQ */
-        case 0x12: res = el(&c->v[rd], esize, e) + x * y; break;                /* MLA */
-        case 0x32: res = el(&c->v[rd], esize, e) - x * y; break;                /* MLS */
-        case 0x13: res = x * y; break;                                          /* MUL */
-        case 0x33: {                                                            /* PMUL */
+        case 0x0C: res = sx_ > sy ? x : y; break;
+        case 0x2C: res = x > y ? x : y; break;
+        case 0x0D: res = sx_ < sy ? x : y; break;
+        case 0x2D: res = x < y ? x : y; break;
+        case 0x0E: res = (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break;
+        case 0x2E: res = x > y ? x - y : y - x; break;
+        case 0x0F: res = el(&c->v[rd], esize, e) + (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break;
+        case 0x2F: res = el(&c->v[rd], esize, e) + (x > y ? x - y : y - x); break;
+        case 0x10: res = x + y; break;
+        case 0x30: res = x - y; break;
+        case 0x11: res = (x & y) != 0u ? m : 0u; break;
+        case 0x31: res = x == y ? m : 0u; break;
+        case 0x12: res = el(&c->v[rd], esize, e) + x * y; break;
+        case 0x32: res = el(&c->v[rd], esize, e) - x * y; break;
+        case 0x13: res = x * y; break;
+        case 0x33: {
             uint64_t p = 0;
             for (unsigned k = 0; k < esize; ++k) if ((y >> k) & 1u) p ^= x << k;
             res = p;
             break;
         }
-        case 0x14: case 0x34: case 0x15: case 0x35: case 0x17: {               /* pairwise */
+        case 0x14: case 0x34: case 0x15: case 0x35: case 0x17: {
             unsigned half = lanes / 2u;
             const vreg_t *src = e < half ? &a : &b;
             unsigned k = (e % half) * 2u;
             uint64_t p0 = el(src, esize, k), p1 = el(src, esize, k + 1u);
             int64_t s0 = sel(src, esize, k), s1 = sel(src, esize, k + 1u);
             switch ((u << 5) | opcode) {
-            case 0x14: res = s0 > s1 ? p0 : p1; break;       /* SMAXP */
-            case 0x34: res = p0 > p1 ? p0 : p1; break;       /* UMAXP */
-            case 0x15: res = s0 < s1 ? p0 : p1; break;       /* SMINP */
-            case 0x35: res = p0 < p1 ? p0 : p1; break;       /* UMINP */
-            default: res = p0 + p1; break;                   /* ADDP */
+            case 0x14: res = s0 > s1 ? p0 : p1; break;
+            case 0x34: res = p0 > p1 ? p0 : p1; break;
+            case 0x15: res = s0 < s1 ? p0 : p1; break;
+            case 0x35: res = p0 < p1 ? p0 : p1; break;
+            default: res = p0 + p1; break;
             }
             break;
         }
-        case 0x16: case 0x36: {                                                 /* SQDMULH, SQRDMULH */
+        case 0x16: case 0x36: {
             if (esize != 16 && esize != 32) return A64_UD(t);
             int64_t p = 2 * sx_ * sy + (u ? (1LL << (esize - 1)) : 0);
             res = sat_s(p >> esize, esize, &sat);
@@ -728,13 +691,11 @@ static int simd_three_same(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         }
         set_el(&r, esize, e, res & m);
     }
-    if (sat) c->fpsr |= 1u << 27;   /* QC */
+    if (sat) c->fpsr |= 1u << 27;
     if (scalar) { vreg_t z; memset(&z, 0, sizeof(z)); set_el(&z, esize, 0, el(&r, esize, 0)); c->v[rd] = z; return 0; }
     finish(c, rd, &r, q);
     return 0;
 }
-
-/* ---- vector: two-register misc ------------------------------------------------------------ */
 
 static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
 {
@@ -750,7 +711,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     const unsigned key = (u << 5) | opcode;
 
     switch (key) {
-    case 0x00: case 0x20: case 0x01: {               /* REV64, REV32, REV16 */
+    case 0x00: case 0x20: case 0x01: {
         unsigned cont = key == 0x00 ? 64u : key == 0x20 ? 32u : 16u;
         if (esize >= cont) return A64_UD(t);
         unsigned per = cont / esize;
@@ -760,7 +721,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         }
         break;
     }
-    case 0x02: case 0x22: case 0x06: case 0x26: {   /* SADDLP, UADDLP, SADALP, UADALP */
+    case 0x02: case 0x22: case 0x06: case 0x26: {
         if (size == 3u) return A64_UD(t);
         unsigned out = (q ? 128u : 64u) / (esize * 2u);
         for (unsigned e = 0; e < out; ++e) {
@@ -771,7 +732,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         }
         break;
     }
-    case 0x04: case 0x24:                            /* CLS, CLZ */
+    case 0x04: case 0x24:
         for (unsigned e = 0; e < lanes; ++e) {
             uint64_t x = el(&a, esize, e);
             unsigned n = 0;
@@ -780,11 +741,11 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             set_el(&r, esize, e, n);
         }
         break;
-    case 0x05:                                       /* CNT */
+    case 0x05:
         if (size != 0u) return A64_UD(t);
         for (unsigned e = 0; e < lanes; ++e) r.b[e] = (uint8_t)__builtin_popcount(a.b[e]);
         break;
-    case 0x25:                                       /* NOT (size 0), RBIT (size 1) */
+    case 0x25:
         if (size == 0u) { r.d[0] = ~a.d[0]; r.d[1] = ~a.d[1]; }
         else if (size == 1u) {
             for (unsigned e = 0; e < (q ? 16u : 8u); ++e) {
@@ -794,7 +755,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             }
         } else return A64_UD(t);
         break;
-    case 0x07: case 0x27: {                          /* SQABS, SQNEG */
+    case 0x07: case 0x27: {
         bool sat = false;
         for (unsigned e = 0; e < lanes; ++e) {
             int64_t x = sel(&a, esize, e);
@@ -804,7 +765,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         break;
     }
     case 0x08: case 0x28: case 0x09: case 0x29: case 0x0A: case 0x0B: case 0x2B: {
-        /* CMGT #0, CMGE #0, CMEQ #0, CMLE #0, CMLT #0, ABS, NEG */
+
         for (unsigned e = 0; e < lanes; ++e) {
             int64_t x = sel(&a, esize, e);
             uint64_t res;
@@ -821,9 +782,9 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         }
         break;
     }
-    case 0x12: case 0x32: case 0x14: case 0x34: {   /* XTN, SQXTUN, SQXTN, UQXTN */
+    case 0x12: case 0x32: case 0x14: case 0x34: {
         if (size == 3u) return A64_UD(t);
-        const unsigned de = esize;                    /* narrow element */
+        const unsigned de = esize;
         const unsigned n = 64u / de;
         bool sat = false;
         vreg_t out = c->v[rd];
@@ -845,7 +806,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         c->v[rd] = out;
         return 0;
     }
-    case 0x13:                                       /* SHLL */
+    case 0x13:
     case 0x33: {
         if (key == 0x13 || size == 3u) return A64_UD(t);
         unsigned n = 64u / esize;
@@ -854,13 +815,13 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         return 0;
     }
     default: {
-        /* floating point two-reg misc */
+
         const bool dbl = (size & 1u) != 0u;
         const unsigned hi = size >> 1;
         const unsigned fl = scalar ? 1u : (dbl ? (q ? 2u : 0u) : (q ? 4u : 2u));
         if (dbl && !q && !scalar) return A64_UD(t);
         const unsigned fk = (u << 6) | (hi << 5) | opcode;
-        if (fk == 0x16 || fk == 0x56) {              /* FCVTN, FCVTXN: double -> single, narrow */
+        if (fk == 0x16 || fk == 0x56) {
             vreg_t out = c->v[rd];
             if (!q) memset(&out, 0, sizeof(out));
             if (size == 1u) {
@@ -871,7 +832,7 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             c->v[rd] = out;
             return 0;
         }
-        if (fk == 0x17) {                            /* FCVTL: single -> double, widen */
+        if (fk == 0x17) {
             if (size == 1u) {
                 for (unsigned e = 0; e < 2u; ++e) r.fd[e] = (double)a.f[(q ? 2u : 0u) + e];
             } else {
@@ -886,36 +847,36 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             bool is_int = false, is_mask = false, mk = false;
             uint64_t iv = 0;
             switch (fk) {
-            case 0x18: case 0x19: case 0x38: case 0x39: case 0x58: case 0x59: case 0x79: {   /* FRINT N M P Z A X I */
+            case 0x18: case 0x19: case 0x38: case 0x39: case 0x58: case 0x59: case 0x79: {
                 unsigned mode = fk == 0x18 ? 0u : fk == 0x19 ? 2u : fk == 0x38 ? 1u : fk == 0x39 ? 3u :
                                 fk == 0x58 ? 4u : FPCR_RMODE(c);
                 res = x != x ? x : r_round(x, mode);
                 break;
             }
             case 0x1A: case 0x1B: case 0x3A: case 0x3B: case 0x1C:
-            case 0x5A: case 0x5B: case 0x7A: case 0x7B: case 0x5C: {  /* FCVT{N,M,P,Z,A}{S,U} */
+            case 0x5A: case 0x5B: case 0x7A: case 0x7B: case 0x5C: {
                 unsigned mode = (fk & 0x3Fu) == 0x1A ? 0u : (fk & 0x3Fu) == 0x1B ? 2u : (fk & 0x3Fu) == 0x3A ? 1u :
                                 (fk & 0x3Fu) == 0x3B ? 3u : 4u;
                 is_int = true;
                 iv = f2int(x, mode, (fk & 0x40u) == 0u, dbl ? 64u : 32u);
                 break;
             }
-            case 0x1D: case 0x5D: {                                   /* SCVTF, UCVTF */
+            case 0x1D: case 0x5D: {
                 uint64_t v = dbl ? a.d[e] : a.s[e];
                 if (fk == 0x1D) res = dbl ? (double)(int64_t)v : (double)(float)(int32_t)(uint32_t)v;
                 else res = dbl ? (double)v : (double)(float)(uint32_t)v;
                 break;
             }
-            case 0x2C: is_mask = true; mk = x > 0; break;                     /* FCMGT #0 */
-            case 0x2D: is_mask = true; mk = x == 0; break;                    /* FCMEQ #0 */
-            case 0x2E: is_mask = true; mk = x < 0; break;                     /* FCMLT #0 */
-            case 0x6C: is_mask = true; mk = x >= 0; break;                    /* FCMGE #0 */
-            case 0x6D: is_mask = true; mk = x <= 0; break;                    /* FCMLE #0 */
-            case 0x2F: res = u2d(d2u(x) & ~(1ULL << 63)); if (!dbl) { r.s[e] = a.s[e] & 0x7FFFFFFFu; continue; } break; /* FABS */
-            case 0x6F: res = u2d(d2u(x) ^ (1ULL << 63)); if (!dbl) { r.s[e] = a.s[e] ^ 0x80000000u; continue; } break;  /* FNEG */
-            case 0x7F: res = dbl ? nan_d(c, __builtin_sqrt(x), x, x) : nan_f(c, __builtin_sqrtf((float)x), (float)x, (float)x); break; /* FSQRT */
-            case 0x3D: res = dbl ? 1.0 / x : 1.0f / (float)x; break;          /* FRECPE */
-            case 0x7D: res = dbl ? 1.0 / __builtin_sqrt(x) : 1.0f / __builtin_sqrtf((float)x); break; /* FRSQRTE */
+            case 0x2C: is_mask = true; mk = x > 0; break;
+            case 0x2D: is_mask = true; mk = x == 0; break;
+            case 0x2E: is_mask = true; mk = x < 0; break;
+            case 0x6C: is_mask = true; mk = x >= 0; break;
+            case 0x6D: is_mask = true; mk = x <= 0; break;
+            case 0x2F: res = u2d(d2u(x) & ~(1ULL << 63)); if (!dbl) { r.s[e] = a.s[e] & 0x7FFFFFFFu; continue; } break;
+            case 0x6F: res = u2d(d2u(x) ^ (1ULL << 63)); if (!dbl) { r.s[e] = a.s[e] ^ 0x80000000u; continue; } break;
+            case 0x7F: res = dbl ? nan_d(c, __builtin_sqrt(x), x, x) : nan_f(c, __builtin_sqrtf((float)x), (float)x, (float)x); break;
+            case 0x3D: res = dbl ? 1.0 / x : 1.0f / (float)x; break;
+            case 0x7D: res = dbl ? 1.0 / __builtin_sqrt(x) : 1.0f / __builtin_sqrtf((float)x); break;
             default:
                 return A64_UD(t);
             }
@@ -934,8 +895,6 @@ static int simd_two_misc(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     return 0;
 }
 
-/* ---- across lanes ----------------------------------------------------------------------- */
-
 static int simd_across(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
     const bool q = BIT(w, 30), u = BIT(w, 29);
@@ -944,7 +903,7 @@ static int simd_across(gthread_t *t, a64cpu_t *c, uint32_t w)
     const vreg_t a = c->v[rn];
     vreg_t r;
     memset(&r, 0, sizeof(r));
-    if (opcode == 0x0Cu || opcode == 0x0Fu) {        /* FMAXNMV, FMAXV, FMINNMV, FMINV (single) */
+    if (opcode == 0x0Cu || opcode == 0x0Fu) {
         if (!u || !q || (size & 1u)) return A64_UD(t);
         const bool min = (size & 2u) != 0u;
         unsigned fop = opcode == 0x0Cu ? (min ? 7u : 6u) : (min ? 5u : 4u);
@@ -959,7 +918,7 @@ static int simd_across(gthread_t *t, a64cpu_t *c, uint32_t w)
     uint64_t acc = el(&a, esize, 0);
     int64_t sacc = sel(&a, esize, 0);
     switch ((u << 5) | opcode) {
-    case 0x03: case 0x23: {                          /* SADDLV, UADDLV */
+    case 0x03: case 0x23: {
         int64_t s = 0;
         uint64_t us = 0;
         for (unsigned e = 0; e < lanes; ++e) { s += sel(&a, esize, e); us += el(&a, esize, e); }
@@ -967,21 +926,21 @@ static int simd_across(gthread_t *t, a64cpu_t *c, uint32_t w)
         c->v[rd] = r;
         return 0;
     }
-    case 0x1B:                                       /* ADDV */
+    case 0x1B:
         for (unsigned e = 1; e < lanes; ++e) acc += el(&a, esize, e);
         break;
-    case 0x0A:                                       /* SMAXV */
+    case 0x0A:
         for (unsigned e = 1; e < lanes; ++e) if (sel(&a, esize, e) > sacc) sacc = sel(&a, esize, e);
         acc = (uint64_t)sacc;
         break;
-    case 0x2A:                                       /* UMAXV */
+    case 0x2A:
         for (unsigned e = 1; e < lanes; ++e) if (el(&a, esize, e) > acc) acc = el(&a, esize, e);
         break;
-    case 0x1A:                                       /* SMINV */
+    case 0x1A:
         for (unsigned e = 1; e < lanes; ++e) if (sel(&a, esize, e) < sacc) sacc = sel(&a, esize, e);
         acc = (uint64_t)sacc;
         break;
-    case 0x3A:                                       /* UMINV */
+    case 0x3A:
         for (unsigned e = 1; e < lanes; ++e) if (el(&a, esize, e) < acc) acc = el(&a, esize, e);
         break;
     default:
@@ -992,56 +951,52 @@ static int simd_across(gthread_t *t, a64cpu_t *c, uint32_t w)
     return 0;
 }
 
-/* ---- copy: DUP, INS, UMOV, SMOV ------------------------------------------------------------- */
-
 static int simd_copy(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
     const bool q = BIT(w, 30), op = BIT(w, 29);
     const unsigned imm5 = BITS(w, 20, 16), imm4 = BITS(w, 14, 11), rd = w & 31u, rn = BITS(w, 9, 5);
     if ((imm5 & 15u) == 0u) return A64_UD(t);
-    const unsigned sz = (unsigned)__builtin_ctz(imm5);    /* 0 B, 1 H, 2 S, 3 D */
+    const unsigned sz = (unsigned)__builtin_ctz(imm5);
     const unsigned esize = 8u << sz;
     const unsigned idx = imm5 >> (sz + 1u);
     vreg_t r;
     memset(&r, 0, sizeof(r));
-    if (op) {                                        /* INS (element) */
+    if (op) {
         r = c->v[rd];
         set_el(&r, esize, idx, el(&c->v[rn], esize, imm4 >> sz));
         c->v[rd] = r;
         return 0;
     }
     switch (imm4) {
-    case 0: {                                        /* DUP (element) */
+    case 0: {
         uint64_t v = el(&c->v[rn], esize, idx);
         for (unsigned e = 0; e < (q ? 128u : 64u) / esize; ++e) set_el(&r, esize, e, v);
         c->v[rd] = r;
         return 0;
     }
-    case 1: {                                        /* DUP (general) */
+    case 1: {
         uint64_t v = rn == 31u ? 0u : c->x[rn];
         for (unsigned e = 0; e < (q ? 128u : 64u) / esize; ++e) set_el(&r, esize, e, v & emask(esize));
         c->v[rd] = r;
         return 0;
     }
-    case 3:                                          /* INS (general) */
+    case 3:
         r = c->v[rd];
         set_el(&r, esize, idx, (rn == 31u ? 0u : c->x[rn]) & emask(esize));
         c->v[rd] = r;
         return 0;
-    case 5: {                                        /* SMOV */
+    case 5: {
         int64_t v = sel(&c->v[rn], esize, idx);
         if (rd != 31u) c->x[rd] = q ? (uint64_t)v : (uint32_t)v;
         return 0;
     }
-    case 7:                                          /* UMOV */
+    case 7:
         if (rd != 31u) c->x[rd] = el(&c->v[rn], esize, idx);
         return 0;
     default:
         return A64_UD(t);
     }
 }
-
-/* ---- permutes, EXT, TBL ---------------------------------------------------------------------- */
 
 static int simd_permute(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
@@ -1056,17 +1011,17 @@ static int simd_permute(gthread_t *t, a64cpu_t *c, uint32_t w)
     for (unsigned e = 0; e < lanes; ++e) {
         uint64_t v;
         switch (opcode) {
-        case 1: case 5: {                            /* UZP1, UZP2 */
+        case 1: case 5: {
             unsigned k = 2u * e + (opcode == 5u ? 1u : 0u);
             v = k < lanes ? el(&a, esize, k) : el(&b, esize, k - lanes);
             break;
         }
-        case 2: case 6: {                            /* TRN1, TRN2 */
+        case 2: case 6: {
             unsigned p = (e & ~1u) + (opcode == 6u ? 1u : 0u);
             v = (e & 1u) ? el(&b, esize, p) : el(&a, esize, p);
             break;
         }
-        case 3: case 7: {                            /* ZIP1, ZIP2 */
+        case 3: case 7: {
             unsigned base = opcode == 7u ? half : 0u;
             v = (e & 1u) ? el(&b, esize, base + e / 2u) : el(&a, esize, base + e / 2u);
             break;
@@ -1115,8 +1070,6 @@ static int simd_tbl(gthread_t *t, a64cpu_t *c, uint32_t w)
     return 0;
 }
 
-/* ---- modified immediate (MOVI, MVNI, ORR, BIC, FMOV vector) -------------------------------- */
-
 static int simd_modimm(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
     const bool q = BIT(w, 30), op = BIT(w, 29);
@@ -1124,33 +1077,33 @@ static int simd_modimm(gthread_t *t, a64cpu_t *c, uint32_t w)
     const uint64_t imm8 = (BITS(w, 18, 16) << 5) | BITS(w, 9, 5);
     uint64_t imm;
     switch (cmode >> 1) {
-    case 0: case 1: case 2: case 3: {                /* 32-bit shifted */
+    case 0: case 1: case 2: case 3: {
         uint64_t v = imm8 << (8u * (cmode >> 1));
         imm = v | (v << 32);
         break;
     }
-    case 4: case 5: {                                /* 16-bit shifted */
+    case 4: case 5: {
         uint64_t v = imm8 << (8u * ((cmode >> 1) & 1u));
         imm = v | (v << 16) | (v << 32) | (v << 48);
         break;
     }
-    case 6: {                                        /* 32-bit shifting ones */
+    case 6: {
         uint64_t v = (cmode & 1u) ? (imm8 << 16) | 0xFFFFu : (imm8 << 8) | 0xFFu;
         imm = v | (v << 32);
         break;
     }
     default:
-        if (cmode == 14u && !op) {                   /* 8-bit */
+        if (cmode == 14u && !op) {
             imm = imm8 * 0x0101010101010101ULL;
-        } else if (cmode == 14u && op) {             /* 64-bit byte mask */
+        } else if (cmode == 14u && op) {
             imm = 0;
             for (unsigned k = 0; k < 8u; ++k) if ((imm8 >> k) & 1u) imm |= 0xFFULL << (8u * k);
-        } else if (cmode == 15u && !op) {            /* FMOV single */
+        } else if (cmode == 15u && !op) {
             uint32_t b6 = (imm8 >> 6) & 1u;
             uint32_t u = ((uint32_t)(imm8 >> 7) << 31) | ((uint32_t)!b6 << 30) |
                          ((b6 ? 0x1Fu : 0u) << 25) | ((uint32_t)(imm8 & 0x3Fu) << 19);
             imm = (uint64_t)u | ((uint64_t)u << 32);
-        } else if (cmode == 15u && op && q) {        /* FMOV double */
+        } else if (cmode == 15u && op && q) {
             uint64_t b6 = (imm8 >> 6) & 1u;
             imm = ((imm8 >> 7) << 63) | ((uint64_t)!b6 << 62) | ((b6 ? 0xFFULL : 0u) << 54) |
                   ((imm8 & 0x3Fu) << 48);
@@ -1163,11 +1116,11 @@ static int simd_modimm(gthread_t *t, a64cpu_t *c, uint32_t w)
     const bool is_orr_bic = (cmode < 12u) && (cmode & 1u);
     for (unsigned k = 0; k < 2u; ++k) {
         if (is_orr_bic) {
-            r.d[k] = op ? r.d[k] & ~imm : r.d[k] | imm;  /* BIC / ORR */
+            r.d[k] = op ? r.d[k] & ~imm : r.d[k] | imm;
         } else if (cmode < 14u && op) {
-            r.d[k] = ~imm;                               /* MVNI */
+            r.d[k] = ~imm;
         } else {
-            r.d[k] = imm;                                /* MOVI, FMOV */
+            r.d[k] = imm;
         }
     }
     if (!q) r.d[1] = 0;
@@ -1175,15 +1128,13 @@ static int simd_modimm(gthread_t *t, a64cpu_t *c, uint32_t w)
     return 0;
 }
 
-/* ---- shift by immediate -------------------------------------------------------------------- */
-
 static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
 {
     const bool q = BIT(w, 30) || scalar, u = BIT(w, 29);
     const unsigned immh = BITS(w, 22, 19), immb = BITS(w, 18, 16);
     const unsigned rd = w & 31u, rn = BITS(w, 9, 5), opcode = BITS(w, 15, 11);
     if (immh == 0u) return A64_UD(t);
-    const unsigned hsb = 31u - (unsigned)__builtin_clz(immh);     /* 0..3 */
+    const unsigned hsb = 31u - (unsigned)__builtin_clz(immh);
     const unsigned esize = 8u << hsb;
     const unsigned immhb = (immh << 3) | immb;
     const unsigned rshift = 2u * esize - immhb, lshift = immhb - esize;
@@ -1193,7 +1144,7 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     const unsigned lanes = scalar ? 1u : (q ? 128u : 64u) / esize;
     const uint64_t m = emask(esize);
 
-    if (opcode == 0x14u) {                          /* SSHLL, USHLL (UXTL, SXTL) */
+    if (opcode == 0x14u) {
         if (hsb == 3u) return A64_UD(t);
         unsigned n = 64u / esize;
         for (unsigned e = 0; e < n; ++e) {
@@ -1204,11 +1155,10 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         return 0;
     }
     if (opcode == 0x10u || opcode == 0x11u || opcode == 0x12u || opcode == 0x13u) {
-        /* SHRN, RSHRN (u=0); SQSHRUN, SQRSHRUN (u=1, 0x10/0x11); SQSHRN, UQSHRN (0x12) ... */
-        /* immh gives the narrow (result) element size here */
+
         if (hsb == 3u) return A64_UD(t);
-        const unsigned ne = esize;                    /* narrow element */
-        const unsigned wide = 2u * ne;                /* source element */
+        const unsigned ne = esize;
+        const unsigned wide = 2u * ne;
         const unsigned shift = 2u * ne - immhb;
         vreg_t out = c->v[rd];
         if (!q || scalar) memset(&out, 0, sizeof(out));
@@ -1219,15 +1169,15 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             int64_t sx_ = sel(&a, wide, e);
             const bool round = (opcode & 1u) != 0u;
             uint64_t res;
-            if (opcode <= 0x11u && !u) {            /* SHRN, RSHRN */
+            if (opcode <= 0x11u && !u) {
                 res = ((x + (round ? (1ULL << (shift - 1u)) : 0u)) >> shift) & emask(ne);
-            } else if (opcode <= 0x11u) {           /* SQSHRUN, SQRSHRUN */
+            } else if (opcode <= 0x11u) {
                 int64_t v = (sx_ + (round ? (1LL << (shift - 1u)) : 0)) >> shift;
                 res = sat_u(v, ne, &sat);
-            } else if (!u) {                        /* SQSHRN, SQRSHRN */
+            } else if (!u) {
                 int64_t v = (sx_ + (round ? (1LL << (shift - 1u)) : 0)) >> shift;
                 res = sat_s(v, ne, &sat);
-            } else {                                /* UQSHRN, UQRSHRN */
+            } else {
                 uint64_t v = (x + (round ? (1ULL << (shift - 1u)) : 0u)) >> shift;
                 res = v > emask(ne) ? (sat = true, emask(ne)) : v;
             }
@@ -1241,32 +1191,32 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         uint64_t x = el(&a, esize, e), d = el(&c->v[rd], esize, e), res;
         int64_t sx_ = sel(&a, esize, e);
         switch ((u << 5) | opcode) {
-        case 0x00: res = (uint64_t)(sx_ >> (rshift >= esize ? esize - 1u : rshift)); break;      /* SSHR */
-        case 0x20: res = rshift >= esize ? 0u : x >> rshift; break;                              /* USHR */
-        case 0x02: res = d + (uint64_t)(sx_ >> (rshift >= esize ? esize - 1u : rshift)); break;  /* SSRA */
-        case 0x22: res = d + (rshift >= esize ? 0u : x >> rshift); break;                        /* USRA */
-        case 0x04: {                                                                             /* SRSHR */
+        case 0x00: res = (uint64_t)(sx_ >> (rshift >= esize ? esize - 1u : rshift)); break;
+        case 0x20: res = rshift >= esize ? 0u : x >> rshift; break;
+        case 0x02: res = d + (uint64_t)(sx_ >> (rshift >= esize ? esize - 1u : rshift)); break;
+        case 0x22: res = d + (rshift >= esize ? 0u : x >> rshift); break;
+        case 0x04: {
             __int128 v = ((__int128)sx_ + ((__int128)1 << (rshift - 1u))) >> rshift;
             res = (uint64_t)v;
             break;
         }
-        case 0x24: {                                                                             /* URSHR */
+        case 0x24: {
             unsigned __int128 v = ((unsigned __int128)x + ((unsigned __int128)1 << (rshift - 1u))) >> rshift;
             res = (uint64_t)v;
             break;
         }
-        case 0x0A: res = x << lshift; break;                                                     /* SHL */
-        case 0x28: {                                                                             /* SRI */
+        case 0x0A: res = x << lshift; break;
+        case 0x28: {
             uint64_t mask = rshift >= esize ? 0u : m >> rshift;
             res = (d & ~mask) | (rshift >= esize ? 0u : x >> rshift);
             break;
         }
-        case 0x2A: {                                                                             /* SLI */
+        case 0x2A: {
             uint64_t mask = (m << lshift) & m;
             res = (d & ~mask) | ((x << lshift) & mask);
             break;
         }
-        case 0x1C: case 0x3C: {                                                                  /* SCVTF, UCVTF (fixed) */
+        case 0x1C: case 0x3C: {
             if (esize != 32 && esize != 64) return A64_UD(t);
             double f = 1.0;
             for (unsigned k = 0; k < rshift; ++k) f *= 2.0;
@@ -1275,7 +1225,7 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
             else { float fv = (float)v; uint32_t uu; memcpy(&uu, &fv, 4); res = uu; }
             break;
         }
-        case 0x1F: case 0x3F: {                                                                  /* FCVTZS, FCVTZU (fixed) */
+        case 0x1F: case 0x3F: {
             if (esize != 32 && esize != 64) return A64_UD(t);
             double f = 1.0;
             for (unsigned k = 0; k < rshift; ++k) f *= 2.0;
@@ -1293,8 +1243,6 @@ static int simd_shift_imm(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     return 0;
 }
 
-/* ---- three different (long/wide) ---------------------------------------------------------------- */
-
 static int simd_three_diff(gthread_t *t, a64cpu_t *c, uint32_t w)
 {
     const bool q = BIT(w, 30), u = BIT(w, 29);
@@ -1308,7 +1256,7 @@ static int simd_three_diff(gthread_t *t, a64cpu_t *c, uint32_t w)
     const unsigned we = esize * 2u;
     const uint64_t wm = emask(we);
 
-    if (opcode == 4u || opcode == 6u) {             /* ADDHN, SUBHN (+R) */
+    if (opcode == 4u || opcode == 6u) {
         vreg_t out = d;
         if (!q) memset(&out, 0, sizeof(out));
         for (unsigned e = 0; e < n; ++e) {
@@ -1321,21 +1269,21 @@ static int simd_three_diff(gthread_t *t, a64cpu_t *c, uint32_t w)
         return 0;
     }
     for (unsigned e = 0; e < n; ++e) {
-        const bool wide = opcode == 1u || opcode == 3u;   /* SADDW/UADDW, SSUBW/USUBW */
+        const bool wide = opcode == 1u || opcode == 3u;
         int64_t sx_ = wide ? sel(&a, we, e) : sel(&a, esize, base + e);
         uint64_t ux = wide ? el(&a, we, e) : el(&a, esize, base + e);
         int64_t sy = sel(&b, esize, base + e);
         uint64_t uy = el(&b, esize, base + e);
         uint64_t acc = el(&d, we, e), res;
         switch (opcode) {
-        case 0: case 1: res = u ? ux + uy : (uint64_t)(sx_ + sy); break;                       /* ADDL, ADDW */
-        case 2: case 3: res = u ? ux - uy : (uint64_t)(sx_ - sy); break;                       /* SUBL, SUBW */
-        case 5: res = acc + (u ? (ux > uy ? ux - uy : uy - ux) : (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_)); break; /* ABAL */
-        case 7: res = u ? (ux > uy ? ux - uy : uy - ux) : (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break;          /* ABDL */
-        case 8: res = acc + (u ? ux * uy : (uint64_t)(sx_ * sy)); break;                       /* MLAL */
-        case 10: res = acc - (u ? ux * uy : (uint64_t)(sx_ * sy)); break;                      /* MLSL */
-        case 12: res = u ? ux * uy : (uint64_t)(sx_ * sy); break;                              /* MULL */
-        case 14: {                                                                             /* PMULL (8-bit only) */
+        case 0: case 1: res = u ? ux + uy : (uint64_t)(sx_ + sy); break;
+        case 2: case 3: res = u ? ux - uy : (uint64_t)(sx_ - sy); break;
+        case 5: res = acc + (u ? (ux > uy ? ux - uy : uy - ux) : (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_)); break;
+        case 7: res = u ? (ux > uy ? ux - uy : uy - ux) : (uint64_t)(sx_ > sy ? sx_ - sy : sy - sx_); break;
+        case 8: res = acc + (u ? ux * uy : (uint64_t)(sx_ * sy)); break;
+        case 10: res = acc - (u ? ux * uy : (uint64_t)(sx_ * sy)); break;
+        case 12: res = u ? ux * uy : (uint64_t)(sx_ * sy); break;
+        case 14: {
             if (u || size != 0u) return A64_UD(t);
             uint64_t p = 0;
             for (unsigned k = 0; k < 8u; ++k) if ((uy >> k) & 1u) p ^= ux << k;
@@ -1351,8 +1299,6 @@ static int simd_three_diff(gthread_t *t, a64cpu_t *c, uint32_t w)
     return 0;
 }
 
-/* ---- by element (MUL, MLA, FMUL, FMLA ...) ---------------------------------------------------- */
-
 static int simd_by_element(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
 {
     const bool q = BIT(w, 30) || scalar, u = BIT(w, 29);
@@ -1364,7 +1310,7 @@ static int simd_by_element(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     vreg_t r;
     memset(&r, 0, sizeof(r));
 
-    if (opcode == 1u || opcode == 5u || opcode == 9u) {   /* FMLA, FMLS, FMUL(X) by element */
+    if (opcode == 1u || opcode == 5u || opcode == 9u) {
         if (size == 2u) { idx = (H << 1) | L; rm |= M << 4; }
         else if (size == 3u) { if (L) return A64_UD(t); idx = H; rm |= M << 4; }
         else return A64_UD(t);
@@ -1388,7 +1334,7 @@ static int simd_by_element(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     const unsigned esize = 8u << size;
     const uint64_t ux = el(&c->v[rm], esize, idx);
     const int64_t sxv = sel(&c->v[rm], esize, idx);
-    if ((!u && opcode == 8u) || (u && (opcode == 0u || opcode == 4u))) {  /* MUL, MLA, MLS */
+    if ((!u && opcode == 8u) || (u && (opcode == 0u || opcode == 4u))) {
         const unsigned lanes = (q ? 128u : 64u) / esize;
         for (unsigned e = 0; e < lanes; ++e) {
             uint64_t p = el(&a, esize, e) * ux, d = el(&c->v[rd], esize, e);
@@ -1398,7 +1344,7 @@ static int simd_by_element(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
         finish(c, rd, &r, q);
         return 0;
     }
-    if (opcode == 0xAu || opcode == 2u || opcode == 6u) {  /* SMULL/UMULL, SMLAL/UMLAL, SMLSL/UMLSL */
+    if (opcode == 0xAu || opcode == 2u || opcode == 6u) {
         const unsigned n = 64u / esize, base = q ? n : 0u, we = esize * 2u;
         for (unsigned e = 0; e < n; ++e) {
             uint64_t p = u ? el(&a, esize, base + e) * ux : (uint64_t)(sel(&a, esize, base + e) * sxv);
@@ -1412,8 +1358,6 @@ static int simd_by_element(gthread_t *t, a64cpu_t *c, uint32_t w, bool scalar)
     return A64_UD(t);
 }
 
-/* ---- dispatch ------------------------------------------------------------------------------------- */
-
 int a64_simd_dp(gthread_t *t, uint32_t w)
 {
     a64cpu_t *c = A64(t);
@@ -1426,7 +1370,7 @@ int a64_simd_dp(gthread_t *t, uint32_t w)
     if ((w & 0x9F3E0C00u) == 0x0E200800u) return simd_two_misc(t, c, w, false);
     if ((w & 0xDF3E0C00u) == 0x5E200800u) return simd_two_misc(t, c, w, true);
     if ((w & 0x9F3E0C00u) == 0x0E300800u) return simd_across(t, c, w);
-    if ((w & 0xDF3E0C00u) == 0x5E300800u) {          /* scalar pairwise: ADDP, FADDP, F(MAX|MIN)(NM)P */
+    if ((w & 0xDF3E0C00u) == 0x5E300800u) {
         const unsigned rd = w & 31u, rn = BITS(w, 9, 5), opcode = BITS(w, 16, 12), size = BITS(w, 23, 22);
         const bool u = BIT(w, 29);
         vreg_t r;
@@ -1437,9 +1381,9 @@ int a64_simd_dp(gthread_t *t, uint32_t w)
             const bool dbl = (size & 1u) != 0u, hi = (size & 2u) != 0u;
             unsigned fop;
             switch (opcode) {
-            case 0x0D: fop = 2u; break;                  /* FADDP */
-            case 0x0C: fop = hi ? 7u : 6u; break;        /* FMINNMP / FMAXNMP */
-            case 0x0F: fop = hi ? 5u : 4u; break;        /* FMINP / FMAXP */
+            case 0x0D: fop = 2u; break;
+            case 0x0C: fop = hi ? 7u : 6u; break;
+            case 0x0F: fop = hi ? 5u : 4u; break;
             default: return A64_UD(t);
             }
             if (dbl) r.fd[0] = a64_fop2_d(c, fop, c->v[rn].fd[0], c->v[rn].fd[1]);
@@ -1451,7 +1395,7 @@ int a64_simd_dp(gthread_t *t, uint32_t w)
         return 0;
     }
     if ((w & 0x9FE08400u) == 0x0E000400u) return simd_copy(t, c, w);
-    if ((w & 0xFFE0FC00u) == 0x5E000400u) {          /* DUP (element, scalar) = MOV Vd, Vn.T[i] */
+    if ((w & 0xFFE0FC00u) == 0x5E000400u) {
         const unsigned imm5 = BITS(w, 20, 16), rd = w & 31u, rn = BITS(w, 9, 5);
         if ((imm5 & 15u) == 0u) return A64_UD(t);
         const unsigned sz = (unsigned)__builtin_ctz(imm5), esize = 8u << sz;
@@ -1472,8 +1416,6 @@ int a64_simd_dp(gthread_t *t, uint32_t w)
     if ((w & 0xDF000400u) == 0x5F000000u) return simd_by_element(t, c, w, true);
     return A64_UD(t);
 }
-
-/* ---- SIMD loads and stores ---------------------------------------------------------------------- */
 
 int a64_simd_ldst(gthread_t *t, uint32_t w, uint64_t addr, int size_log2,
                   bool load, int rt)

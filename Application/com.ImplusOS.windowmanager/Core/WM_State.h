@@ -22,9 +22,7 @@
 #define WM_TITLE_MAX                   64u
 #define WM_APP_NAME_MAX                48u
 #define WM_APP_PATH_MAX                128u
-/* Launch argument handed to the app's ELF. Bounded by the kernel's
- * process_t.launch_argument (512 bytes, ProcessScheduler.h): anything longer
- * would be truncated there instead, mid-flag. */
+
 #define WM_APP_ARG_MAX                 256u
 #define WM_APP_COMMENT_MAX             96u
 #define WM_THEME_PATH_MAX              128u
@@ -32,12 +30,10 @@
 
 #define WM_TASKBAR_AT_TOP              0
 
-/* Shell metrics (defaults; a .theme file's [Metrics] section overrides). */
 #define WM_TITLE_HEIGHT                27u
 #define WM_CORNER_RADIUS               THEME_RADIUS
 #define WM_SHADOW_SIZE                 8u
-/* Drop-shadow spread under raised surfaces: menus, dialogs and panels, and
- * the smaller notification cards. */
+
 #define WM_SHADOW_POPUP                10u
 #define WM_SHADOW_CARD                  6u
 #define WM_DOCK_HEIGHT                 40u
@@ -108,15 +104,13 @@ typedef enum {
     WM_CURSOR_RESIZE_DIAGONAL_NE_SW
 } wm_cursor_style_t;
 
-/* The shell's theme: the shared desktop palette (Theme.h) plus the metrics
- * that are the shell's own. */
 typedef struct {
-    theme_t color;                 /* palette, built from accent + mode    */
+    theme_t color;
 
-    uint32_t title_height;         /* window title bar                     */
-    uint32_t corner_radius;        /* window corners                       */
-    uint32_t shadow_size;          /* window shadow spread                 */
-    uint32_t dock_height;          /* navigation bar (taskbar)             */
+    uint32_t title_height;
+    uint32_t corner_radius;
+    uint32_t shadow_size;
+    uint32_t dock_height;
 } wm_theme_t;
 
 typedef struct {
@@ -135,9 +129,7 @@ typedef struct {
 typedef struct wm_window {
     uint32_t id;
     int32_t owner_pid;
-    /* The owner's process name when the window was made. Pids are reused
-     * quickly here, so a live process under owner_pid is only the owner if
-     * it still has this name (wm_scene_reap_orphaned_windows). */
+
     char owner_name[64];
     wm_rect_t frame;
     wm_rect_t restore_frame;
@@ -150,17 +142,15 @@ typedef struct wm_window {
     bool minimized;
     bool maximized;
     bool close_requested;
-    /* WM_SET_WINDOW_CLOSE_POLICY: close goes to the owner as
-     * WM_CLOSE_REQUESTED, and the owner is never killed for it. */
+
     bool owner_handles_close;
-    /* WM_DESTROY_WINDOW from the owner is under way. */
+
     bool owner_destroying;
-    /* WM_SET_WINDOW_PARENT: the window this one is a dialog of, 0 for a
-     * top-level. Cleared when the parent goes away. See wm_scene_parent(). */
+
     uint32_t parent_id;
-    /* While shown, the parent takes no input (WM_PARENT_MODAL). */
+
     bool modal;
-    /* No resize edges (WM_PARENT_FIXED_SIZE). */
+
     bool fixed_size;
     bool hover_close;
     bool hover_maximize;
@@ -228,9 +218,7 @@ typedef struct {
     bool previous_cursor_visible;
     wm_cursor_style_t previous_cursor_style;
     uint64_t next_frame_ms;
-    /* The window being drawn is going into its own GPU layer texture
-     * (Compositor/WM_Gpu.c), cleared to transparent first, rather than onto
-     * the composited desktop: see wm_decoration_draw_window(). */
+
     bool layer_render;
 } wm_compositor_t;
 
@@ -245,18 +233,11 @@ typedef struct {
     uint32_t height;
 } wm_icon_image_t;
 
-/* Where an entry in the launcher came from, which is also how it is
- * started. NATIVE is an ImplusOS ELF the kernel loads directly; LINUX is a
- * foreign glibc binary that only reaches the screen through a host launcher
- * (X11 via com.ImplusOS.linuxapp, Wayland via com.ImplusOS.gtk3demo), so
- * `path` names that launcher and `argument` names the Linux program. */
 typedef enum {
     WM_APP_KIND_NATIVE = 0,
     WM_APP_KIND_LINUX
 } wm_app_kind_t;
 
-/* freedesktop.org menu categories, collapsed to the handful worth a section
- * header here. wm_app_category_label() has the Japanese names. */
 typedef enum {
     WM_APP_CATEGORY_SYSTEM = 0,
     WM_APP_CATEGORY_INTERNET,
@@ -275,18 +256,14 @@ typedef struct {
     char path[WM_APP_PATH_MAX];
     char argument[WM_APP_ARG_MAX];
     char comment[WM_APP_COMMENT_MAX];
-    /* Absolute path of a PNG to draw as the icon. Empty means "derive one":
-     * <dir-of-path>/Resource/App.png, and failing that the badge. */
+
     char icon_path[WM_APP_PATH_MAX];
     char badge[4];
-    /* wm_icon_kind_t to draw when no icon file could be loaded, or -1 for
-     * the two-letter badge. Resolved from Icon= at startup, which is a
-     * string compare -- unlike a PNG lookup, which touches the disk. */
+
     int32_t vector_icon;
     wm_app_category_t category;
     wm_app_kind_t kind;
-    /* Runs a foreign glibc binary, whether or not `kind` is LINUX -- see
-     * wm_desktop_entry_t.linux_backed. Drawn as a chip in the Start menu. */
+
     bool linux_backed;
     uint32_t *icon_pixels;
     uint32_t icon_width;
@@ -299,7 +276,7 @@ typedef struct {
     uint32_t *wallpaper_pixels;
     uint32_t wallpaper_width;
     uint32_t wallpaper_height;
-    wm_icon_image_t logo;           /* the Start button (Resource/Icons/Logo.png) */
+    wm_icon_image_t logo;
     uint32_t app_icon_load_index;
     bool metadata_loaded;
     bool icons_loaded;
@@ -356,21 +333,12 @@ typedef struct {
     bool ntp_ready;
 } wm_ntp_state_t;
 
-/* Scroll position of a popup list, in pixels from the top of its content.
- * Input moves `target` (already clamped to the list's range); every frame
- * wm_scroll_step() eases `pos` toward it, and drawing and hit-testing use
- * `pos`, so a wheel notch or a page jump glides instead of snapping. */
 typedef struct {
     float pos;
     float target;
-    uint64_t last_ms;      /* time of the previous step; 0 while at rest  */
+    uint64_t last_ms;
 } wm_scroll_t;
 
-/* State for the Wi-Fi settings panel (UI/WM_WifiPanel.c), opened from the
- * taskbar's network tray icon. selected_index < 0 shows the scan-result
- * list; selected_index >= 0 shows the password-entry sub-view for
- * results[selected_index] (skipped entirely for open networks, which
- * connect straight from the list). */
 #define WM_WIFI_PASSWORD_MAX 63u
 
 typedef struct {
@@ -389,15 +357,11 @@ typedef struct {
     bool scan_active;
 } wm_wifi_panel_t;
 
-/* Slide of a popup panel (Start menu, notification center, Wi-Fi) out
- * from behind the taskbar. `hidden` is 0 in place and 1 fully below the
- * taskbar's top edge; wm_panel_animation_tick() drives it from the panel's
- * open flag, so the code that opens and closes panels does not change. */
 typedef struct {
-    bool shown;            /* open flag as of the last tick              */
-    bool active;           /* sliding now                                */
+    bool shown;
+    bool active;
     uint64_t start_ms;
-    float from;            /* `hidden` when the slide started            */
+    float from;
     float hidden;
 } wm_panel_anim_t;
 
@@ -425,22 +389,16 @@ typedef struct {
     wm_panel_anim_t wifi_anim;
     wm_scroll_t launcher_scroll;
     int32_t launcher_hover_index;
-    /* Start-menu keyboard selection, kept apart from the pointer's hover.
-     * They cannot share a field: the hover is recomputed from the cursor
-     * position on every pointer report -- and an absolute pointing device
-     * keeps reporting while it sits still -- so a shared field would be
-     * cleared again within milliseconds of an arrow key setting it. The
-     * pointer clears this one only when the cursor has actually moved. */
+
     int32_t launcher_selected_index;
     uint32_t taskbar_hover_kind;
     uint32_t taskbar_hover_window_id;
     char clock_text[32];
-    uint32_t clock_width;          /* taskbar clock slot, from its text */
+    uint32_t clock_width;
     char search_text[WM_SEARCH_MAX];
     uint32_t search_len;
     bool search_active;
-    /* Start-menu viewport rows: the assets.apps[] index of each app that
-     * matches the current search, in display order. */
+
     uint16_t menu_rows[WM_MAX_LAUNCHER_APPS];
     uint32_t filter_count;
     uint32_t filter_generation;
@@ -455,5 +413,5 @@ static inline int32_t wm_max_i32(int32_t a, int32_t b) { return a > b ? a : b; }
 static inline int32_t wm_min_i32(int32_t a, int32_t b) { return a < b ? a : b; }
 static inline uint32_t wm_min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static inline uint32_t wm_max_u32(uint32_t a, uint32_t b) { return a > b ? a : b; }
-/* Corner radius that makes a w x h box a pill (fully rounded ends). */
+
 static inline uint32_t wm_pill_radius(uint32_t w, uint32_t h) { return wm_min_u32(w, h) / 2u; }

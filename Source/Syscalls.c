@@ -55,13 +55,6 @@ typedef struct {
 
 static window_backing_mapping_t g_window_backing_mappings[256];
 
-/* Latest WM_WINDOW_RESIZED seen on this process's IPC port, kept the same way
- * input events are: consumed off the port by whichever poll runs first, read
- * back by window_poll_resize(). Only the newest one matters -- an interactive
- * resize sends one per pointer frame and every earlier size is already
- * stale by the time the client looks. */
-/* One slot per window, so a client with several windows (XSession hosts
- * one per X top-level) does not lose one window's resize to another's. */
 #define MAX_PENDING_RESIZES 32u
 static struct {
     window_id_t window_id;
@@ -70,7 +63,6 @@ static struct {
     bool        pending;
 } g_resizes[MAX_PENDING_RESIZES];
 
-/* WM_CLOSE_REQUESTED for windows under WM_SET_WINDOW_CLOSE_POLICY. */
 #define MAX_PENDING_CLOSES 32u
 static window_id_t g_close_queue[MAX_PENDING_CLOSES];
 static uint32_t g_close_count;
@@ -169,7 +161,7 @@ static bool handle_input_message(const ipc_message_t *msg)
         return true;
     }
     if (hdr->type == WM_WINDOW_DESTROYED) {
-        return true; /* nothing to do: no state is kept per window here */
+        return true;
     }
     return false;
 }
@@ -281,7 +273,6 @@ int os_strcat_s(char *dst, size_t dst_size, const char *src)
     return strlcat(dst, src, dst_size) < dst_size ? 0 : -1;
 }
 
-
 __attribute__((unused)) int32_t file_open(const char *path, uint64_t flags)
 {
     return os_errno_from_i32_status((int32_t)syscall2(SYSCALL_FILE_OPEN, (uint64_t)path, flags));
@@ -307,10 +298,6 @@ __attribute__((unused)) int32_t file_close(int32_t fd)
     return os_errno_from_i32_status((int32_t)syscall1(SYSCALL_FILE_CLOSE, (uint64_t)fd));
 }
 
-/* ftruncate(2). Present because the open flags carry no truncate bit: a
- * shorter file_write() over a longer file otherwise leaves the previous
- * contents' tail in place, and the only other way out -- unlink and recreate
- * -- throws the file away if the create then fails. */
 __attribute__((unused)) int32_t file_truncate(int32_t fd, uint64_t length)
 {
     return os_errno_from_i32_status((int32_t)syscall2(SYSCALL_FTRUNCATE,
@@ -415,8 +402,6 @@ uint32_t os_shared_memory_size(int32_t handle)
     return (uint32_t)syscall1(SYSCALL_SHARED_MEMORY_SIZE,
                               (uint64_t)(int64_t)handle);
 }
-
-/* ---- Foreign-server bring-up helpers ------------------------------------ */
 
 int32_t unix_socket_is_listening(const char *path)
 {
@@ -582,15 +567,6 @@ int32_t process_spawn_with_arg(const char *path, const char *argument)
         (uint64_t)argument));
 }
 
-/* Spawn with an environment of the caller's choosing: `envp` is a
- * NULL-terminated array of "NAME=VALUE" pointers (see API/Source/LinuxEnv.c
- * for building one), or NULL for the kernel's generic defaults alone.
- *
- * This exists so that no application-, toolkit- or service-specific variable
- * has to live in the kernel: the kernel only appends defaults for keys this
- * array does not already name, so a duplicate key can never reach the child.
- * A native (ImplusOS-ABI) child ignores the environment entirely -- it reads
- * its arguments through process_get_launch_argument(). */
 int32_t process_spawn_with_env(const char *path, const char *argument,
                                const char *const *envp)
 {
@@ -659,7 +635,7 @@ window_id_t window_create_ex(uint32_t x, uint32_t y, uint32_t width, uint32_t he
     cmd.x = x;
     cmd.y = y;
     cmd.bg_color = bg_color;
-    
+
     if (title) {
         os_strcpy_s(cmd.title, sizeof(cmd.title), title);
     }
@@ -980,7 +956,7 @@ int32_t window_input_keyboard_poll(input_keyboard_event_t *out)
         preserve_unhandled_message(&msg);
         ++drain_count;
     }
-    
+
     if (g_kbd_count > 0) {
         *out = g_kbd_queue[g_kbd_tail];
         g_kbd_tail = (g_kbd_tail + 1) % MAX_INPUT_QUEUE;
@@ -1135,11 +1111,6 @@ static uint32_t *window_get_backing_store_internal(window_id_t wid, uint32_t *ou
                         return NULL;
                     }
 
-                    /* Map the replacement before dropping the mapping it
-                     * replaces. The other order left the caller holding a
-                     * pointer into an unmapped range whenever the new map
-                     * failed -- and on the resize path, where this runs, the
-                     * caller goes straight back to drawing through it. */
                     uint32_t *address = (uint32_t *)os_shared_memory_map(
                         response->shared_memory_handle);
                     if (!address) return NULL;
@@ -1321,10 +1292,10 @@ bool udp_send(uint32_t dst_ipv4_addr,
               uint16_t payload_len)
 {
     uint64_t arg2 = ((uint64_t)src_port << 16) | dst_port;
-    uint64_t result = syscall4(SYSCALL_UDP_SEND, 
-                               (uint64_t)dst_ipv4_addr, 
-                               arg2, 
-                               (uint64_t)(uintptr_t)payload, 
+    uint64_t result = syscall4(SYSCALL_UDP_SEND,
+                               (uint64_t)dst_ipv4_addr,
+                               arg2,
+                               (uint64_t)(uintptr_t)payload,
                                (uint64_t)payload_len);
     return result != 0;
 }
@@ -1379,7 +1350,6 @@ void wifi_get_status(wifi_status_t *out_status)
     (void)syscall1(SYSCALL_WIFI_GET_STATUS, (uint64_t)(uintptr_t)out_status);
 }
 
-/* "a.b.c.d" -> host-order address; false unless all four parts parse. */
 static bool net_parse_ipv4(const char *s, const char *end, uint32_t *out)
 {
     uint32_t addr = 0u;
@@ -1509,12 +1479,9 @@ int32_t tcp_get_state(int32_t conn_id)
 
 int32_t process_kill(int32_t pid)
 {
-    /* SYSCALL_TKILL takes (pid, signum). syscall1() leaves the signum
-     * register holding whatever the caller happened to have there, and the
-     * kernel used it verbatim -- that is how killing Xorg once arrived as a
-     * SIGQUIT. Ask for SIGKILL explicitly. */
+
     return (int32_t)syscall2(SYSCALL_TKILL_NUM, (uint64_t)(int64_t)pid,
-                             9ULL /* SIGKILL */);
+                             9ULL  );
 }
 
 int32_t process_send_signal(int32_t pid, int32_t signum)
@@ -1907,13 +1874,12 @@ int64_t os_get_device_count(uint32_t *out_count)
     if (out_count == NULL) {
         return -22;
     }
-    
+
     int64_t result = syscall1(SYSCALL_GET_DEVICE_INFO, 0xFFFFFFFF);
     *out_count = (uint32_t)result;
     return 0;
 }
 
-/* Copy a name into a fixed field, always terminated. */
 static void sysinfo_set_name(char *dst, size_t cap, const char *src)
 {
     size_t i = 0;
@@ -1923,8 +1889,6 @@ static void sysinfo_set_name(char *dst, size_t cap, const char *src)
     dst[i] = '\0';
 }
 
-/* The kernel reports PCI hardware by ID only; the names come from the table
- * in PciNames.h. A name the kernel did fill in is kept. */
 int64_t os_get_device_info(uint32_t index, system_device_t *out_info)
 {
     if (out_info == NULL) {
@@ -1954,7 +1918,7 @@ int64_t os_get_graphics_info(system_graphics_info_t *out_info)
     int64_t result = syscall1(SYSCALL_GET_GRAPHICS_INFO,
                               (uint64_t)(uintptr_t)out_info);
     if (result >= 0) {
-        /* No PCI display adapter at all (IDs 0:0) is a firmware framebuffer. */
+
         const int no_pci = out_info->vendor_id == 0u && out_info->device_id == 0u;
         if (out_info->vendor[0] == '\0') {
             sysinfo_set_name(out_info->vendor, sizeof(out_info->vendor),

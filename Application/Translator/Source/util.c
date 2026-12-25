@@ -1,8 +1,3 @@
-/*
- * Freestanding helpers: string functions, a small printf, logging, page
- * allocation and a spinlock. The translator links no C library.
- */
-
 #include "xl.h"
 #include "host.h"
 
@@ -111,8 +106,6 @@ char *strrchr(const char *s, int c)
         }
     }
 }
-
-/* ---- formatting ---------------------------------------------------------- */
 
 typedef struct {
     char *buf;
@@ -264,8 +257,6 @@ void xl_fatal(const char *fmt, ...)
     va_end(ap);
     host_exit_group(127);
 }
-
-/* ---- memory ---------------------------------------------------------------- */
 
 void *xl_map(size_t size)
 {

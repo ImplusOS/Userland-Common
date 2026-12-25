@@ -1,14 +1,3 @@
-/*
- * The AArch64 guest's interface to the rest of the translator: its
- * descriptor, the system call front end and signal frames.
- *
- * System calls arrive in the asm-generic numbering with AArch64 structure
- * layouts and are handed to the canonical (x86_64) layer -- the same
- * translation Kernel/Source/Compat/Linux/arm64/Syscall_LinuxArm64.c does
- * in the kernel: renumbering, struct stat, struct epoll_event (packed on
- * x86_64), four O_* flag values, and clone's argument order.
- */
-
 #include "a64.h"
 #include "host.h"
 
@@ -17,7 +6,7 @@
 
 const xl_guest_desc_t g_xl_guest = {
     .name = "aarch64",
-    .elf_machine = 183,         /* EM_AARCH64 */
+    .elf_machine = 183,
     .platform = "aarch64",
     .hwcap = HWCAP_FP | HWCAP_ASIMD,
     .hwcap2 = 0,
@@ -25,8 +14,6 @@ const xl_guest_desc_t g_xl_guest = {
     .cpu_size = sizeof(a64cpu_t),
     .lib_path = "/lib64:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib",
 };
-
-/* ---- CPU state ------------------------------------------------------------------- */
 
 void guest_cpu_init(gthread_t *t, uint64_t pc, uint64_t sp)
 {
@@ -74,7 +61,7 @@ void guest_dump_thread(gthread_t *t)
     xl_log("[dump] tid %d pc %lx sp %lx lr %lx fp %lx x8 %lu x0 %lx x1 %lx x2 %lx",
            t->tid, c->pc, c->x[A64_SP], c->x[30], c->x[29], c->x[8], c->x[0], c->x[1],
            c->x[2]);
-    /* The frame-record chain (x29): return addresses up the stack. */
+
     uint64_t fp = c->x[29];
     const uint64_t lo = c->x[A64_SP];
     for (int k = 0; k < 24 && fp >= lo && fp < lo + 0x100000u && (fp & 7u) == 0u; ++k) {
@@ -111,9 +98,6 @@ long guest_arch_syscall(gthread_t *t, long nr, uint64_t a[6])
     return -XL_ENOSYS;
 }
 
-/* ---- system calls ------------------------------------------------------------------- */
-
-/* asm-generic number -> x86_64 number, calls with identical arguments */
 static const uint16_t k_direct[][2] = {
     {0, 206}, {1, 207}, {2, 209}, {3, 210}, {4, 208}, {5, 188}, {6, 189}, {7, 190},
     {8, 191}, {9, 192}, {10, 193}, {11, 194}, {12, 195}, {13, 196}, {14, 197},
@@ -171,7 +155,6 @@ static void map_init(void)
     g_map_ready = 1;
 }
 
-/* O_* values that differ (AArch64 / x86_64) */
 #define A_O_DIRECTORY 0040000u
 #define A_O_NOFOLLOW  0100000u
 #define A_O_DIRECT    0200000u
@@ -250,10 +233,10 @@ static long a64_sys(gthread_t *t, long nr, uint64_t a[6])
     uint64_t b[6];
     memcpy(b, a, sizeof(b));
     switch (nr) {
-    case 56:    /* openat */
+    case 56:
         b[2] = oflags_in(a[2]);
         return xl_syscall(t, 257, b);
-    case 437: { /* openat2 */
+    case 437: {
         uint64_t how[3] = { 0, 0, 0 };
         size_t n = a[3] < sizeof(how) ? (size_t)a[3] : sizeof(how);
         memcpy(how, (const void *)(uintptr_t)a[2], n);
@@ -262,31 +245,31 @@ static long a64_sys(gthread_t *t, long nr, uint64_t a[6])
         b[3] = sizeof(how);
         return xl_syscall(t, 437, b);
     }
-    case 25: {  /* fcntl */
+    case 25: {
         if ((int)a[1] == 4) b[2] = oflags_in(a[2]);
         long r = xl_syscall(t, 72, b);
         if ((int)a[1] == 3 && r >= 0) r = (long)oflags_out((uint64_t)r);
         return r;
     }
-    case 79: {  /* newfstatat(dfd, path, buf, flags) */
+    case 79: {
         x_stat_t x;
         b[2] = (uint64_t)(uintptr_t)&x;
         return stat_out(xl_syscall(t, 262, b), &x, a[2]);
     }
-    case 80: {  /* fstat(fd, buf) */
+    case 80: {
         x_stat_t x;
         b[1] = (uint64_t)(uintptr_t)&x;
         return stat_out(xl_syscall(t, 5, b), &x, a[1]);
     }
-    case 220:   /* clone(flags, stack, ptid, tls, ctid) */
+    case 220:
         b[3] = a[4];
         b[4] = a[3];
         return xl_syscall(t, 56, b);
-    case 222:   /* mmap: no BTI/MTE pages here */
-    case 226:   /* mprotect */
+    case 222:
+    case 226:
         b[2] &= 7u;
         return xl_syscall(t, nr == 222 ? 9 : 10, b);
-    case 21: {  /* epoll_ctl(epfd, op, fd, event) */
+    case 21: {
         x_epoll_event_t x;
         if (a[3] != 0u) {
             g_epoll_event_t g;
@@ -297,7 +280,7 @@ static long a64_sys(gthread_t *t, long nr, uint64_t a[6])
         }
         return xl_syscall(t, 233, b);
     }
-    case 22: case 441: { /* epoll_pwait, epoll_pwait2 */
+    case 22: case 441: {
         x_epoll_event_t ev[EPOLL_BATCH];
         int64_t max = (int32_t)a[2];
         if (max <= 0) return -XL_EINVAL;
@@ -329,7 +312,7 @@ void guest_syscall(gthread_t *t)
     uint64_t a[6] = { c->x[0], c->x[1], c->x[2], c->x[3], c->x[4], c->x[5] };
     long r = a64_sys(t, (long)c->x[8], a);
     if (r == XL_ERESTART) {
-        c->pc -= 4u;            /* back onto the SVC; x0 still holds the argument */
+        c->pc -= 4u;
         return;
     }
     if (r == XL_EJUSTRETURN) {
@@ -337,8 +320,6 @@ void guest_syscall(gthread_t *t)
     }
     c->x[0] = (uint64_t)r;
 }
-
-/* ---- signal frames (arch/arm64/kernel/signal.c) ----------------------------------------- */
 
 #define SF_SIGINFO   0u
 #define SF_UC        128u
@@ -360,7 +341,7 @@ static uint64_t g_trampoline;
 static uint64_t default_restorer(void)
 {
     if (g_trampoline == 0u) {
-        static const uint32_t code[] = { 0xD2801168u /* mov x8, #139 */, 0xD4000001u /* svc #0 */ };
+        static const uint32_t code[] = { 0xD2801168u  , 0xD4000001u   };
         uint8_t *p = xl_map(XL_PAGE_SIZE);
         if (p != NULL) {
             memcpy(p, code, sizeof(code));

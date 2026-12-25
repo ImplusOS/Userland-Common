@@ -15,12 +15,7 @@ uint32_t wm_color_blend(uint32_t background, uint32_t foreground)
                       (((background >> 8u) & 0xFFu) * inverse) + 127u) / 255u;
     uint32_t blue = (((foreground & 0xFFu) * alpha) +
                      ((background & 0xFFu) * inverse) + 127u) / 255u;
-    /* Porter-Duff "over" with a premultiplied destination. On an opaque
-     * destination (the CPU-composited desktop) this is the familiar
-     * straight-alpha mix and the result stays opaque. On a GPU layer --
-     * cleared to transparent black -- the same colour arithmetic yields the
-     * premultiplied colour and this alpha the layer's coverage, which is
-     * exactly what the GPU's ONE / ONE_MINUS_SRC_ALPHA blend expects. */
+
     uint32_t out_alpha = alpha +
         (((background >> 24u) * inverse) + 127u) / 255u;
     return (out_alpha << 24u) | (red << 16u) | (green << 8u) | blue;
@@ -82,11 +77,6 @@ void wm_canvas_fill(wm_canvas_t *canvas, wm_rect_t rect, uint32_t color)
     }
 }
 
-/* Per-corner radii, in the order M3 writes a shape: top-left, top-right,
- * bottom-right, bottom-left. A component with three round corners and one
- * square one -- a title bar, a menu anchored to an edge -- is an M3 shape
- * like any other, and used to have to be faked by painting a rounded rect
- * and then a square patch over part of it. */
 typedef struct {
     uint32_t top_left;
     uint32_t top_right;
@@ -173,8 +163,7 @@ static void fill_shape(wm_canvas_t *canvas, wm_rect_t rect,
             wm_canvas_fill(canvas, (wm_rect_t){visible.x, py, visible.w, 1u}, color);
             continue;
         }
-        /* A corner row: only the arcs at either end need coverage; the run
-         * between them is solid and goes down as one span. */
+
         bool top = local_y < rect.h / 2u;
         uint32_t left_r = wm_min_u32(corner_radius_at(corners, true, top), limit);
         uint32_t right_r = wm_min_u32(corner_radius_at(corners, false, top), limit);
@@ -229,10 +218,7 @@ void wm_canvas_stroke_rounded(wm_canvas_t *canvas, wm_rect_t rect,
         wm_canvas_fill_rounded(canvas, rect, radius, color);
         return;
     }
-    /* An M3 outline is a ring: paint the outer shape, then knock the inner
-     * one back out. Doing it on a scratch row would be cheaper, but the
-     * shell strokes a handful of small components per frame, and this keeps
-     * the antialiasing identical to every other shape on screen. */
+
     wm_rect_t visible = wm_rect_intersection(rect, canvas->clip);
     if (visible.w == 0u || visible.h == 0u) return;
 
@@ -243,9 +229,6 @@ void wm_canvas_stroke_rounded(wm_canvas_t *canvas, wm_rect_t rect,
     wm_corners_t inner_corners = {inner_radius, inner_radius,
                                   inner_radius, inner_radius};
 
-    /* Away from the corners a row is either all ring (above / below the
-     * hole) or ring only at its two ends; those runs are known without
-     * sampling, so only the corner arcs are computed pixel by pixel. */
     uint32_t outer_r = wm_min_u32(radius, wm_min_u32(rect.w / 2u, rect.h / 2u));
     uint32_t hole_r = wm_min_u32(inner_radius,
                                  wm_min_u32(inner.w / 2u, inner.h / 2u));
@@ -253,7 +236,7 @@ void wm_canvas_stroke_rounded(wm_canvas_t *canvas, wm_rect_t rect,
     for (uint32_t row = 0u; row < visible.h; ++row) {
         int32_t py = visible.y + (int32_t)row;
         bool in_hole_rows = py >= inner.y && py < inner.y + (int32_t)inner.h;
-        int32_t skip0, skip1;      /* a run settled without sampling */
+        int32_t skip0, skip1;
         if (in_hole_rows) {
             skip0 = inner.x + (int32_t)hole_r;
             skip1 = inner.x + (int32_t)(inner.w - hole_r);
@@ -297,7 +280,6 @@ void wm_canvas_shadow(wm_canvas_t *canvas, wm_rect_t rect, uint32_t radius,
     uint32_t base_alpha = shadow_color >> 24u;
     if (base_alpha == 0u) return;
 
-    /* A soft ramp under the component, densest at its edge. */
     for (uint32_t layer = spread; layer > 0u; --layer) {
         uint32_t strength = ((spread - layer + 1u) * 40u) / spread;
         strength = (strength * base_alpha) / 255u;
@@ -311,7 +293,6 @@ void wm_canvas_shadow(wm_canvas_t *canvas, wm_rect_t rect, uint32_t radius,
     }
 }
 
-/* [x0, x1) x [y0, y1) as a rect, empty when inverted. */
 static wm_rect_t span_rect(int64_t x0, int64_t y0, int64_t x1, int64_t y1)
 {
     if (x1 <= x0 || y1 <= y0) return (wm_rect_t){0, 0, 0u, 0u};
@@ -328,10 +309,7 @@ void wm_canvas_shadow_behind_opaque(wm_canvas_t *canvas, wm_rect_t rect,
         wm_canvas_shadow(canvas, rect, radius, spread, shadow_color, opacity);
         return;
     }
-    /* The shape about to be painted over `rect` hides the shadow under
-     * its rows clear of the corners (full width) and under its columns
-     * clear of the corners (full height). Paint every layer of the ramp
-     * only around that cross: five bands, the corner squares kept. */
+
     uint32_t r = wm_min_u32(radius, wm_min_u32(rect.w / 2u, rect.h / 2u));
     wm_rect_t old = canvas->clip;
     if (old.w == 0u || old.h == 0u) return;
@@ -341,14 +319,14 @@ void wm_canvas_shadow_behind_opaque(wm_canvas_t *canvas, wm_rect_t rect,
     int64_t x1 = (int64_t)rect.x + rect.w, y1 = (int64_t)rect.y + rect.h;
     int64_t ri = (int64_t)r;
     wm_rect_t bands[8] = {
-        span_rect(cx0, cy0, cx1, y0),                       /* above */
-        span_rect(cx0, y0, x0 + ri, y0 + ri),               /* top corners */
+        span_rect(cx0, cy0, cx1, y0),
+        span_rect(cx0, y0, x0 + ri, y0 + ri),
         span_rect(x1 - ri, y0, cx1, y0 + ri),
-        span_rect(cx0, y0 + ri, x0, y1 - ri),               /* beside */
+        span_rect(cx0, y0 + ri, x0, y1 - ri),
         span_rect(x1, y0 + ri, cx1, y1 - ri),
-        span_rect(cx0, y1 - ri, x0 + ri, y1),               /* bottom corners */
+        span_rect(cx0, y1 - ri, x0 + ri, y1),
         span_rect(x1 - ri, y1 - ri, cx1, y1),
-        span_rect(cx0, y1, cx1, cy1),                       /* below */
+        span_rect(cx0, y1, cx1, cy1),
     };
     for (uint32_t i = 0u; i < 8u; ++i) {
         wm_rect_t band = wm_rect_intersection(bands[i], old);
@@ -369,16 +347,14 @@ void wm_canvas_fill_bordered(wm_canvas_t *canvas, wm_rect_t rect,
     uint32_t inner_radius = radius > 0u ? radius - 1u : 0u;
     uint32_t r = wm_min_u32(radius, wm_min_u32(rect.w / 2u, rect.h / 2u));
     uint32_t band = r + 1u;
-    /* Only an opaque fill hides the border shape under it; anything else
-     * keeps the plain paint-then-cover order. */
+
     if ((fill >> 24u) != 255u || (border >> 24u) != 255u ||
         inner.w == 0u || inner.h == 0u || band * 2u >= rect.h) {
         wm_canvas_fill_rounded(canvas, rect, radius, border);
         wm_canvas_fill_rounded(canvas, inner, inner_radius, fill);
         return;
     }
-    /* The border shape only shows in the corner bands at the top and the
-     * bottom and in the 1px columns between them. */
+
     wm_rect_t old = canvas->clip;
     canvas->clip = wm_rect_intersection(old, (wm_rect_t){rect.x, rect.y, rect.w, band});
     wm_canvas_fill_rounded(canvas, rect, radius, border);
@@ -471,11 +447,6 @@ static uint32_t bilinear_sample(const uint32_t *source, uint32_t source_width,
     return (alpha << 24u) | (red << 16u) | (green << 8u) | blue;
 }
 
-/* Reused across calls instead of malloc/free-ing every blit -- this path
- * runs every animation frame (window show/hide/minimize/restore) whenever
- * the theme uses square corners, so a fresh heap round-trip per call adds
- * up. Grows on demand, capped by screen width, and lives for the process's
- * lifetime. */
 static uint32_t *g_x_lut = NULL;
 static uint32_t g_x_lut_capacity = 0u;
 
@@ -650,4 +621,3 @@ void wm_canvas_blit_scaled(wm_canvas_t *canvas, wm_rect_t destination,
         }
     }
 }
-

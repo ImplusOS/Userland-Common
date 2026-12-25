@@ -41,8 +41,7 @@ typedef struct {
     uint32_t lru_head;
     uint32_t lru_tail;
     uint32_t next_unused;
-    /* Top of the em box above the baseline, in font units (OS/2
-     * sTypoAscender; 880 of 1000 for Noto Sans JP), and the em size. */
+
     int32_t em_ascent;
     int32_t units_per_em;
 } wm_font_impl_t;
@@ -360,10 +359,7 @@ void wm_font_draw(wm_font_t *font, wm_canvas_t *canvas,
     if (!font || !font->loaded || !canvas || !text || pixel_height <= 0.0f) return;
     wm_font_impl_t *impl = (wm_font_impl_t *)font->impl;
     FT_UInt pixels = (FT_UInt)(pixel_height + 0.5f);
-    /* Shell panels are repainted one damage rectangle at a time, and most
-     * of their labels lie outside any given one. A run of text stays
-     * within an em above and two below its box, so anything clear of the
-     * clip by more than that is skipped before FreeType is touched. */
+
     const wm_rect_t clip = canvas->clip;
     if (clip.w == 0u || clip.h == 0u) return;
     int64_t clip_x0 = clip.x, clip_x1 = (int64_t)clip.x + clip.w;
@@ -372,10 +368,7 @@ void wm_font_draw(wm_font_t *font, wm_canvas_t *canvas,
         (int64_t)y - (int64_t)pixels >= clip_y1) return;
     if ((int64_t)x - (int64_t)pixels >= clip_x1) return;
     FT_Set_Pixel_Sizes(impl->face, 0, pixels);
-    /* `y` is the top of the em box -- a pixel_height-tall box that the
-     * glyphs sit centred in -- so callers can centre text in a rect with
-     * y = rect.y + (rect.h - size) / 2. (The hhea ascender used before sits
-     * 0.28em higher, which drew every label ~3-4px low.) */
+
     int32_t baseline = y + (int32_t)(((int64_t)impl->em_ascent * (int64_t)pixels +
                                       impl->units_per_em / 2) / impl->units_per_em);
     int32_t cursor_x = x;
@@ -396,7 +389,7 @@ void wm_font_draw(wm_font_t *font, wm_canvas_t *canvas,
         wm_glyph_t *glyph = glyph_get(impl, codepoint, pixel_height);
         if (!glyph) { previous = current; continue; }
         if (max_width != 0u && cursor_x + glyph->advance - x > (int32_t)max_width) break;
-        /* Past the clip's right edge: so is everything after this. */
+
         if ((int64_t)cursor_x - (int64_t)pixels >= clip_x1) break;
         int64_t gx0 = (int64_t)cursor_x + glyph->x_offset;
         if (glyph->bitmap && gx0 + glyph->width > clip_x0 && gx0 < clip_x1) {

@@ -11,8 +11,8 @@ static int32_t wait_for_exit(int32_t pid)
     int32_t status = 0;
     for (;;) {
         int32_t reaped = process_waitpid(pid, &status, 0);
-        if (reaped == pid) break;   /* exited, status valid */
-        if (reaped < 0) break;      /* no such child */
+        if (reaped == pid) break;
+        if (reaped < 0) break;
         sleep_ms(20u);
     }
     return status;
@@ -20,7 +20,7 @@ static int32_t wait_for_exit(int32_t pid)
 
 void _start(void)
 {
-    /* The signed-in user's HOME and XDG folders (none before a login). */
+
     static linux_env_t env;
     linux_env_init(&env);
     (void)linux_env_add_session(&env);
