@@ -5,7 +5,7 @@
 #include "Window.h"
 #include "Input.h"
 
-#include "../../../Kernel/Source/include/kernel/keycodes.h"
+#include "../../../Kernel/Source/Include/Kernel/keycodes.h"
 
 #include <stdio.h>
 #include <stdlib.h>

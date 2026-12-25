@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "Input.h"
-#include "../../../Kernel/Source/include/kernel/keycodes.h"
+#include "../../../Kernel/Source/Include/Kernel/keycodes.h"
 
 void fm_edit_set(fm_edit_t *e, const char *text)
 {

@@ -11,7 +11,7 @@
 #include "Window.h"
 #include "Input.h"
 
-#include "../../../Kernel/Source/include/kernel/keycodes.h"
+#include "../../../Kernel/Source/Include/Kernel/keycodes.h"
 
 fm_state_t g;
 
