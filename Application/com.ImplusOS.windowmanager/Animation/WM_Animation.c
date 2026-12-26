@@ -7,6 +7,7 @@
 #include "../UI/WM_StartMenu.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_WifiPanel.h"
+#include "../UI/WM_TrayPanel.h"
 
 void wm_animation_start(wm_state_t *state, wm_window_t *window,
                         wm_transition_t transition, uint32_t duration_ms)
@@ -16,6 +17,7 @@ void wm_animation_start(wm_state_t *state, wm_window_t *window,
     wm_window_mark_frame_damage(state, window);
     window->transition = transition;
     window->transition_started_ms = get_uptime_ms();
+    if (state->settings.reduce_motion) duration_ms = 1u;
     window->transition_duration_ms = duration_ms == 0u ? 1u : duration_ms;
     if (transition == WM_TRANSITION_SHOW || transition == WM_TRANSITION_RESTORE) {
 
@@ -127,7 +129,8 @@ static bool tick_panel(wm_state_t *state, wm_panel_anim_t *anim, bool open,
 
     wm_rect_t dock = wm_taskbar_rect(state);
     wm_rect_t area = wm_rect_union(before, after);
-    area = (wm_rect_t){area.x - 16, area.y - 12, area.w + 32u, area.h + 40u};
+    area = (wm_rect_t){area.x - WM_PX(16), area.y - WM_PX(12),
+                       area.w + WM_PX(32u), area.h + WM_PX(40u)};
     wm_rect_t above = {0, 0, state->compositor.framebuffer_width,
                        dock.y > 0 ? (uint32_t)dock.y : 0u};
 
@@ -216,6 +219,9 @@ bool wm_panel_animation_tick(wm_state_t *state, uint64_t now_ms)
                         wm_notification_center_rect, now_ms);
     bool c = tick_panel(state, &state->wifi_anim, state->wifi_panel.open,
                         wm_wifi_panel_rect, now_ms);
+    bool g = tick_panel(state, &state->tray_anim,
+                        state->tray_panel.open != WM_TRAY_PANEL_NONE,
+                        wm_tray_panel_rect, now_ms);
 
     int32_t launcher_before = wm_scroll_offset(&state->launcher_scroll);
     bool d = tick_scroll(state, &state->launcher_scroll,
@@ -236,5 +242,5 @@ bool wm_panel_animation_tick(wm_state_t *state, uint64_t now_ms)
     bool f = tick_scroll(state, &state->wifi_panel.scroll,
         wm_panel_visible(&state->wifi_anim, state->wifi_panel.open),
         wm_wifi_panel_list_rect, now_ms);
-    return a || b || c || d || e || f;
+    return a || b || c || d || e || f || g;
 }

@@ -27,6 +27,8 @@ typedef enum {
     WM_ICON_EDIT,
     WM_ICON_ARROW_BACK,
     WM_ICON_MEMORY,
+    WM_ICON_LOCK,
+    WM_ICON_LOGOUT,
 } wm_icon_kind_t;
 
 void wm_icon_draw(wm_canvas_t *canvas, wm_rect_t box,

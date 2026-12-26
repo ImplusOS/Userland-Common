@@ -32,6 +32,8 @@ static const char *const k_icon_file[] = {
     [WM_ICON_EDIT]          = "edit",
     [WM_ICON_ARROW_BACK]    = "arrow_back",
     [WM_ICON_MEMORY]        = "memory",
+    [WM_ICON_LOCK]          = "lock",
+    [WM_ICON_LOGOUT]        = "logout",
 };
 #define ICON_COUNT ((int)(sizeof(k_icon_file) / sizeof(k_icon_file[0])))
 
@@ -122,7 +124,7 @@ void wm_icon_draw_cursor(wm_canvas_t *canvas, int32_t x, int32_t y,
                                              &g_cursor.w, &g_cursor.h);
         }
         if (g_cursor.px) {
-            uint32_t h = 22u;
+            uint32_t h = WM_PX(22u);
             uint32_t w = g_cursor.h ? (g_cursor.w * h / g_cursor.h) : h;
 
             static const int8_t off[8][2] =
@@ -140,16 +142,17 @@ void wm_icon_draw_cursor(wm_canvas_t *canvas, int32_t x, int32_t y,
         return;
     }
 
-    int32_t cx = x + 7, cy = y + 7;
+    const int32_t arm = WM_PX(7), slant = WM_PX(6);
+    int32_t cx = x + arm, cy = y + arm;
     bool hz = style == WM_CURSOR_RESIZE_HORIZONTAL;
     bool vt = style == WM_CURSOR_RESIZE_VERTICAL;
     bool nwse = style == WM_CURSOR_RESIZE_DIAGONAL_NW_SE;
     for (int32_t o = -1; o <= 1; ++o) {
         uint32_t lc = o == 0 ? fill : edge;
-        if (hz)        wm_canvas_line(canvas, cx - 7, cy + o, cx + 7, cy + o, lc);
-        else if (vt)   wm_canvas_line(canvas, cx + o, cy - 7, cx + o, cy + 7, lc);
-        else if (nwse) wm_canvas_line(canvas, cx - 6 + o, cy - 6, cx + 6 + o, cy + 6, lc);
-        else           wm_canvas_line(canvas, cx + 6 + o, cy - 6, cx - 6 + o, cy + 6, lc);
+        if (hz)        wm_canvas_line(canvas, cx - arm, cy + o, cx + arm, cy + o, lc);
+        else if (vt)   wm_canvas_line(canvas, cx + o, cy - arm, cx + o, cy + arm, lc);
+        else if (nwse) wm_canvas_line(canvas, cx - slant + o, cy - slant, cx + slant + o, cy + slant, lc);
+        else           wm_canvas_line(canvas, cx + slant + o, cy - slant, cx - slant + o, cy + slant, lc);
     }
 }
 

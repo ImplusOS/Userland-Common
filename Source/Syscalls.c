@@ -21,6 +21,8 @@
 #include "../API/Source/PnP.h"
 #include "../API/Source/WiFi.h"
 #include "../API/Source/Network.h"
+#include "../API/Source/Firewall.h"
+#include "../API/Source/Volume.h"
 
 static uint32_t g_wm_request_id = 0;
 
@@ -66,6 +68,12 @@ static struct {
 #define MAX_PENDING_CLOSES 32u
 static window_id_t g_close_queue[MAX_PENDING_CLOSES];
 static uint32_t g_close_count;
+
+#define MAX_PENDING_TEXTS 16u
+static wm_text_input_t g_text_queue[MAX_PENDING_TEXTS];
+static uint32_t g_text_head;
+static uint32_t g_text_count;
+static bool g_settings_changed;
 
 extern uint64_t syscall0(uint64_t num);
 extern uint64_t syscall1(uint64_t num, uint64_t arg1);
@@ -158,6 +166,18 @@ static bool handle_input_message(const ipc_message_t *msg)
         if (g_close_count < MAX_PENDING_CLOSES) {
             g_close_queue[g_close_count++] = hdr->window_id;
         }
+        return true;
+    }
+    if (hdr->type == WM_TEXT_INPUT) {
+        if (msg->size >= sizeof(wm_text_input_t) && g_text_count < MAX_PENDING_TEXTS) {
+            memcpy(&g_text_queue[(g_text_head + g_text_count) % MAX_PENDING_TEXTS],
+                   msg->data, sizeof(wm_text_input_t));
+            ++g_text_count;
+        }
+        return true;
+    }
+    if (hdr->type == WM_SETTINGS_CHANGED) {
+        g_settings_changed = true;
         return true;
     }
     if (hdr->type == WM_WINDOW_DESTROYED) {
@@ -410,6 +430,57 @@ int32_t unix_socket_is_listening(const char *path)
                              (uint64_t)(uintptr_t)path);
 }
 
+#define UNIX_STREAM 1u
+
+int32_t unix_socket_open(void)
+{
+    return (int32_t)syscall1(SYSCALL_UNIX_SOCKET, UNIX_STREAM);
+}
+
+int32_t unix_socket_bind(int32_t fd, const char *path)
+{
+    return (int32_t)syscall2(SYSCALL_UNIX_BIND, (uint64_t)(int64_t)fd, (uint64_t)(uintptr_t)path);
+}
+
+int32_t unix_socket_listen(int32_t fd, int32_t backlog)
+{
+    return (int32_t)syscall2(SYSCALL_UNIX_LISTEN, (uint64_t)(int64_t)fd,
+                             (uint64_t)(int64_t)backlog);
+}
+
+int32_t unix_socket_accept(int32_t fd)
+{
+    return (int32_t)syscall1(SYSCALL_UNIX_ACCEPT, (uint64_t)(int64_t)fd);
+}
+
+int32_t unix_socket_connect(int32_t fd, const char *path)
+{
+    return (int32_t)syscall2(SYSCALL_UNIX_CONNECT, (uint64_t)(int64_t)fd,
+                             (uint64_t)(uintptr_t)path);
+}
+
+int32_t unix_socket_send(int32_t fd, const void *data, uint32_t size)
+{
+    return (int32_t)syscall3(SYSCALL_UNIX_SEND, (uint64_t)(int64_t)fd,
+                             (uint64_t)(uintptr_t)data, size);
+}
+
+int32_t unix_socket_recv(int32_t fd, void *data, uint32_t size)
+{
+    return (int32_t)syscall3(SYSCALL_UNIX_RECV, (uint64_t)(int64_t)fd,
+                             (uint64_t)(uintptr_t)data, size);
+}
+
+int32_t unix_socket_close(int32_t fd)
+{
+    return (int32_t)syscall1(SYSCALL_UNIX_CLOSE, (uint64_t)(int64_t)fd);
+}
+
+int64_t unix_socket_peer_uid(int32_t fd)
+{
+    return (int64_t)syscall1(SYSCALL_UNIX_PEER_UID, (uint64_t)(int64_t)fd);
+}
+
 int32_t display_kms_set_mirror(void *pixels, uint32_t width, uint32_t height)
 {
     return (int32_t)syscall3(SYSCALL_DISPLAY_KMS_MIRROR,
@@ -577,6 +648,20 @@ int32_t process_spawn_with_env(const char *path, const char *argument,
     return os_errno_from_i32_status((int32_t)syscall3(
         SYSCALL_PROCESS_SPAWN_ELF_ENV, (uint64_t)path,
         (uint64_t)((argument != NULL) ? argument : ""), (uint64_t)envp));
+}
+
+int32_t process_spawn_with_stdio(const char *path, const char *argument,
+                                 const char *const *envp,
+                                 const int32_t stdio[3])
+{
+    if (!path || !stdio) {
+        os_set_errno(EINVAL);
+        return -1;
+    }
+    return os_errno_from_i32_status((int32_t)syscall4(
+        SYSCALL_PROCESS_SPAWN_ELF_STDIO, (uint64_t)path,
+        (uint64_t)((argument != NULL) ? argument : ""), (uint64_t)envp,
+        (uint64_t)stdio));
 }
 
 int32_t process_get_launch_argument(char *buffer, uint32_t capacity)
@@ -985,6 +1070,52 @@ int32_t window_input_keyboard_poll_from(input_keyboard_event_t *out,
     g_kbd_tail = (g_kbd_tail + 1) % MAX_INPUT_QUEUE;
     g_kbd_count--;
     return 1;
+}
+
+int32_t window_input_text_poll(char *out, uint32_t capacity,
+                               window_id_t *out_wid)
+{
+    if (out == NULL || capacity == 0u) {
+        os_set_errno(EINVAL);
+        return -1;
+    }
+    ipc_message_t msg;
+    for (uint32_t i = 0u; i < IPC_DRAIN_MAX && ipc_receive_raw(&msg) == 0; ++i) {
+        preserve_unhandled_message(&msg);
+    }
+    if (g_text_count == 0u) return 0;
+    const wm_text_input_t *entry = &g_text_queue[g_text_head];
+    uint32_t length = entry->length < WM_TEXT_INPUT_MAX ? entry->length
+                                                        : WM_TEXT_INPUT_MAX;
+    if (length > capacity - 1u) length = capacity - 1u;
+    memcpy(out, entry->text, length);
+    out[length] = '\0';
+    if (out_wid) *out_wid = entry->header.window_id;
+    g_text_head = (g_text_head + 1u) % MAX_PENDING_TEXTS;
+    --g_text_count;
+    return (int32_t)length;
+}
+
+bool window_settings_changed(void)
+{
+    const bool changed = g_settings_changed;
+    g_settings_changed = false;
+    return changed;
+}
+
+void window_set_text_cursor(window_id_t wid, int32_t x, int32_t y,
+                            uint32_t height)
+{
+    const int32_t wm = window_get_wm_pid();
+    if (wm <= 0) return;
+    wm_text_cursor_t message;
+    memset(&message, 0, sizeof(message));
+    message.header.type = WM_SET_TEXT_CURSOR;
+    message.header.window_id = wid;
+    message.x = x;
+    message.y = y;
+    message.height = height;
+    (void)ipc_send_message(wm, &message, sizeof(message));
 }
 
 int32_t window_input_mouse_poll(input_mouse_event_t *out)
@@ -1569,6 +1700,7 @@ int32_t file_stat(const char *path, file_stat_t *stat_out)
 }
 
 #define SYSCALL_FILE_GET_INFO_NUM 281ULL
+#define SYSCALL_FILE_SET_OWNER 285ULL
 
 int32_t file_get_info(const char *path, file_info_t *out, uint32_t want)
 {
@@ -1576,6 +1708,60 @@ int32_t file_get_info(const char *path, file_info_t *out, uint32_t want)
         (int32_t)syscall3(SYSCALL_FILE_GET_INFO_NUM,
                           (uint64_t)(uintptr_t)path,
                           (uint64_t)(uintptr_t)out, (uint64_t)want));
+}
+
+int32_t file_set_owner(const char *path, uint32_t uid, uint32_t gid, uint32_t mode)
+{
+    return os_errno_from_i32_status(
+        (int32_t)syscall4(SYSCALL_FILE_SET_OWNER, (uint64_t)(uintptr_t)path,
+                          (uint64_t)uid, (uint64_t)gid, (uint64_t)mode));
+}
+
+#define SYSCALL_VOLUME_LIST    290ULL
+#define SYSCALL_VOLUME_CONTROL 291ULL
+#define VOLUME_CONTROL_MOUNT   1ULL
+#define VOLUME_CONTROL_UNMOUNT 2ULL
+#define VOLUME_CONTROL_FORMAT  3ULL
+#define VOLUME_CONTROL_RESCAN  4ULL
+
+int32_t volume_list(volume_info_t *out, uint32_t max)
+{
+    return (int32_t)syscall2(SYSCALL_VOLUME_LIST, (uint64_t)(uintptr_t)out, (uint64_t)max);
+}
+
+int32_t volume_mount(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_MOUNT, (uint64_t)id, 0u, 0u);
+}
+
+int32_t volume_unmount(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_UNMOUNT, (uint64_t)id, 0u, 0u);
+}
+
+int32_t volume_format(uint32_t id, const char *fs_type, const char *label)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_FORMAT, (uint64_t)id,
+                             (uint64_t)(uintptr_t)fs_type, (uint64_t)(uintptr_t)label);
+}
+
+#define SYSCALL_FIREWALL_GET 292ULL
+#define SYSCALL_FIREWALL_SET 293ULL
+
+int32_t firewall_get(firewall_state_t *out)
+{
+    return (int32_t)syscall1(SYSCALL_FIREWALL_GET, (uint64_t)(uintptr_t)out);
+}
+
+int32_t firewall_set(const firewall_state_t *state)
+{
+    return (int32_t)syscall1(SYSCALL_FIREWALL_SET, (uint64_t)(uintptr_t)state);
+}
+
+int32_t volume_rescan(uint32_t mount_new)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_RESCAN,
+                             (uint64_t)mount_new, 0u, 0u);
 }
 
 int32_t get_process_count(void)
@@ -1948,6 +2134,23 @@ int32_t os_audio_drain(uint32_t timeout_ms)
 int32_t os_audio_close(void)
 {
     return os_errno_from_i32_status((int32_t)syscall0(SYSCALL_AUDIO_CLOSE));
+}
+
+
+int32_t os_audio_set_volume(uint32_t percent, int muted)
+{
+    return os_errno_from_i32_status((int32_t)syscall2(
+        SYSCALL_AUDIO_SET_VOLUME, percent, muted != 0 ? 1u : 0u));
+}
+
+int32_t os_audio_get_volume(uint32_t *percent, int *muted)
+{
+    if (percent == NULL || muted == NULL) return -22;
+    const int64_t packed = (int64_t)syscall0(SYSCALL_AUDIO_GET_VOLUME);
+    if (packed < 0) return os_errno_from_i32_status((int32_t)packed);
+    *percent = (uint32_t)packed & 0xFFu;
+    *muted = (packed & 0x100) != 0;
+    return 0;
 }
 
 int32_t get_process_debug_info(int32_t pid, process_debug_info_t *info_out)

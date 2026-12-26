@@ -9,6 +9,8 @@
 #include "Graphics.h"
 #include "Input.h"
 #include "Memory.h"
+#include "Settings.h"
+#include "WM_Protocol.h"
 
 extern uint64_t syscall1(uint64_t, uint64_t);
 extern uint64_t syscall2(uint64_t, uint64_t, uint64_t);
@@ -440,6 +442,11 @@ static uint16_t evdev_from_scancode(uint16_t sc)
     case 0xE051u: return 109;
     case 0xE052u: return 110;
     case 0xE053u: return 111;
+    case 0x70u:   return 93;
+    case 0x73u:   return 89;
+    case 0x79u:   return 92;
+    case 0x7Bu:   return 94;
+    case 0x7Du:   return 124;
     case 0xE05Bu: return 125;
     case 0xE05Cu: return 126;
     case 0xE05Du: return 127;
@@ -529,6 +536,13 @@ static bool input_poll_panel(void)
     return any;
 }
 
+static void follow_settings(void)
+{
+    desktop_settings_t settings;
+    (void)settings_load(&settings);
+    wlc_seat_layout(settings.keyboard);
+}
+
 static bool input_poll_hosted(void)
 {
     bool any = false;
@@ -542,6 +556,13 @@ static bool input_poll_hosted(void)
         deliver_buttons(m.buttons);
         if (m.wheel != 0) wlc_seat_pointer_axis(m.wheel > 0 ? -1 : 1);
     }
+
+    char text[WM_TEXT_INPUT_MAX + 1u];
+    while (window_input_text_poll(text, sizeof(text), NULL) > 0) {
+        any = true;
+        wlc_seat_text(text);
+    }
+    if (window_settings_changed()) follow_settings();
 
     input_keyboard_event_t key;
     while (window_input_keyboard_poll(&key) > 0) {
@@ -653,6 +674,7 @@ void _start(void)
     g_dirty = true;
     uint32_t last_frame = 0u;
 
+    follow_settings();
     for (;;) {
         bool busy = false;
 
@@ -691,6 +713,7 @@ void _start(void)
                 busy = true;
             }
             if (wlc_frames_done()) busy = true;
+            if (wlc_clipboard_poll()) busy = true;
             last_frame = now;
         }
 

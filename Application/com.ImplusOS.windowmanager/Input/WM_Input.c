@@ -1,15 +1,22 @@
 #include "WM_Input.h"
 
+#include "../Compositor/WM_Compositor.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Core/WM_Display.h"
 #include "../Core/WM_Assets.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../Animation/WM_Animation.h"
+#include "../Lock/WM_Lock.h"
+#include "../Shot/WM_Screenshot.h"
+#include "../SceneGraph/WM_Workspace.h"
 #include "../UI/WM_StartMenu.h"
 #include "../UI/WM_Taskbar.h"
 #include "../UI/WM_Desktop.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_WifiPanel.h"
+#include "../UI/WM_TrayPanel.h"
+#include "../IME/WM_Ime.h"
+#include "../Core/WM_Settings.h"
 #include "../../../../Userland/Source/Syscalls.h"
 #include "../../../../Userland/API/Source/Process.h"
 #include "../../../../Kernel/Source/Include/Kernel/KeyCodes.h"
@@ -37,7 +44,7 @@ static wm_rect_t expand_rect(wm_rect_t rect, int32_t amount)
 static void damage_taskbar(wm_state_t *state)
 {
     wm_region_add(&state->compositor.damage,
-                  expand_rect(wm_taskbar_rect(state), 6),
+                  expand_rect(wm_taskbar_rect(state), WM_PX(6)),
                   screen_bounds(state));
 }
 
@@ -45,7 +52,7 @@ static void damage_start_menu(wm_state_t *state)
 {
     if (!state) return;
     wm_region_add(&state->compositor.damage,
-                  expand_rect(wm_start_menu_rect(state), 8),
+                  expand_rect(wm_start_menu_rect(state), WM_PX(8)),
                   screen_bounds(state));
 }
 
@@ -63,7 +70,7 @@ static void damage_notification_center(wm_state_t *state)
 {
     if (!state) return;
     wm_region_add(&state->compositor.damage,
-                  expand_rect(wm_notification_center_rect(state), 8),
+                  expand_rect(wm_notification_center_rect(state), WM_PX(8)),
                   screen_bounds(state));
 }
 
@@ -71,7 +78,7 @@ static void damage_wifi_panel(wm_state_t *state)
 {
     if (!state) return;
     wm_region_add(&state->compositor.damage,
-                  expand_rect(wm_wifi_panel_rect(state), 8),
+                  expand_rect(wm_wifi_panel_rect(state), WM_PX(8)),
                   screen_bounds(state));
 }
 
@@ -90,6 +97,14 @@ static void close_wifi_panel(wm_state_t *state)
     state->wifi_panel.password_active = false;
     state->wifi_panel.password_len = 0u;
     state->wifi_panel.password[0] = '\0';
+}
+
+static void close_search(wm_state_t *state)
+{
+    state->launcher_open = false;
+    state->search_len = 0u;
+    state->search_text[0] = '\0';
+    state->search_active = false;
 }
 
 static void perform_wifi_action(wm_state_t *state, wm_wifi_action_t action);
@@ -137,7 +152,7 @@ static void route_mouse(wm_state_t *state, const input_mouse_event_t *event)
 static bool cycle_candidate(wm_state_t *state, wm_window_t *window,
                             const wm_window_t *current_root)
 {
-    return window->visible && !window->minimized && !window->close_requested &&
+    return wm_window_on_screen(window) && !window->close_requested &&
            window != current_root && wm_scene_parent(state, window) == NULL;
 }
 
@@ -160,6 +175,141 @@ static void cycle_focus(wm_state_t *state)
     }
 }
 
+#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.ELF"
+#define FILES_APP    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF"
+
+static void toggle_launcher(wm_state_t *state)
+{
+    state->launcher_open = !state->launcher_open;
+    state->launcher_selected_index = -1;
+    state->launcher_hover_index = -1;
+    if (state->launcher_open) {
+        wm_notification_close_center(state);
+        wm_start_menu_clamp_scroll(state);
+        state->search_active = true;
+    } else {
+        state->search_len = 0u;
+        state->search_text[0] = '\0';
+        state->search_active = false;
+    }
+    damage_ui(state);
+}
+
+static bool handle_zoom_key(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    if (!event->pressed || !state->meta_down) return false;
+    switch (event->keycode) {
+    case KEY_EQUAL:
+    case KEY_SEMICOLON:
+    case KEY_KPPLUS:
+        wm_compositor_zoom(state, 1);
+        return true;
+    case KEY_MINUS:
+    case KEY_KPMINUS:
+        wm_compositor_zoom(state, -1);
+        return true;
+    case KEY_0:
+        wm_compositor_zoom(state, 0);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool handle_meta_shortcut(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    switch (event->keycode) {
+    case KEY_L:
+        (void)wm_lock_engage(state);
+        return true;
+    case KEY_E:
+        (void)process_spawn(FILES_APP);
+        return true;
+    case KEY_I:
+        (void)process_spawn(SETTINGS_APP);
+        return true;
+    case KEY_S:
+        if ((event->modifiers & INPUT_KBD_MOD_SHIFT) == 0u) return false;
+        wm_screenshot_take(state, WM_SHOT_AREA);
+        return true;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+        if ((event->modifiers & INPUT_KBD_MOD_CTRL) == 0u) return false;
+        wm_workspace_step(state, event->keycode == KEY_RIGHT ? 1 : -1,
+                          (event->modifiers & INPUT_KBD_MOD_SHIFT) != 0u);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool handle_meta_key(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    if (event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA) {
+        if (event->pressed) {
+            if (!state->meta_down) state->meta_alone = true;
+            state->meta_down = true;
+        } else {
+            if (state->meta_alone) toggle_launcher(state);
+            state->meta_down = false;
+            state->meta_alone = false;
+        }
+        return true;
+    }
+    if (!event->pressed || !state->meta_down) return false;
+    state->meta_alone = false;
+    return handle_zoom_key(state, event) || handle_meta_shortcut(state, event);
+}
+
+static bool handle_input_mode_key(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    if ((event->modifiers & INPUT_KBD_MOD_CTRL) != 0u) return false;
+    const bool alt = (event->modifiers & INPUT_KBD_MOD_ALT) != 0u;
+    const bool on = state->settings.ime_on;
+    bool next = on;
+    switch (event->keycode) {
+    case KEY_GRAVE:
+        if (!alt && state->settings.keyboard != KEYMAP_JIS) return false;
+        next = !on;
+        break;
+    case KEY_KATAKANAHIRAGANA:
+        next = true;
+        break;
+    case KEY_HENKAN:
+        if (on) return false;
+        next = true;
+        break;
+    case KEY_MUHENKAN:
+        if (state->ime.preedit_count != 0u) return false;
+        next = false;
+        break;
+    default:
+        return false;
+    }
+    if (event->pressed && next != on) wm_settings_set_ime(state, next);
+    return true;
+}
+
+static bool handle_media_key(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    switch (event->keycode) {
+    case KEY_VOLUMEUP:
+        if (event->pressed) wm_sound_change_volume(state, 1);
+        return true;
+    case KEY_VOLUMEDOWN:
+        if (event->pressed) wm_sound_change_volume(state, -1);
+        return true;
+    case KEY_MUTE:
+        if (event->pressed) {
+            wm_settings_set_volume(state, state->settings.volume, !state->settings.muted);
+            wm_settings_store(state);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
 {
     if (!state || !message ||
@@ -167,12 +317,27 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
     const input_keyboard_event_t *event =
         (const input_keyboard_event_t *)(message->data + sizeof(wm_msg_header_t));
 
+    wm_lock_input_seen(state);
+    if (handle_media_key(state, event)) return;
+    if (wm_lock_active(state)) {
+        if (event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA) {
+            state->meta_down = event->pressed != 0u;
+            state->meta_alone = false;
+        }
+        if (handle_zoom_key(state, event)) return;
+        wm_lock_key(state, event);
+        return;
+    }
+    if (wm_screenshot_key(state, event)) return;
+    if (handle_input_mode_key(state, event) || handle_meta_key(state, event)) return;
+
     if (event->pressed && event->keycode == 0x0Fu && (event->modifiers & 0x04u)) {
         cycle_focus(state);
         return;
     }
     if (event->pressed && event->keycode == 0x01u &&
-        (state->launcher_open || state->notification_center_open || state->wifi_panel.open)) {
+        (state->launcher_open || state->notification_center_open ||
+         state->wifi_panel.open || state->tray_panel.open != WM_TRAY_PANEL_NONE)) {
         if (state->launcher_open && state->search_len > 0u) {
             state->search_len = 0u;
             state->search_text[0] = '\0';
@@ -188,27 +353,12 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
             state->search_text[0] = '\0';
             wm_notification_close_center(state);
             close_wifi_panel(state);
+            wm_tray_panel_close(state);
         }
         damage_ui(state);
         return;
     }
 
-    if (event->pressed &&
-        (event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA)) {
-        state->launcher_open = !state->launcher_open;
-        state->launcher_selected_index = -1;
-        if (state->launcher_open) {
-            wm_notification_close_center(state);
-            wm_start_menu_clamp_scroll(state);
-            state->search_active = true;
-        } else {
-            state->search_len = 0u;
-            state->search_text[0] = '\0';
-            state->search_active = false;
-        }
-        damage_ui(state);
-        return;
-    }
     if (state->launcher_open && state->search_active && event->pressed) {
         if (event->keycode == KEY_BACKSPACE) {
             if (wm_start_menu_input_backspace(state)) damage_ui(state);
@@ -238,8 +388,10 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
             return;
         }
         if (event->ascii >= 0x20 && event->ascii < 0x7F) {
-            if (wm_start_menu_input_char(state, (char)event->ascii))
+            if (wm_start_menu_input_char(state, (char)event->ascii)) {
+                state->launcher_hover_index = -1;
                 damage_ui(state);
+            }
             return;
         }
     }
@@ -259,6 +411,7 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
             return;
         }
     }
+    if (wm_ime_filter_key(state, event)) return;
     route_keyboard(state, message);
 }
 
@@ -272,15 +425,7 @@ static void toggle_maximize(wm_state_t *state, wm_window_t *window)
     }
     window->restore_frame = window->frame;
     window->maximized = true;
-    wm_rect_t area = wm_display_work_area_for_rect(state, window->frame);
-    wm_rect_t frame = {
-        area.x,
-        area.y,
-        area.w,
-        area.h > state->theme.title_height ?
-            area.h - state->theme.title_height : WM_MIN_WINDOW_HEIGHT
-    };
-    wm_scene_set_frame(state, window, frame);
+    wm_scene_set_frame(state, window, wm_scene_maximized_frame(state, window));
 }
 
 static void snap_window(wm_state_t *state, wm_window_t *window)
@@ -471,19 +616,11 @@ static bool handle_taskbar_click(wm_state_t *state)
     wm_taskbar_hit_t hit = wm_taskbar_hit_test(state,
         (int32_t)state->scene.cursor_x, (int32_t)state->scene.cursor_y);
     if (hit.kind == WM_TASKBAR_HIT_NONE) return false;
+    if (hit.kind != WM_TASKBAR_HIT_AUDIO && hit.kind != WM_TASKBAR_HIT_IME) {
+        wm_tray_panel_close(state);
+    }
     if (hit.kind == WM_TASKBAR_HIT_LAUNCHER) {
-        state->launcher_open = !state->launcher_open;
-        state->launcher_selected_index = -1;
-        if (state->launcher_open) {
-            wm_notification_close_center(state);
-            wm_start_menu_clamp_scroll(state);
-            state->search_active = true;
-        } else {
-            state->search_len = 0u;
-            state->search_text[0] = '\0';
-            state->search_active = false;
-        }
-        damage_ui(state);
+        toggle_launcher(state);
     } else if (hit.kind == WM_TASKBAR_HIT_NOTIFICATION ||
                hit.kind == WM_TASKBAR_HIT_CLOCK) {
         state->launcher_open = false;
@@ -510,13 +647,15 @@ static bool handle_taskbar_click(wm_state_t *state)
     } else if (hit.kind == WM_TASKBAR_HIT_AUDIO ||
                hit.kind == WM_TASKBAR_HIT_IME) {
 
-        state->launcher_open = false;
-        state->search_len = 0u;
-        state->search_text[0] = '\0';
-        state->search_active = false;
+        close_search(state);
         wm_notification_close_center(state);
         close_wifi_panel(state);
+        wm_tray_panel_toggle(state, hit.kind == WM_TASKBAR_HIT_AUDIO
+                                        ? WM_TRAY_PANEL_SOUND
+                                        : WM_TRAY_PANEL_INPUT);
         damage_ui(state);
+    } else if (hit.kind == WM_TASKBAR_HIT_WORKSPACE) {
+        wm_workspace_switch(state, hit.index);
     } else if (hit.kind == WM_TASKBAR_HIT_WINDOW) {
         wm_window_t *window = wm_scene_find(&state->scene, hit.window_id);
         if (!window) return true;
@@ -621,6 +760,15 @@ static bool handle_wifi_panel_click(wm_state_t *state)
     return false;
 }
 
+static bool handle_tray_panel_click(wm_state_t *state)
+{
+    if (state->tray_panel.open == WM_TRAY_PANEL_NONE) return false;
+    if (wm_tray_panel_press(state, (int32_t)state->scene.cursor_x,
+                            (int32_t)state->scene.cursor_y)) return true;
+    wm_tray_panel_close(state);
+    return false;
+}
+
 static bool handle_launcher_click(wm_state_t *state)
 {
     if (!state->launcher_open) return false;
@@ -637,6 +785,12 @@ static bool handle_launcher_click(wm_state_t *state)
     }
     if (action.kind == WM_LAUNCHER_ACTION_REBOOT)  { system_reboot();   return true; }
     if (action.kind == WM_LAUNCHER_ACTION_SHUTDOWN) { system_shutdown(); return true; }
+    if (action.kind == WM_LAUNCHER_ACTION_SIGN_OUT) { state->running = false; return true; }
+    if (action.kind == WM_LAUNCHER_ACTION_LOCK) {
+        damage_ui(state);
+        (void)wm_lock_engage(state);
+        return true;
+    }
     wm_rect_t menu = wm_start_menu_rect(state);
     if (!wm_rect_intersects((wm_rect_t){(int32_t)state->scene.cursor_x,
                                          (int32_t)state->scene.cursor_y, 1u, 1u}, menu)) {
@@ -747,6 +901,18 @@ static void handle_mouse_event(wm_state_t *state,
     bool left_up     = (buttons & 1u) == 0u && (previous & 1u) != 0u;
     state->input.previous_buttons = buttons;
 
+    wm_lock_input_seen(state);
+    if (wm_lock_active(state)) {
+        state->scene.cursor_style = WM_CURSOR_DEFAULT;
+        if (left_down) wm_lock_press(state, x, y);
+        return;
+    }
+    if (wm_screenshot_selecting()) {
+        state->scene.cursor_style = WM_CURSOR_DEFAULT;
+        wm_screenshot_pointer(state, x, y, left_down, left_up);
+        return;
+    }
+
     if (state->input.dragging && left_held) {
         extern uint64_t get_uptime_ms(void);
         uint64_t now_ms = get_uptime_ms();
@@ -779,8 +945,13 @@ static void handle_mouse_event(wm_state_t *state,
             (void)wm_notification_center_scroll(state, delta_px);
         else if (state->wifi_panel.open)
             (void)wm_wifi_panel_scroll(state, delta_px);
+        else if (state->tray_panel.open == WM_TRAY_PANEL_SOUND ||
+                 state->taskbar_hover_kind == WM_TASKBAR_HIT_AUDIO)
+            wm_sound_change_volume(state, event->wheel);
     }
+    wm_tray_panel_drag(state, x);
     if (left_up) {
+        wm_tray_panel_release(state);
         wm_window_t *window = wm_scene_find(&state->scene, state->input.active_window_id);
         if (state->input.dragging && window) snap_window(state, window);
         state->input.dragging        = false;
@@ -798,6 +969,8 @@ static void handle_mouse_event(wm_state_t *state,
             consumed = true;
         } else if (handle_wifi_panel_click(state)) {
             consumed = true;
+        } else if (handle_tray_panel_click(state)) {
+            consumed = true;
         } else if (handle_launcher_click(state)) {
             consumed = true;
         } else {
@@ -805,7 +978,7 @@ static void handle_mouse_event(wm_state_t *state,
         }
     }
     if (!consumed && !state->launcher_open && !state->notification_center_open &&
-        !state->wifi_panel.open)
+        !state->wifi_panel.open && state->tray_panel.open == WM_TRAY_PANEL_NONE)
         route_mouse(state, event);
 }
 
@@ -882,6 +1055,7 @@ bool wm_input_poll_raw_keyboard(wm_state_t *state)
         } payload;
         memset(&payload, 0, sizeof(payload));
         payload.header.type = WM_KEYBOARD_EVENT;
+        keymap_apply(state->settings.keyboard, &event);
         payload.event = event;
 
         ipc_message_t message;

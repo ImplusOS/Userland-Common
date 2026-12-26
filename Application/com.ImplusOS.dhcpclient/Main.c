@@ -47,8 +47,12 @@
 
 #define UDP_RECV_HEADER_BYTES 8u
 
+#define HOSTS_PATH "/etc/hosts"
+#define HOSTS_BYTES_MAX 4096u
 #define HOSTNAME "implusos"
 #define LEASE_DIR "/run/dhcp"
+#define ROUTER_DNS_PATH "/proc/net/ipv6_dns"
+#define ROUTER_DNS_POLL_MS 2000u
 
 static const uint8_t g_param_request[] = {
     DHCP_OPTION_SUBNET_MASK, DHCP_OPTION_ROUTER, DHCP_OPTION_DNS,
@@ -84,6 +88,8 @@ static dhcp_lease_t g_lease;
 static uint64_t g_next_send_ms;
 static uint64_t g_renew_at_ms;
 static uint64_t g_expire_at_ms;
+static char g_router_dns[160];
+static uint64_t g_router_dns_at_ms;
 
 static void put_be32(uint8_t *p, uint32_t v)
 {
@@ -132,6 +138,95 @@ static void write_file_atomic(const char *path, const char *text)
     }
 }
 
+static void publish_resolver(const dhcp_lease_t *lease)
+{
+    char text[640];
+    size_t used = (size_t)snprintf(text, sizeof(text),
+                                   "# Written by com.ImplusOS.dhcpclient from the DHCP lease"
+                                   " and router advertisements.\n");
+    if (lease->dns != 0u) {
+        char dns[16];
+        format_ip(lease->dns, dns, sizeof(dns));
+        used += (size_t)snprintf(text + used, sizeof(text) - used, "nameserver %s\n", dns);
+    }
+    for (const char *line = g_router_dns; *line != '\0';) {
+        const char *end = strchr(line, '\n');
+        if (end == NULL) {
+            break;
+        }
+        used += (size_t)snprintf(text + used, sizeof(text) - used, "nameserver %.*s\n",
+                                 (int)(end - line), line);
+        line = end + 1;
+    }
+    if (lease->domain[0] != '\0') {
+        used += (size_t)snprintf(text + used, sizeof(text) - used, "search %s\n",
+                                 lease->domain);
+    }
+    (void)snprintf(text + used, sizeof(text) - used, "options edns0\n");
+    write_file_atomic("/etc/resolv.conf", text);
+}
+
+static void follow_router_dns(uint64_t now)
+{
+    if (now < g_router_dns_at_ms) {
+        return;
+    }
+    g_router_dns_at_ms = now + ROUTER_DNS_POLL_MS;
+    char text[sizeof(g_router_dns)] = { 0 };
+    const int32_t fd = file_open(ROUTER_DNS_PATH, 0u);
+    if (fd < 0) {
+        return;
+    }
+    const int64_t got = file_read(fd, text, sizeof(text) - 1u);
+    file_close(fd);
+    if (got < 0 || strcmp(text, g_router_dns) == 0) {
+        return;
+    }
+    memcpy(g_router_dns, text, sizeof(g_router_dns));
+    publish_resolver(&g_lease);
+}
+
+static bool names_this_host(const char *line, size_t length)
+{
+    const size_t name = sizeof(HOSTNAME) - 1u;
+    return length > name && memcmp(line + length - name, HOSTNAME, name) == 0 &&
+           (line[length - name - 1u] == '\t' || line[length - name - 1u] == ' ');
+}
+
+static void publish_hosts(const char *address)
+{
+    static const char defaults[] = "127.0.0.1\tlocalhost\n"
+                                   "::1\t\tlocalhost ip6-localhost ip6-loopback\n";
+    static char old[HOSTS_BYTES_MAX];
+    static char text[HOSTS_BYTES_MAX + 64u];
+    const int32_t fd = file_open(HOSTS_PATH, 0u);
+    const int64_t got = fd >= 0 ? file_read(fd, old, sizeof(old)) : 0;
+    if (fd >= 0) {
+        file_close(fd);
+    }
+    if (got >= (int64_t)sizeof(old)) {
+        return;
+    }
+    old[got > 0 ? got : 0] = '\0';
+    if (got <= 0) {
+        memcpy(old, defaults, sizeof(defaults));
+    }
+    size_t used = 0u;
+    for (const char *line = old; *line != '\0';) {
+        const size_t length = strcspn(line, "\n");
+        if (!names_this_host(line, length)) {
+            memcpy(text + used, line, length);
+            used += length;
+            text[used++] = '\n';
+        }
+        line += length + (line[length] == '\n' ? 1u : 0u);
+    }
+    snprintf(text + used, sizeof(text) - used, "%s\t" HOSTNAME "\n", address);
+    if (strcmp(text, old) != 0) {
+        write_file_atomic(HOSTS_PATH, text);
+    }
+}
+
 static void publish_lease(const dhcp_lease_t *lease)
 {
     char ip[16], mask[16], gw[16], dns[16], server[16];
@@ -142,22 +237,9 @@ static void publish_lease(const dhcp_lease_t *lease)
     format_ip(lease->server, server, sizeof(server));
 
     char text[512];
-    if (lease->domain[0] != '\0') {
-        snprintf(text, sizeof(text),
-                 "# Written by com.ImplusOS.dhcpclient from the DHCP lease.\n"
-                 "nameserver %s\nsearch %s\noptions edns0\n", dns, lease->domain);
-    } else {
-        snprintf(text, sizeof(text),
-                 "# Written by com.ImplusOS.dhcpclient from the DHCP lease.\n"
-                 "nameserver %s\noptions edns0\n", dns);
-    }
-    write_file_atomic("/etc/resolv.conf", text);
+    publish_resolver(lease);
 
-    snprintf(text, sizeof(text),
-             "127.0.0.1\tlocalhost\n"
-             "::1\t\tlocalhost ip6-localhost ip6-loopback\n"
-             "%s\t" HOSTNAME "\n", ip);
-    write_file_atomic("/etc/hosts", text);
+    publish_hosts(ip);
 
     (void)file_mkdir(LEASE_DIR);
     snprintf(text, sizeof(text),
@@ -430,6 +512,7 @@ void _start(void)
         }
 
         drain_socket(now);
+        follow_router_dns(now);
 
         switch (g_state) {
         case DHCP_SELECTING:

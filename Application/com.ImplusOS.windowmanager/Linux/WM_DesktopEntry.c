@@ -1,3 +1,4 @@
+#include "../../../../Userland/API/Source/Language.h"
 #include "WM_DesktopEntry.h"
 
 #include "../../../../Userland/API/Source/File.h"
@@ -178,17 +179,17 @@ static wm_app_category_t category_from_list(const char *categories)
 const char *wm_app_category_label(wm_app_category_t category)
 {
     switch (category) {
-    case WM_APP_CATEGORY_SYSTEM:      return "システム";
-    case WM_APP_CATEGORY_INTERNET:    return "インターネット";
-    case WM_APP_CATEGORY_DEVELOPMENT: return "開発";
-    case WM_APP_CATEGORY_GRAPHICS:    return "グラフィック";
-    case WM_APP_CATEGORY_MULTIMEDIA:  return "マルチメディア";
-    case WM_APP_CATEGORY_OFFICE:      return "オフィス";
-    case WM_APP_CATEGORY_GAME:        return "ゲーム";
-    case WM_APP_CATEGORY_UTILITY:     return "ユーティリティ";
+    case WM_APP_CATEGORY_SYSTEM:      return TR("システム");
+    case WM_APP_CATEGORY_INTERNET:    return TR("インターネット");
+    case WM_APP_CATEGORY_DEVELOPMENT: return TR("開発");
+    case WM_APP_CATEGORY_GRAPHICS:    return TR("グラフィック");
+    case WM_APP_CATEGORY_MULTIMEDIA:  return TR("マルチメディア");
+    case WM_APP_CATEGORY_OFFICE:      return TR("オフィス");
+    case WM_APP_CATEGORY_GAME:        return TR("ゲーム");
+    case WM_APP_CATEGORY_UTILITY:     return TR("ユーティリティ");
     case WM_APP_CATEGORY_OTHER:
     case WM_APP_CATEGORY_COUNT:
-    default:                          return "その他";
+    default:                          return TR("その他");
     }
 }
 

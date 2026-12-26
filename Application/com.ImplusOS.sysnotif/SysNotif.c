@@ -5,6 +5,7 @@
 #include "IPC.h"
 #include "PnP.h"
 #include "Process.h"
+#include "Session.h"
 #include "Window.h"
 
 #define SYSNOTIF_DRAIN_INTERVAL_MS 1000ULL
@@ -211,6 +212,7 @@ static void wait_for_window_manager(void)
 
 void _start(void)
 {
+    (void)session_become_user();
     wait_for_window_manager();
 
     while (pnp_subscribe() < 0) {

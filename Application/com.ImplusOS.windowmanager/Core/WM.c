@@ -3,17 +3,22 @@
 #include "WM_Assets.h"
 #include "WM_Display.h"
 #include "WM_EventQueue.h"
+#include "WM_Settings.h"
 #include "../Animation/WM_Animation.h"
 #include "../Compositor/WM_Compositor.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Spatial.h"
 #include "../Font/WM_Font.h"
+#include "../IME/WM_Ime.h"
 #include "../Input/WM_Input.h"
+#include "../Lock/WM_Lock.h"
+#include "../Shot/WM_Screenshot.h"
 #include "../IPC/WM_IPC.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../Theme/WM_Theme.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_StartMenu.h"
+#include "../../../../Userland/API/Source/Session.h"
 #include "../UI/WM_Taskbar.h"
 #include "../UI/WM_WifiPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
@@ -127,20 +132,18 @@ void wm_service_init(wm_state_t *state)
 
     state->filter_generation = UINT32_MAX;
     state->running = true;
+    wm_settings_init(state);
     wm_scene_init(&state->scene);
     wm_event_queue_init(&state->event_queue);
-    wm_theme_set_defaults(&state->theme);
-
-    (void)wm_theme_load(&state->theme,
-        "/Userland/com.ImplusOS.windowmanager/Resource/Themes/Default.theme");
-    (void)wm_theme_load(&state->theme, "/var/System/shell.theme");
+    wm_settings_load_theme(state);
 
     (void)wm_assets_init_metadata(&state->assets);
     (void)wm_assets_load_logo(&state->assets);
 
-    (void)wm_assets_reload_wallpaper(&state->assets);
+    (void)wm_assets_reload_wallpaper(&state->assets, state->settings.wallpaper);
     wm_spatial_init(state);
 
+    wm_settings_apply_display(state);
     (void)wm_display_update_from_system(state);
     uint32_t width  = state->display_topology.width;
     uint32_t height = state->display_topology.height;
@@ -164,18 +167,21 @@ void wm_service_init(wm_state_t *state)
     wm_compositor_generate_background(state);
     wm_compositor_damage_all(state);
     state->compositor.next_frame_ms = get_uptime_ms();
+    wm_lock_input_seen(state);
 
     if (window_register_service() != 0) {
         state->running = false;
+    } else if (state->settings.ime_on) {
+        wm_ime_set_enabled(state, true);
     }
 }
 
 void wm_service_main_loop(void)
 {
+    session_t session;
+    if (session_get(&session) && !session_become_user()) process_exit(1);
     wm_service_init(&g_wm_state);
-    if (!g_wm_state.running) {
-        for (;;) sleep_ms(1000u);
-    }
+    if (!g_wm_state.running) process_exit(1);
 
     uint64_t last_clock_ms = 0u;
     uint64_t last_display_poll_ms = 0u;
@@ -247,6 +253,10 @@ void wm_service_main_loop(void)
             did_work = true;
         }
 
+        if (wm_ime_poll(&g_wm_state, now_ms)) did_work = true;
+        if (wm_lock_poll(&g_wm_state, now_ms)) did_work = true;
+        if (wm_screenshot_poll(&g_wm_state)) did_work = true;
+
         wm_taskbar_poll_ntp(&g_wm_state);
         if (g_wm_state.ntp.ntp_ready &&
             g_wm_state.ntp.ntp_local_port == 0u &&
@@ -294,4 +304,6 @@ void wm_service_main_loop(void)
         sleep_ms((did_work || now_ms < pointer_active_until_ms) ?
                      1u : WM_ACTIVE_SLEEP_MS);
     }
+    wm_compositor_destroy(&g_wm_state.compositor);
+    process_exit(0);
 }

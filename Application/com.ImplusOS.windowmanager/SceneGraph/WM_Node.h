@@ -11,6 +11,9 @@ void wm_scene_destroy_window(wm_state_t *state, uint32_t id);
 void wm_scene_destroy_immediate(wm_state_t *state, uint32_t id);
 
 void wm_scene_reap_orphaned_windows(wm_state_t *state);
+wm_rect_t wm_scene_maximized_frame(const wm_state_t *state, const wm_window_t *window);
+void wm_scene_refit(wm_state_t *state);
+void wm_scene_set_frame_for_owner(wm_state_t *state, wm_window_t *window, wm_rect_t frame);
 bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame);
 void wm_scene_show(wm_state_t *state, wm_window_t *window);
 void wm_scene_minimize(wm_state_t *state, wm_window_t *window);

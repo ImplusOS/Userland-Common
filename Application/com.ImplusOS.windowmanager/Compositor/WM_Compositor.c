@@ -12,6 +12,10 @@
 #include "../UI/WM_Icons.h"
 #include "../UI/WM_Desktop.h"
 #include "../UI/WM_WifiPanel.h"
+#include "../IME/WM_Ime.h"
+#include "../Lock/WM_Lock.h"
+#include "../Shot/WM_Screenshot.h"
+#include "../UI/WM_TrayPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
 #include "../../../../Userland/API/Source/Process.h"
 
@@ -109,6 +113,29 @@ void wm_compositor_destroy(wm_compositor_t *compositor)
     memset(compositor, 0, sizeof(*compositor));
 }
 
+void wm_compositor_draw_wallpaper(wm_state_t *state, wm_canvas_t *canvas)
+{
+    wm_rect_t flat;
+    const uint32_t img_w = state->assets.wallpaper_width;
+    const uint32_t img_h = state->assets.wallpaper_height;
+    if (!state->assets.wallpaper_pixels || img_w == 0u || img_h == 0u) return;
+    if (!wm_spatial_flat_rect(state, &flat)) {
+        const uint32_t fb_w = state->compositor.framebuffer_width;
+        const uint32_t fb_h = state->compositor.framebuffer_height;
+        if ((uint64_t)fb_w * img_h >= (uint64_t)fb_h * img_w) {
+            flat.w = fb_w;
+            flat.h = (uint32_t)(((uint64_t)img_h * fb_w + img_w / 2u) / img_w);
+        } else {
+            flat.h = fb_h;
+            flat.w = (uint32_t)(((uint64_t)img_w * fb_h + img_h / 2u) / img_h);
+        }
+        flat.x = (int32_t)(((int64_t)fb_w - (int64_t)flat.w) / 2);
+        flat.y = (int32_t)(((int64_t)fb_h - (int64_t)flat.h) / 2);
+    }
+    wm_canvas_blit_scaled(canvas, flat, state->assets.wallpaper_pixels,
+                          img_w, img_h, 255u, 0u);
+}
+
 void wm_compositor_generate_background(wm_state_t *state)
 {
     if (!state || !state->compositor.background) return;
@@ -119,40 +146,8 @@ void wm_compositor_generate_background(wm_state_t *state)
                    state->compositor.framebuffer_height,
                    state->compositor.framebuffer_width);
     wm_canvas_fill(&canvas, display_bounds(state), state->theme.color.bg);
-    wm_rect_t flat;
-    if (wm_spatial_ready(state)) {
-        wm_spatial_draw(state, &canvas);
-    } else if (state->assets.wallpaper_pixels &&
-               wm_spatial_flat_rect(state, &flat)) {
-
-        wm_canvas_blit_scaled(&canvas, flat, state->assets.wallpaper_pixels,
-                              state->assets.wallpaper_width,
-                              state->assets.wallpaper_height, 255u, 0u);
-    } else if (state->assets.wallpaper_pixels) {
-        uint32_t fb_w = state->compositor.framebuffer_width;
-        uint32_t fb_h = state->compositor.framebuffer_height;
-        uint32_t img_w = state->assets.wallpaper_width;
-        uint32_t img_h = state->assets.wallpaper_height;
-        if (img_w > 0u && img_h > 0u) {
-            uint32_t dest_w, dest_h;
-            int32_t dest_x, dest_y;
-            if ((uint64_t)fb_w * img_h >= (uint64_t)fb_h * img_w) {
-                dest_w = fb_w;
-                dest_h = (uint32_t)(((uint64_t)img_h * fb_w + img_w / 2u) / img_w);
-                dest_x = 0;
-                dest_y = (int32_t)(((int64_t)fb_h - (int64_t)dest_h) / 2);
-            } else {
-                dest_h = fb_h;
-                dest_w = (uint32_t)(((uint64_t)img_w * fb_h + img_h / 2u) / img_h);
-                dest_x = (int32_t)(((int64_t)fb_w - (int64_t)dest_w) / 2);
-                dest_y = 0;
-            }
-            wm_rect_t dest = {dest_x, dest_y, dest_w, dest_h};
-                wm_canvas_blit_scaled(&canvas, dest,
-                state->assets.wallpaper_pixels,
-                img_w, img_h, 255u, 0u);
-        }
-    }
+    if (wm_spatial_ready(state)) wm_spatial_draw(state, &canvas);
+    else wm_compositor_draw_wallpaper(state, &canvas);
 
     wm_desktop_draw(state, &canvas);
 }
@@ -214,7 +209,7 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
          layer >= (int)WM_LAYER_NORMAL; --layer) {
         for (wm_window_t *w = state->scene.layer_top[layer]; w;
              w = w->z_next) {
-            if (!w->visible || w->minimized || w->close_requested ||
+            if (!wm_window_on_screen(w) || w->close_requested ||
                 !w->surface_opaque || w->visual_alpha < 0.999f ||
                 w->visual_scale < 0.999f || w->visual_scale > 1.001f)
                 continue;
@@ -254,7 +249,7 @@ static void add_spatial_damage(wm_state_t *state)
          layer >= (int)WM_LAYER_NORMAL; --layer) {
         for (wm_window_t *w = state->scene.layer_top[layer]; w;
              w = w->z_next) {
-            if (!w->visible || w->minimized || w->close_requested ||
+            if (!wm_window_on_screen(w) || w->close_requested ||
                 !w->surface_opaque || w->visual_alpha < 0.999f ||
                 w->visual_scale < 0.999f || w->visual_scale > 1.001f)
                 continue;
@@ -321,7 +316,7 @@ static void draw_scene(wm_state_t *state, wm_canvas_t *canvas)
                     continue;
                 reached_anchor = true;
             }
-            if (!w->visible || w->minimized || w->visual_alpha <= 0.0f)
+            if (!wm_window_on_screen(w) || w->visual_alpha <= 0.0f)
                 continue;
             if (!wm_rect_intersects(wm_window_visual_bounds(state, w),
                                     canvas->clip))
@@ -373,7 +368,7 @@ static bool cursor_state_changed(const wm_state_t *state)
 static wm_rect_t cursor_damage_rect(uint32_t x, uint32_t y)
 {
 
-    return (wm_rect_t){(int32_t)x - 4, (int32_t)y - 4, 40u, 40u};
+    return (wm_rect_t){(int32_t)x - 4, (int32_t)y - 4, WM_PX(40u), WM_PX(40u)};
 }
 
 static void flush_rect(wm_state_t *state, wm_rect_t rect)
@@ -409,6 +404,60 @@ static void flush_rect(wm_state_t *state, wm_rect_t rect)
     }
 }
 
+bool wm_compositor_zoomed(const wm_state_t *state)
+{
+    return state->zoom > WM_ZOOM_NONE;
+}
+
+void wm_compositor_zoom(wm_state_t *state, int32_t steps)
+{
+    const uint32_t before = state->zoom < WM_ZOOM_NONE ? WM_ZOOM_NONE : state->zoom;
+    const int32_t wanted = steps == 0 ? (int32_t)WM_ZOOM_NONE
+                                      : (int32_t)before + steps * (int32_t)WM_ZOOM_STEP;
+    state->zoom = (uint32_t)wm_max_i32(wm_min_i32(wanted, (int32_t)WM_ZOOM_MAX),
+                                       (int32_t)WM_ZOOM_NONE);
+    if (state->zoom != before) wm_compositor_damage_all(state);
+}
+
+static void flush_zoomed(wm_state_t *state)
+{
+    static uint32_t *line;
+    static uint32_t line_width;
+    const wm_compositor_t *c = &state->compositor;
+    const uint32_t width = c->framebuffer_width;
+    const uint32_t stride = wm_max_u32(c->framebuffer_stride, width);
+    if (line_width < width) {
+        uint32_t *grown = realloc(line, (size_t)width * sizeof(*line));
+        if (!grown) return;
+        line = grown;
+        line_width = width;
+    }
+    const uint32_t step = (uint32_t)(((uint64_t)WM_ZOOM_NONE << 16) / state->zoom);
+    const uint64_t left = (uint64_t)state->scene.cursor_x * (65536u - step);
+    const uint64_t top = (uint64_t)state->scene.cursor_y * (65536u - step);
+    uint32_t drawn = UINT32_MAX;
+    for (uint32_t y = 0u; y < c->framebuffer_height; ++y) {
+        const uint32_t from = (uint32_t)((top + (uint64_t)y * step) >> 16);
+        if (from != drawn) {
+            const uint32_t *source = &c->shadow[(size_t)from * width];
+            uint64_t at = left;
+            for (uint32_t x = 0u; x < width; ++x, at += step) line[x] = source[at >> 16];
+            drawn = from;
+        }
+        if (c->mapped_framebuffer) {
+            memcpy(&c->mapped_framebuffer[(size_t)y * stride], line,
+                   (size_t)width * sizeof(*line));
+            continue;
+        }
+        for (uint32_t x = 0u; x < width;) {
+            uint32_t run = 1u;
+            while (x + run < width && line[x + run] == line[x]) ++run;
+            draw_fill_rect(x, y, run, 1u, line[x]);
+            x += run;
+        }
+    }
+}
+
 static void remember_cursor_state(wm_state_t *state)
 {
     state->compositor.previous_cursor_x       = state->scene.cursor_x;
@@ -437,6 +486,37 @@ static void add_cursor_damage(wm_state_t *state)
         wm_region_add(&c->damage, cursor_damage_rect(state->scene.cursor_x,
                                                      state->scene.cursor_y),
                       bounds);
+}
+
+void wm_compositor_draw_shell(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
+{
+    if (wm_lock_active(state)) {
+        wm_lock_draw(state, canvas);
+        return;
+    }
+    if (wm_screenshot_selecting()) {
+        wm_screenshot_draw(state, canvas);
+        return;
+    }
+    wm_taskbar_draw(state, canvas);
+    wm_start_menu_draw(state, canvas);
+    wm_notification_draw(state, canvas, now_ms);
+    wm_wifi_panel_draw(state, canvas);
+    wm_tray_panel_draw(state, canvas);
+    wm_ime_draw(state, canvas);
+}
+
+void wm_compositor_capture(wm_state_t *state, uint32_t *pixels)
+{
+    const uint32_t width = state->compositor.framebuffer_width;
+    const uint32_t height = state->compositor.framebuffer_height;
+    wm_compositor_generate_background(state);
+    memcpy(pixels, state->compositor.background, (size_t)width * height * sizeof(uint32_t));
+    wm_canvas_t canvas;
+    wm_canvas_init(&canvas, pixels, width, height, width);
+    wm_canvas_set_clip(&canvas, display_bounds(state));
+    draw_scene(state, &canvas);
+    wm_compositor_draw_shell(state, &canvas, get_uptime_ms());
 }
 
 void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
@@ -489,14 +569,19 @@ void wm_compositor_render(wm_state_t *state, uint64_t now_ms)
                        state->compositor.framebuffer_height,
                        state->compositor.framebuffer_width);
         wm_canvas_set_clip(&canvas, rect);
-        draw_scene(state, &canvas);
-        wm_taskbar_draw(state, &canvas);
-        wm_start_menu_draw(state, &canvas);
-        wm_notification_draw(state, &canvas, now_ms);
-        wm_wifi_panel_draw(state, &canvas);
+        if (!wm_lock_active(state)) draw_scene(state, &canvas);
+        wm_compositor_draw_shell(state, &canvas, now_ms);
     }
 
     draw_cursor_on_shadow(state);
+
+    if (wm_compositor_zoomed(state)) {
+        flush_zoomed(state);
+        draw_present();
+        remember_cursor_state(state);
+        reset_window_damage(state);
+        return;
+    }
 
     display_rect_t present_rects[WM_MAX_DAMAGE_RECTS];
     uint32_t present_count = 0u;

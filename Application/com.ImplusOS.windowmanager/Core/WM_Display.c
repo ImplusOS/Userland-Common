@@ -1,5 +1,6 @@
 #include "WM_Display.h"
 
+#include "../SceneGraph/WM_Node.h"
 #include "../Compositor/WM_Compositor.h"
 #include "../../../../Userland/Source/Syscalls.h"
 
@@ -137,6 +138,7 @@ bool wm_display_reconfigure_if_needed(wm_state_t *state)
     }
     state->scene.cursor_x = old_cursor_x;
     state->scene.cursor_y = old_cursor_y;
+    wm_scene_refit(state);
     wm_compositor_generate_background(state);
     wm_compositor_damage_all(state);
     return true;

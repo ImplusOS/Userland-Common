@@ -83,16 +83,16 @@ static bool file_exists(const char *path, uint32_t *size)
     file_stat_t st;
     memset(&st, 0, sizeof(st));
     if (file_stat(path, &st) < 0 || !st.exists || st.is_dir) return false;
-    if (size) *size = st.size;
+    if (size) *size = st.size > UINT32_MAX ? UINT32_MAX : (uint32_t)st.size;
     return true;
 }
 
 void wm_spatial_init(wm_state_t *state)
 {
-    (void)state;
     uint32_t generation = s.generation;
     release_all();
     s.generation = generation + 1u;
+    if (state->settings.wallpaper[0] != '\0') return;
 
     if (file_exists(WM_SPATIAL_DISABLE_FILE, NULL)) {
         log_line("off: ", WM_SPATIAL_DISABLE_FILE);
@@ -267,7 +267,7 @@ bool wm_spatial_tick(wm_state_t *state, uint64_t now_ms)
     uint32_t width = state->compositor.framebuffer_width;
     uint32_t height = state->compositor.framebuffer_height;
     bool may_move = wm_gpu_active() || !s.cpu_given_up;
-    if (may_move && state->scene.cursor_visible && width && height) {
+    if (may_move && !state->settings.reduce_motion && state->scene.cursor_visible && width && height) {
         target_x = clamp_unit(((float)state->scene.cursor_x + 0.5f) /
                               (float)width * 2.0f - 1.0f);
         target_y = clamp_unit(((float)state->scene.cursor_y + 0.5f) /

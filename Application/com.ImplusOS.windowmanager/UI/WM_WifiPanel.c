@@ -1,3 +1,4 @@
+#include "../../../../Userland/API/Source/Language.h"
 #include "WM_WifiPanel.h"
 
 #include "../Compositor/WM_Damage.h"
@@ -11,25 +12,25 @@
 #include <stdio.h>
 #include <string.h>
 
-#define WIFI_PANEL_WIDTH 360u
-#define WIFI_ROW_H       56u
-#define WIFI_HEADER_H    84u
-#define WIFI_CONNECTED_CARD_H 64u
-#define WIFI_SCAN_BTN    40u
+#define WIFI_PANEL_WIDTH WM_PX(360u)
+#define WIFI_ROW_H       WM_PX(56u)
+#define WIFI_HEADER_H    WM_PX(84u)
+#define WIFI_CONNECTED_CARD_H WM_PX(64u)
+#define WIFI_SCAN_BTN    WM_PX(40u)
 
 wm_rect_t wm_wifi_panel_rect(const wm_state_t *state)
 {
     if (!state) return (wm_rect_t){0, 0, 0, 0};
     uint32_t width = wm_min_u32(WIFI_PANEL_WIDTH,
-        state->compositor.framebuffer_width > 20u ?
-            state->compositor.framebuffer_width - 20u : state->compositor.framebuffer_width);
+        state->compositor.framebuffer_width > WM_PX(20u) ?
+            state->compositor.framebuffer_width - WM_PX(20u) : state->compositor.framebuffer_width);
 
     wm_rect_t dock = wm_taskbar_rect(state);
-    int32_t bottom = dock.y - 10;
-    uint32_t max_h = bottom > 10 ? (uint32_t)(bottom - 10) : 0u;
-    uint32_t height = wm_min_u32(440u, max_h);
+    int32_t bottom = dock.y - WM_PX(10);
+    uint32_t max_h = bottom > WM_PX(10) ? (uint32_t)(bottom - WM_PX(10)) : 0u;
+    uint32_t height = wm_min_u32(WM_PX(440u), max_h);
     wm_rect_t rest = {
-        (int32_t)state->compositor.framebuffer_width - (int32_t)width - 10,
+        (int32_t)state->compositor.framebuffer_width - (int32_t)width - WM_PX(10),
         bottom - (int32_t)height, width, height
     };
     rest.y += wm_panel_slide_offset(&state->wifi_anim, rest, dock.y);
@@ -44,15 +45,15 @@ bool wm_wifi_panel_contains(const wm_state_t *state, int32_t x, int32_t y)
 
 static wm_rect_t scan_button_rect(wm_rect_t panel)
 {
-    return (wm_rect_t){panel.x + (int32_t)panel.w - (int32_t)WIFI_SCAN_BTN - 12,
-                       panel.y + 18, WIFI_SCAN_BTN, WIFI_SCAN_BTN};
+    return (wm_rect_t){panel.x + (int32_t)panel.w - (int32_t)WIFI_SCAN_BTN - WM_PX(12),
+                       panel.y + WM_PX(18), WIFI_SCAN_BTN, WIFI_SCAN_BTN};
 }
 
 static wm_rect_t body_rect(wm_rect_t panel)
 {
-    return (wm_rect_t){panel.x + 12, panel.y + (int32_t)WIFI_HEADER_H,
-                       panel.w > 24u ? panel.w - 24u : 0u,
-                       panel.h > WIFI_HEADER_H + 12u ? panel.h - WIFI_HEADER_H - 12u : 0u};
+    return (wm_rect_t){panel.x + WM_PX(12), panel.y + (int32_t)WIFI_HEADER_H,
+                       panel.w > WM_PX(24u) ? panel.w - WM_PX(24u) : 0u,
+                       panel.h > WIFI_HEADER_H + WM_PX(12u) ? panel.h - WIFI_HEADER_H - WM_PX(12u) : 0u};
 }
 
 static bool is_connected(const wm_state_t *state)
@@ -62,7 +63,7 @@ static bool is_connected(const wm_state_t *state)
 
 static wm_rect_t connected_card_rect(wm_rect_t body)
 {
-    return (wm_rect_t){body.x, body.y, body.w, WIFI_CONNECTED_CARD_H - 6u};
+    return (wm_rect_t){body.x, body.y, body.w, WIFI_CONNECTED_CARD_H - WM_PX(6u)};
 }
 
 static wm_rect_t list_start(wm_rect_t body, const wm_state_t *state)
@@ -76,7 +77,7 @@ static wm_rect_t list_row_rect(wm_rect_t list, const wm_scroll_t *scroll,
                                uint32_t index)
 {
     int32_t y = list.y - wm_scroll_offset(scroll) + (int32_t)(index * WIFI_ROW_H);
-    return (wm_rect_t){list.x, y, list.w, WIFI_ROW_H - 6u};
+    return (wm_rect_t){list.x, y, list.w, WIFI_ROW_H - WM_PX(6u)};
 }
 
 wm_rect_t wm_wifi_panel_list_rect(const wm_state_t *state)
@@ -90,27 +91,27 @@ static float max_list_scroll(const wm_state_t *state)
     const wm_wifi_panel_t *p = &state->wifi_panel;
     wm_rect_t list = list_start(body_rect(wm_wifi_panel_rect(state)), state);
     uint32_t content = p->result_count == 0u ? 0u :
-        p->result_count * WIFI_ROW_H - 6u;
+        p->result_count * WIFI_ROW_H - WM_PX(6u);
     return content > list.h ? (float)(content - list.h) : 0.0f;
 }
 
-static wm_rect_t pw_back_rect(wm_rect_t body)     { return (wm_rect_t){body.x, body.y, 88u, 24u}; }
-static wm_rect_t pw_field_rect(wm_rect_t body)    { return (wm_rect_t){body.x, body.y + 66, body.w, 56u}; }
+static wm_rect_t pw_back_rect(wm_rect_t body)     { return (wm_rect_t){body.x, body.y, WM_PX(88u), WM_PX(24u)}; }
+static wm_rect_t pw_field_rect(wm_rect_t body)    { return (wm_rect_t){body.x, body.y + WM_PX(66), body.w, WM_PX(56u)}; }
 static wm_rect_t pw_connect_rect(wm_rect_t body)  {
-    uint32_t half = body.w > 12u ? (body.w - 12u) / 2u : 0u;
-    return (wm_rect_t){body.x, body.y + 138, half, 40u};
+    uint32_t half = body.w > WM_PX(12u) ? (body.w - WM_PX(12u)) / 2u : 0u;
+    return (wm_rect_t){body.x, body.y + WM_PX(138), half, WM_PX(40u)};
 }
 static wm_rect_t pw_cancel_rect(wm_rect_t body) {
-    uint32_t half = body.w > 12u ? (body.w - 12u) / 2u : 0u;
-    return (wm_rect_t){body.x + (int32_t)half + 12, body.y + 138, half, 40u};
+    uint32_t half = body.w > WM_PX(12u) ? (body.w - WM_PX(12u)) / 2u : 0u;
+    return (wm_rect_t){body.x + (int32_t)half + WM_PX(12), body.y + WM_PX(138), half, WM_PX(40u)};
 }
 
 static void draw_lock_glyph(wm_canvas_t *canvas, int32_t cx, int32_t cy, uint32_t color)
 {
-    wm_canvas_fill_rounded(canvas, (wm_rect_t){cx - 5, cy - 1, 10u, 8u}, 2u, color);
-    wm_canvas_fill(canvas, (wm_rect_t){cx - 3, cy - 5, 1u, 5u}, color);
-    wm_canvas_fill(canvas, (wm_rect_t){cx + 2, cy - 5, 1u, 5u}, color);
-    wm_canvas_fill(canvas, (wm_rect_t){cx - 3, cy - 6, 6u, 1u}, color);
+    wm_canvas_fill_rounded(canvas, (wm_rect_t){cx - WM_PX(5), cy - 1, WM_PX(10u), WM_PX(8u)}, 2u, color);
+    wm_canvas_fill(canvas, (wm_rect_t){cx - WM_PX(3), cy - WM_PX(5), 1u, WM_PX(5u)}, color);
+    wm_canvas_fill(canvas, (wm_rect_t){cx + 2, cy - WM_PX(5), 1u, WM_PX(5u)}, color);
+    wm_canvas_fill(canvas, (wm_rect_t){cx - WM_PX(3), cy - WM_PX(6), WM_PX(6u), 1u}, color);
 }
 
 static void draw_signal_bars(wm_canvas_t *canvas, int32_t x, int32_t y, int8_t rssi_dbm,
@@ -118,9 +119,9 @@ static void draw_signal_bars(wm_canvas_t *canvas, int32_t x, int32_t y, int8_t r
 {
     uint32_t lit = rssi_dbm >= -50 ? 4u : rssi_dbm >= -60 ? 3u : rssi_dbm >= -70 ? 2u : 1u;
     for (uint32_t bar = 0u; bar < 4u; ++bar) {
-        uint32_t h = 4u + bar * 3u;
+        uint32_t h = WM_PX(4u) + bar * WM_PX(3u);
         wm_canvas_fill_rounded(canvas,
-            (wm_rect_t){x + (int32_t)(bar * 5u), y + (int32_t)(14u - h), 3u, h},
+            (wm_rect_t){x + (int32_t)(bar * WM_PX(5u)), y + (int32_t)(WM_PX(14u) - h), WM_PX(3u), h},
             1u, bar < lit ? on_color : off_color);
     }
 }
@@ -169,22 +170,22 @@ static void draw_header(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t panel)
     const theme_t *th = &state->theme.color;
     bool connected = is_connected(state);
 
-    wm_rect_t badge = {panel.x + 20, panel.y + 18, 40u, 40u};
+    wm_rect_t badge = {panel.x + WM_PX(20), panel.y + WM_PX(18), WM_PX(40u), WM_PX(40u)};
     if (connected)
         wm_canvas_fill_rounded(canvas, badge,
             wm_pill_radius(badge.w, badge.h), th->accent_soft);
-    wm_icon_draw(canvas, (wm_rect_t){badge.x + 10, badge.y + 10, 20u, 20u},
+    wm_icon_draw(canvas, (wm_rect_t){badge.x + WM_PX(10), badge.y + WM_PX(10), WM_PX(20u), WM_PX(20u)},
                  connected ? WM_ICON_WIFI : WM_ICON_WIFI_OFF,
                  connected ? th->text : th->text_dim);
 
-    uint32_t text_max = panel.w > 140u ? panel.w - 140u : 0u;
-    wm_font_draw(&state->font, canvas, panel.x + 72, panel.y + 18,
+    uint32_t text_max = panel.w > WM_PX(140u) ? panel.w - WM_PX(140u) : 0u;
+    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
                  "Wi-Fi", th->text, THEME_FONT_LARGE, text_max);
 
     char buf[64];
     const char *line = status_line(state, buf, sizeof(buf));
-    wm_font_draw(&state->font, canvas, panel.x + 72,
-                 panel.y + 18 + (int32_t)(THEME_FONT_LARGE + 0.5f) + 4,
+    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72),
+                 panel.y + WM_PX(18) + (int32_t)(THEME_FONT_LARGE + 0.5f) + WM_PX(4),
                  line, th->text_dim, THEME_FONT_SMALL, text_max);
 
     wm_rect_t scan_btn = scan_button_rect(panel);
@@ -193,13 +194,13 @@ static void draw_header(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t panel)
         wm_canvas_fill_rounded(canvas, scan_btn,
             wm_pill_radius(scan_btn.w, scan_btn.h), th->accent_soft);
     wm_icon_draw(canvas,
-        (wm_rect_t){scan_btn.x + 10, scan_btn.y + 10, 20u, 20u},
+        (wm_rect_t){scan_btn.x + WM_PX(10), scan_btn.y + WM_PX(10), WM_PX(20u), WM_PX(20u)},
         WM_ICON_SEARCH,
         scanning ? th->text : th->text_dim);
 
     wm_canvas_fill(canvas,
-        (wm_rect_t){panel.x + 16, panel.y + (int32_t)WIFI_HEADER_H - 8,
-                    panel.w - 32u, 1u},
+        (wm_rect_t){panel.x + WM_PX(16), panel.y + (int32_t)WIFI_HEADER_H - WM_PX(8),
+                    panel.w - WM_PX(32u), 1u},
         th->border);
 }
 
@@ -209,22 +210,22 @@ static void draw_connected_card(wm_state_t *state, wm_canvas_t *canvas, wm_rect_
     wm_canvas_fill_rounded(canvas, card,
         THEME_RADIUS,
         th->accent_soft);
-    draw_signal_bars(canvas, card.x + 16, card.y + (int32_t)card.h / 2 + 4,
+    draw_signal_bars(canvas, card.x + WM_PX(16), card.y + (int32_t)card.h / 2 + WM_PX(4),
                      state->wifi_panel.status.state == WIFI_STATE_ASSOCIATED ? -40 : -80,
                      th->text,
                      color_mix(th->accent_soft,
                                        th->text, 24u));
-    wm_font_draw(&state->font, canvas, card.x + 48, card.y + 12,
+    wm_font_draw(&state->font, canvas, card.x + WM_PX(48), card.y + WM_PX(12),
                  state->wifi_panel.status.ssid, th->text,
-                 THEME_FONT_BODY, card.w > 150u ? card.w - 150u : 0u);
-    wm_font_draw(&state->font, canvas, card.x + 48,
-                 card.y + 12 + (int32_t)(THEME_FONT_BODY + 0.5f) + 4,
-                 "接続済み", th->text, THEME_FONT_SMALL,
-                 card.w > 150u ? card.w - 150u : 0u);
+                 THEME_FONT_BODY, card.w > WM_PX(150u) ? card.w - WM_PX(150u) : 0u);
+    wm_font_draw(&state->font, canvas, card.x + WM_PX(48),
+                 card.y + WM_PX(12) + (int32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(4),
+                 TR("接続済み"), th->text, THEME_FONT_SMALL,
+                 card.w > WM_PX(150u) ? card.w - WM_PX(150u) : 0u);
     draw_text_button(state, canvas,
-                     (wm_rect_t){card.x + (int32_t)card.w - 96, card.y + 10,
-                                 86u, card.h > 20u ? card.h - 20u : card.h},
-                     "切断", th->accent);
+                     (wm_rect_t){card.x + (int32_t)card.w - WM_PX(96), card.y + WM_PX(10),
+                                 WM_PX(86u), card.h > WM_PX(20u) ? card.h - WM_PX(20u) : card.h},
+                     TR("切断"), th->accent);
 }
 
 static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
@@ -238,11 +239,11 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
 
     const wm_wifi_panel_t *p = &state->wifi_panel;
     if (p->result_count == 0u) {
-        const char *msg = p->scan_active ? "スキャン中..."
-                                         : "ネットワークが見つかりません";
-        wm_font_draw(&state->font, canvas, list.x + 8, list.y + 20,
+        const char *msg = p->scan_active ? TR("スキャン中...")
+                                         : TR("ネットワークが見つかりません");
+        wm_font_draw(&state->font, canvas, list.x + WM_PX(8), list.y + WM_PX(20),
                      msg, th->text_dim, THEME_FONT_BODY,
-                     list.w > 16u ? list.w - 16u : 0u);
+                     list.w > WM_PX(16u) ? list.w - WM_PX(16u) : 0u);
     } else if (canvas->clip.w != 0u && canvas->clip.h != 0u) {
 
         uint32_t first = (uint32_t)wm_scroll_offset(&p->scroll) / WIFI_ROW_H;
@@ -258,14 +259,14 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
             if (is_current)
                 wm_canvas_fill_rounded(canvas, row,
                     wm_pill_radius(row.w, row.h), th->accent_soft);
-            draw_signal_bars(canvas, row.x + 16, row.y + (int32_t)row.h / 2 + 5,
+            draw_signal_bars(canvas, row.x + WM_PX(16), row.y + (int32_t)row.h / 2 + WM_PX(5),
                              r->rssi_dbm, on_container, th->border);
-            wm_font_draw(&state->font, canvas, row.x + 48,
+            wm_font_draw(&state->font, canvas, row.x + WM_PX(48),
                          row.y + ((int32_t)row.h - (int32_t)THEME_FONT_BODY) / 2,
                          r->ssid, on_container, THEME_FONT_BODY,
-                         row.w > 92u ? row.w - 92u : 0u);
+                         row.w > WM_PX(92u) ? row.w - WM_PX(92u) : 0u);
             if (r->security != WIFI_SECURITY_OPEN) {
-                draw_lock_glyph(canvas, row.x + (int32_t)row.w - 24,
+                draw_lock_glyph(canvas, row.x + (int32_t)row.w - WM_PX(24),
                                 row.y + (int32_t)row.h / 2,
                                 is_current ? on_container : th->text_dim);
             }
@@ -282,13 +283,13 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
     const wifi_scan_result_t *r = &p->results[p->selected_index];
 
     wm_rect_t back = pw_back_rect(body);
-    wm_icon_draw(canvas, (wm_rect_t){back.x, back.y + 2, 20u, 20u},
+    wm_icon_draw(canvas, (wm_rect_t){back.x, back.y + 2, WM_PX(20u), WM_PX(20u)},
                  WM_ICON_ARROW_BACK, th->text_dim);
-    wm_font_draw(&state->font, canvas, back.x + 26, back.y + 4,
-                 "戻る", th->text_dim, THEME_FONT_BODY,
-                 back.w > 26u ? back.w - 26u : 0u);
+    wm_font_draw(&state->font, canvas, back.x + WM_PX(26), back.y + WM_PX(4),
+                 TR("戻る"), th->text_dim, THEME_FONT_BODY,
+                 back.w > WM_PX(26u) ? back.w - WM_PX(26u) : 0u);
 
-    wm_font_draw(&state->font, canvas, body.x, body.y + 32,
+    wm_font_draw(&state->font, canvas, body.x, body.y + WM_PX(32),
                  r->ssid, th->text, THEME_FONT_LARGE, body.w);
 
     wm_rect_t field = pw_field_rect(body);
@@ -299,22 +300,22 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
     uint32_t n = p->password_len < WM_WIFI_PASSWORD_MAX ? p->password_len : WM_WIFI_PASSWORD_MAX;
     for (uint32_t i = 0u; i < n; ++i) masked[i] = '*';
     masked[n] = '\0';
-    const char *display = n > 0u ? masked : "パスワード";
+    const char *display = n > 0u ? masked : TR("パスワード");
     uint32_t tc = n > 0u ? th->text : th->text_dim;
     int32_t text_y = field.y + ((int32_t)field.h - (int32_t)THEME_FONT_LARGE) / 2;
-    wm_font_draw(&state->font, canvas, field.x + 16, text_y,
+    wm_font_draw(&state->font, canvas, field.x + WM_PX(16), text_y,
                  display, tc, THEME_FONT_LARGE,
-                 field.w > 32u ? field.w - 32u : 0u);
+                 field.w > WM_PX(32u) ? field.w - WM_PX(32u) : 0u);
     wm_canvas_fill(canvas,
         (wm_rect_t){field.x, field.y + (int32_t)field.h - (p->password_active ? 2 : 1),
                     field.w, p->password_active ? 2u : 1u},
         p->password_active ? th->accent : th->text_dim);
     if (p->password_active) {
-        uint32_t cursor_x = (uint32_t)(field.x + 16) +
+        uint32_t cursor_x = (uint32_t)(field.x + WM_PX(16)) +
             wm_font_measure(&state->font, masked, THEME_FONT_LARGE);
         wm_canvas_fill(canvas,
             (wm_rect_t){(int32_t)cursor_x, text_y - 2,
-                        2u, (uint32_t)THEME_FONT_LARGE + 4u},
+                        2u, (uint32_t)THEME_FONT_LARGE + WM_PX(4u)},
             th->accent);
     }
 
@@ -325,7 +326,7 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
         can_connect ? th->accent
                     : color_mix(th->surface, th->text,
                                         12u));
-    draw_text_button(state, canvas, connect, "接続",
+    draw_text_button(state, canvas, connect, TR("接続"),
         can_connect ? th->on_accent
                     : color_mix(th->surface, th->text,
                                         THEME_DISABLED_PCT));
@@ -334,9 +335,9 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
     wm_canvas_stroke_rounded(canvas, cancel,
         wm_pill_radius(cancel.w, cancel.h), 1u,
         th->border);
-    draw_text_button(state, canvas, cancel, "キャンセル", th->accent);
+    draw_text_button(state, canvas, cancel, TR("キャンセル"), th->accent);
 
-    wm_font_draw(&state->font, canvas, body.x, body.y + 170,
+    wm_font_draw(&state->font, canvas, body.x, body.y + WM_PX(170),
                  "WPA2-PSK passwords are 8-63 characters.",
                  th->text_dim, THEME_FONT_SMALL, body.w);
 }
@@ -357,7 +358,7 @@ static void draw_panel(wm_state_t *state, wm_canvas_t *canvas)
     const theme_t *th = &state->theme.color;
     wm_rect_t panel = wm_wifi_panel_rect(state);
     if (panel.w == 0u || panel.h == 0u) return;
-    wm_rect_t halo = {panel.x - 12, panel.y - 6, panel.w + 24u, panel.h + 24u};
+    wm_rect_t halo = {panel.x - WM_PX(12), panel.y - WM_PX(6), panel.w + WM_PX(24u), panel.h + WM_PX(24u)};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
 
     uint32_t radius = THEME_RADIUS_LARGE;

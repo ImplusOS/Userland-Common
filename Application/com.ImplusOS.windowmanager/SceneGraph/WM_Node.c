@@ -1,4 +1,5 @@
 #include "WM_Node.h"
+#include "WM_Workspace.h"
 
 #include "../Core/WM_Display.h"
 #include "../Decoration/WM_Decoration.h"
@@ -26,7 +27,7 @@ static wm_rect_t content_bounds(const wm_window_t *window)
 
 static bool window_can_use_partial_content_damage(const wm_window_t *window)
 {
-    if (!window || !window->visible || window->minimized ||
+    if (!window || !wm_window_on_screen(window) ||
         window->close_requested || window->transition != WM_TRANSITION_NONE)
         return false;
     return window->visual_alpha >= 0.999f &&
@@ -111,7 +112,7 @@ wm_window_t *wm_scene_find(wm_scene_t *scene, uint32_t id)
 
 static bool window_shown(const wm_window_t *window)
 {
-    return window->visible && !window->minimized && !window->close_requested &&
+    return wm_window_on_screen(window) && !window->close_requested &&
            window->transition != WM_TRANSITION_MINIMIZE;
 }
 
@@ -317,6 +318,7 @@ int32_t wm_scene_create_window(wm_state_t *state, int32_t owner_pid,
     window->restore_frame = frame;
     window->bg_color = background | 0xFF000000u;
     window->visible = true;
+    window->workspace = state->scene.workspace;
     window->layer = WM_LAYER_NORMAL;
     bool animate_show = window_should_animate_show(frame);
     window->visual_alpha = animate_show ? 0.0f : 1.0f;
@@ -489,6 +491,52 @@ bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
     return true;
 }
 
+wm_rect_t wm_scene_maximized_frame(const wm_state_t *state, const wm_window_t *window)
+{
+    wm_rect_t area = wm_display_work_area_for_rect(state, window->frame);
+    const uint32_t title = state->theme.title_height;
+    area.h = area.h > title ? area.h - title : WM_MIN_WINDOW_HEIGHT;
+    return area;
+}
+
+static wm_rect_t kept_inside(const wm_state_t *state, const wm_window_t *window,
+                             wm_rect_t frame)
+{
+    const wm_rect_t area = wm_scene_maximized_frame(state, window);
+    if (area.w == 0u) return frame;
+    if (!window->fixed_size) {
+        frame.w = wm_min_u32(frame.w, area.w);
+        frame.h = wm_min_u32(frame.h, area.h);
+    }
+    const int32_t most_x = area.x + (int32_t)area.w - (int32_t)frame.w;
+    const int32_t most_y = area.y + (int32_t)area.h - (int32_t)frame.h;
+    frame.x = wm_max_i32(wm_min_i32(frame.x, most_x), area.x);
+    frame.y = wm_max_i32(wm_min_i32(frame.y, most_y), area.y);
+    return frame;
+}
+
+void wm_scene_refit(wm_state_t *state)
+{
+    for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
+        wm_window_t *window = state->scene.id_table[id];
+        if (!window || window->is_system || window->close_requested) continue;
+        window->restore_frame = kept_inside(state, window, window->restore_frame);
+        (void)wm_scene_set_frame(state, window, window->maximized
+            ? wm_scene_maximized_frame(state, window)
+            : kept_inside(state, window, window->frame));
+        window->refit = true;
+    }
+}
+
+void wm_scene_set_frame_for_owner(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
+{
+    const bool refit = window->refit;
+    window->refit = false;
+    if (refit && window->maximized) return;
+    (void)wm_scene_set_frame(state, window,
+                             refit ? kept_inside(state, window, frame) : frame);
+}
+
 void wm_scene_show(wm_state_t *state, wm_window_t *window)
 {
     if (!state || !window) return;
@@ -583,6 +631,7 @@ void wm_scene_focus(wm_state_t *state, wm_window_t *window)
     if (!state || !window || window->close_requested) return;
 
     window = wm_scene_input_target(state, window);
+    if (window->away) wm_workspace_switch(state, window->workspace);
     wm_window_t *old = wm_scene_find(&state->scene, state->scene.focused_id);
     if (old == window) return;
     if (old) {
@@ -653,6 +702,9 @@ bool wm_scene_set_parent(wm_state_t *state, wm_window_t *window,
     window->modal = parent != NULL && (flags & WM_PARENT_MODAL) != 0u;
     window->fixed_size = (flags & WM_PARENT_FIXED_SIZE) != 0u;
     if (parent) {
+        if (window->workspace != parent->workspace) {
+            wm_workspace_place(state, window, parent->workspace);
+        }
 
         window->maximized = false;
         center_on_parent(state, window, parent);
@@ -672,6 +724,7 @@ void wm_scene_set_system(wm_state_t *state, wm_window_t *window, bool system)
     wm_window_mark_frame_damage(state, window);
     layer_remove(&state->scene, window);
     window->is_system = system;
+    window->away = !system && window->workspace != state->scene.workspace;
     layer_push_top(&state->scene, window, WM_LAYER_NORMAL);
     wm_window_mark_frame_damage(state, window);
 }
@@ -740,7 +793,7 @@ wm_window_t *wm_scene_hit_test(wm_state_t *state, int32_t x, int32_t y,
     for (int layer = (int)WM_LAYER_OVERLAY; layer >= (int)WM_LAYER_NORMAL; --layer) {
         for (wm_window_t *window = state->scene.layer_top[layer];
              window; window = window->z_next) {
-            if (!window->visible || window->minimized || window->visual_alpha < 0.99f ||
+            if (!wm_window_on_screen(window) || window->visual_alpha < 0.99f ||
                 window->close_requested) continue;
             wm_rect_t frame = window->frame;
             frame.h += window->is_system ? 0u : state->theme.title_height;

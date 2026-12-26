@@ -1,3 +1,4 @@
+#include "Language.h"
 #include "UI.h"
 #include "Process.h"
 #include "SystemInfo.h"
@@ -294,13 +295,13 @@ static void fmt_bytes(uint64_t bytes, char *out, size_t cap)
 
 static void fmt_rate(uint64_t bytes_per_s, char *out, size_t cap)
 {
-    if (bytes_per_s == 0u) { snprintf(out, cap, "0 MB/秒"); return; }
+    if (bytes_per_s == 0u) { snprintf(out, cap, TR("0 MB/秒")); return; }
     uint64_t tenths = (bytes_per_s * 10u + (1u << 19)) >> 20;
     if (tenths == 0u) {
-        snprintf(out, cap, "%llu KB/秒", (unsigned long long)((bytes_per_s + 512u) >> 10));
+        snprintf(out, cap, TR("%llu KB/秒"), (unsigned long long)((bytes_per_s + 512u) >> 10));
         return;
     }
-    snprintf(out, cap, "%llu.%llu MB/秒", (unsigned long long)(tenths / 10u),
+    snprintf(out, cap, TR("%llu.%llu MB/秒"), (unsigned long long)(tenths / 10u),
              (unsigned long long)(tenths % 10u));
 }
 
@@ -355,23 +356,23 @@ static const char *state_name(uint8_t state)
     static const char *const names[] = {
         "未使用", "実行可能", "実行中", "終了", "起動中", "ゾンビ", "待機中",
     };
-    return state < sizeof(names) / sizeof(names[0]) ? names[state] : "不明";
+    return state < sizeof(names) / sizeof(names[0]) ? TR(names[state]) : TR("不明");
 }
 
 static const char *priority_name(uint8_t prio)
 {
     static const char *const names[] = { "低", "通常", "高", "最高" };
-    return prio < 4u ? names[prio] : "?";
+    return prio < 4u ? TR(names[prio]) : "?";
 }
 
 static const char *abi_name(uint8_t abi)
 {
     switch (abi) {
-    case PROCESS_ABI_IMPLUS:      return "ネイティブ";
+    case PROCESS_ABI_IMPLUS:      return TR("ネイティブ");
     case PROCESS_ABI_LINUX:       return "Linux (x86_64)";
     case PROCESS_ABI_LINUX_I386:  return "Linux (i386)";
     case PROCESS_ABI_LINUX_ARM64: return "Linux (AArch64)";
-    default:                      return "不明";
+    default:                      return TR("不明");
     }
 }
 
@@ -383,7 +384,7 @@ static const char *disk_protocol_name(uint32_t protocol)
     case 3u: return "USB";
     case 4u: return "NVMe";
     case 5u: return "VirtIO";
-    default: return "不明";
+    default: return TR("不明");
     }
 }
 
@@ -399,7 +400,7 @@ static void derive_names(proc_t *p, const char *raw)
     const char *base = raw;
     for (const char *c = raw; *c; ++c)
         if (*c == '/') base = c + 1;
-    if (!*base) base = "(名前なし)";
+    if (!*base) base = TR("(名前なし)");
     strncpy(p->name, base, sizeof(p->name) - 1u);
     p->name[sizeof(p->name) - 1u] = '\0';
     size_t n = strlen(p->name);
@@ -408,7 +409,7 @@ static void derive_names(proc_t *p, const char *raw)
     strcpy(p->label, p->name);
     for (size_t i = 0; i < sizeof(k_friendly) / sizeof(k_friendly[0]); ++i) {
         if (strcmp(p->name, k_friendly[i].name) == 0) {
-            strncpy(p->label, k_friendly[i].label, sizeof(p->label) - 1u);
+            strncpy(p->label, TR(k_friendly[i].label), sizeof(p->label) - 1u);
             p->label[sizeof(p->label) - 1u] = '\0';
             break;
         }
@@ -1284,8 +1285,8 @@ static void paint_group_row(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     chevron(c, x + 14, y + GROUP_H / 2, !g_group_collapsed[g], th->text_dim);
     char label[64];
     snprintf(label, sizeof(label), "%s (%u)",
-             g == GROUP_APPS ? "アプリ" : g == GROUP_SYSTEM ? "ImplusOS プロセス"
-                                                          : "バックグラウンド プロセス",
+             g == GROUP_APPS ? TR("アプリ") : g == GROUP_SYSTEM ? TR("ImplusOS プロセス")
+                                                          : TR("バックグラウンド プロセス"),
              g_group_count[g]);
     text_mid(c, x + 28, y + 2, GROUP_H, label, THEME_FONT_BODY, th->accent, 0);
     hot_add(x, y, w, GROUP_H, HOT_GROUP, g, 0);
@@ -1358,14 +1359,14 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
             if (cols[i].right) {
                 if (total[0])
                     text_right(c, cx + cw - 10, y + 2, 26, total, THEME_FONT_LARGE, th->text);
-                text_right(c, cx + cw - 10, y + 26, 22, cols[i].title, lpx, lcol);
+                text_right(c, cx + cw - 10, y + 26, 22, TR(cols[i].title), lpx, lcol);
             } else {
-                text_mid(c, cx + 10, y + 26, 22, cols[i].title, lpx, lcol, cw - 20);
+                text_mid(c, cx + 10, y + 26, 22, TR(cols[i].title), lpx, lcol, cw - 20);
             }
         } else if (cols[i].right) {
-            text_right(c, cx + cw - 10, y, head_h, cols[i].title, lpx, lcol);
+            text_right(c, cx + cw - 10, y, head_h, TR(cols[i].title), lpx, lcol);
         } else {
-            text_mid(c, cx + 10, y, head_h, cols[i].title, lpx, lcol, cw - 20);
+            text_mid(c, cx + 10, y, head_h, TR(cols[i].title), lpx, lcol, cw - 20);
         }
         if (sorted) chevron(c, cx + cw / 2, y + 6, !g_sort_desc[t], th->accent);
         hot_add(cx, y, cw, head_h, HOT_HEADER, t, (int32_t)i);
@@ -1428,8 +1429,8 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
         ry += rh;
     }
     if (rows == 0u) {
-        const char *msg = t == TBL_BOOT ? "起動の記録がありません"
-                        : g_search[0] ? "一致するプロセスはありません" : "読み込み中…";
+        const char *msg = t == TBL_BOOT ? TR("起動の記録がありません")
+                        : g_search[0] ? TR("一致するプロセスはありません") : TR("読み込み中…");
         text_mid(c, x + 16, by + 12, 32, msg, THEME_FONT_BODY, th->text_dim, 0);
     }
 
@@ -1473,7 +1474,7 @@ static void paint_title_bar(ui_canvas_t *c, int32_t w)
         text_mid(c, text_x, ty, sh, g_search, px, th->text, sw - 80);
     } else {
 
-        const char *hint = "名前または PID で検索";
+        const char *hint = TR("名前または PID で検索");
         int32_t group = 18 + 10 + ui_text_width(hint, px);
         int32_t gx = sx + (sw - group) / 2;
         if (gx < sx + 12) gx = sx + 12;
@@ -1501,14 +1502,14 @@ static void paint_nav(ui_canvas_t *c, int32_t h)
         if (sel) ui_draw_round(c, ix, y + 10, 3, ih - 20, 2, th->accent);
         uint32_t fg = sel ? th->text : th->text_dim;
         ui_draw_icon(c, ix + 14, y + 10, 20, k_page_icon[i], sel ? th->accent : fg);
-        text_mid(c, ix + 46, y, ih, k_page_name[i], THEME_FONT_BODY, fg, iw - 50);
+        text_mid(c, ix + 46, y, ih, TR(k_page_name[i]), THEME_FONT_BODY, fg, iw - 50);
         hot_add(ix, y, iw, ih, HOT_NAV, i, 0);
         y += ih + 4;
     }
 
     char up[32], line[64];
     fmt_clock(get_uptime_ms() / 1000u, true, up, sizeof(up));
-    snprintf(line, sizeof(line), "稼働時間 %s", up);
+    snprintf(line, sizeof(line), TR("稼働時間 %s"), up);
     ui_draw_text(c, 20, h - 26, line, THEME_FONT_SMALL, th->text_dim, NAV_W - 24);
 }
 
@@ -1524,7 +1525,7 @@ static bool can_end(int32_t pid)
 
 static int32_t end_task_button(ui_canvas_t *c, int32_t right, int32_t y)
 {
-    const char *label = "タスクを終了する";
+    const char *label = TR("タスクを終了する");
     int32_t w = ui_text_width(label, THEME_FONT_BODY) + 56;
     button(c, right - w, y, label, UI_ICON_CLOSE, BTN_TONAL, can_end(g_sel_pid),
            HOT_END_TASK, 0);
@@ -1533,21 +1534,21 @@ static int32_t end_task_button(ui_canvas_t *c, int32_t right, int32_t y)
 
 static void paint_processes(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    page_header(c, x, y, "プロセス");
+    page_header(c, x, y, TR("プロセス"));
     end_task_button(c, x + w - 20, y + (PAGE_HEAD_H - 36) / 2);
     paint_table(c, TBL_PROC, x + 12, y + PAGE_HEAD_H, w - 24, h - PAGE_HEAD_H - 8);
 }
 
 static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    page_header(c, x, y, "詳細");
+    page_header(c, x, y, TR("詳細"));
     end_task_button(c, x + w - 20, y + (PAGE_HEAD_H - 36) / 2);
     paint_table(c, TBL_DETAIL, x + 12, y + PAGE_HEAD_H, w - 24, h - PAGE_HEAD_H - 8);
 }
 
 static void paint_boot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    page_header(c, x, y, "起動の記録");
+    page_header(c, x, y, TR("起動の記録"));
     uint64_t base = ~0ull, end = 0u;
     for (uint32_t i = 0; i < g_boot_count; ++i) {
         if (g_boot[i].start_ns < base) base = g_boot[i].start_ns;
@@ -1556,7 +1557,7 @@ static void paint_boot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t 
     }
     char total[32], line[128];
     fmt_ms(end > base ? end - base : 0u, total, sizeof(total));
-    snprintf(line, sizeof(line), "カーネルの起動 %s  ·  %u フェーズ", total, g_boot_count);
+    snprintf(line, sizeof(line), TR("カーネルの起動 %s  ·  %u フェーズ"), total, g_boot_count);
     text_right(c, x + w - 24, y, PAGE_HEAD_H, line, THEME_FONT_BODY, TH()->text_dim);
     paint_table(c, TBL_BOOT, x + 12, y + PAGE_HEAD_H, w - 24, h - PAGE_HEAD_H - 8);
 }
@@ -1576,9 +1577,9 @@ static uint32_t perf_color(uint32_t dev)
 static void disk_title(uint32_t i, char *out, size_t cap)
 {
     if (i < g_disk_count && (g_disks[i].flags & SYSTEM_DISK_FLAG_BOOT))
-        snprintf(out, cap, "ディスク %u (起動)", i);
+        snprintf(out, cap, TR("ディスク %u (起動)"), i);
     else
-        snprintf(out, cap, "ディスク %u", i);
+        snprintf(out, cap, TR("ディスク %u"), i);
 }
 
 static const char *gpu_model(void)
@@ -1587,7 +1588,7 @@ static const char *gpu_model(void)
         return g_gfx.model;
     if (g_have_gfx && g_gfx.vendor[0] && strcmp(g_gfx.vendor, "Unknown") != 0)
         return g_gfx.vendor;
-    return "フレームバッファ";
+    return TR("フレームバッファ");
 }
 
 static void paint_perf_tile(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, uint32_t dev)
@@ -1611,7 +1612,7 @@ static void paint_perf_tile(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, uin
         else snprintf(sub, sizeof(sub), "%s", a);
     } else if (dev == PERF_MEMORY) {
         graph(c, gx, gy, gw, gh, g_h_mem, g_hist_n, color, false);
-        snprintf(name, sizeof(name), "メモリ");
+        snprintf(name, sizeof(name), TR("メモリ"));
         fmt_bytes(g_mem.used_bytes, a, sizeof(a));
         fmt_bytes(g_mem.total_bytes, b, sizeof(b));
         snprintf(sub, sizeof(sub), "%s / %s (%u%%)", a, b,
@@ -1659,7 +1660,7 @@ static void graph_foot(ui_canvas_t *c, int32_t x, int32_t y, int32_t w)
 {
     float cap = THEME_FONT_SMALL;
     char secs[24];
-    snprintf(secs, sizeof(secs), "%u 秒", (HISTORY * SAMPLE_MS) / 1000u);
+    snprintf(secs, sizeof(secs), TR("%u 秒"), (HISTORY * SAMPLE_MS) / 1000u);
     ui_draw_text(c, x, y, secs, cap, TH()->text_dim, 0);
     ui_draw_text(c, x + w - ui_text_width("0", cap), y, "0", cap, TH()->text_dim, 0);
 }
@@ -1690,14 +1691,14 @@ static void paint_cpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
 
     int32_t gy = y + 48;
     if (g_cores > 1u) {
-        const char *mode = g_cpu_per_core ? "グラフ: 論理プロセッサ" : "グラフ: 全体";
+        const char *mode = g_cpu_per_core ? TR("グラフ: 論理プロセッサ") : TR("グラフ: 全体");
         int32_t bw = ui_text_width(mode, THEME_FONT_BODY) + 32;
         button(c, x + w - bw, y + 40, mode, UI_ICON_NONE, BTN_OUTLINED, true, HOT_CPU_MODE, 0);
         gy += 30;
     }
     int32_t graph_h = h - (gy - y) - STATS_H - 40;
     if (graph_h < 60) graph_h = 60;
-    graph_caption(c, x, gy, w, "% 使用率", "100%");
+    graph_caption(c, x, gy, w, TR("% 使用率"), "100%");
     int32_t grect_y = gy + 20;
     if (g_cpu_per_core && g_cores > 1u) {
         uint32_t n = g_cores;
@@ -1731,33 +1732,33 @@ static void paint_cpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     else snprintf(v2, sizeof(v2), "-");
     snprintf(v3, sizeof(v3), "%u", g_live_procs);
     snprintf(v4, sizeof(v4), "%u", g_thread_total);
-    stat_big(c, x, sy, "使用率", v1);
-    stat_big(c, x + 120, sy, "速度", v2);
-    stat_big(c, x, sy + 56, "プロセス", v3);
-    stat_big(c, x + 120, sy + 56, "スレッド", v4);
+    stat_big(c, x, sy, TR("使用率"), v1);
+    stat_big(c, x + 120, sy, TR("速度"), v2);
+    stat_big(c, x, sy + 56, TR("プロセス"), v3);
+    stat_big(c, x + 120, sy + 56, TR("スレッド"), v4);
     fmt_clock(get_uptime_ms() / 1000u, true, kv, sizeof(kv));
-    stat_big(c, x, sy + 112, "稼働時間", kv);
+    stat_big(c, x, sy + 112, TR("稼働時間"), kv);
 
     int32_t ky = sy;
     if (g_have_cpu) {
         snprintf(kv, sizeof(kv), "%u", g_cpu.physical_cores);
-        stat_kv(c, kx, ky, 140, "コア", kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("コア"), kv, kw); ky += 20;
     }
     snprintf(kv, sizeof(kv), "%u", g_cores);
-    stat_kv(c, kx, ky, 140, "論理プロセッサ数", kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("論理プロセッサ数"), kv, kw); ky += 20;
     if (g_have_cpu) {
-        stat_kv(c, kx, ky, 140, "ベンダー", g_cpu.vendor, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("ベンダー"), g_cpu.vendor, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u KB / %u KB", g_cpu.cache_l1d_kb, g_cpu.cache_l1i_kb);
-        stat_kv(c, kx, ky, 140, "L1 キャッシュ (D/I)", kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("L1 キャッシュ (D/I)"), kv, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u KB", g_cpu.cache_l2_kb);
-        stat_kv(c, kx, ky, 140, "L2 キャッシュ", kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("L2 キャッシュ"), kv, kw); ky += 20;
         if (g_cpu.cache_l3_kb >= 1024u)
             snprintf(kv, sizeof(kv), "%u.%u MB", g_cpu.cache_l3_kb / 1024u,
                      (g_cpu.cache_l3_kb % 1024u) * 10u / 1024u);
         else snprintf(kv, sizeof(kv), "%u KB", g_cpu.cache_l3_kb);
-        stat_kv(c, kx, ky, 140, "L3 キャッシュ", kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("L3 キャッシュ"), kv, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u / %u / %u", g_cpu.family, g_cpu.model, g_cpu.stepping);
-        stat_kv(c, kx, ky, 140, "ファミリ/モデル/ステッピング", kv, kw);
+        stat_kv(c, kx, ky, 140, TR("ファミリ/モデル/ステッピング"), kv, kw);
     }
 }
 
@@ -1767,12 +1768,12 @@ static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     uint32_t color = perf_color(PERF_MEMORY);
     char model[32], right[32];
     fmt_bytes(g_mem.total_bytes, model, sizeof(model));
-    panel_title(c, x, y, w, "メモリ", model);
+    panel_title(c, x, y, w, TR("メモリ"), model);
     int32_t gy = y + 48;
     int32_t graph_h = h - (gy - y) - STATS_H - 40;
     if (graph_h < 60) graph_h = 60;
     fmt_bytes(g_mem.total_bytes, right, sizeof(right));
-    graph_caption(c, x, gy, w, "メモリ使用量", right);
+    graph_caption(c, x, gy, w, TR("メモリ使用量"), right);
     int32_t grect_y = gy + 20;
     graph(c, x, grect_y, w, graph_h, g_h_mem, g_hist_n, color, true);
     int32_t foot = grect_y + graph_h + 4;
@@ -1784,16 +1785,16 @@ static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     char v1[32], v2[32], v3[32], v4[32], kv[64];
     fmt_bytes(g_mem.used_bytes, v1, sizeof(v1));
     fmt_bytes(g_mem.free_bytes, v2, sizeof(v2));
-    stat_big(c, x, sy, "使用中", v1);
-    stat_big(c, x + 140, sy, "利用可能", v2);
+    stat_big(c, x, sy, TR("使用中"), v1);
+    stat_big(c, x + 140, sy, TR("利用可能"), v2);
     fmt_bytes(g_mem.cached_bytes, v3, sizeof(v3));
     fmt_bytes(g_gpu_usage.shared_memory_bytes, v4, sizeof(v4));
-    stat_big(c, x, sy + 56, "キャッシュ済み", v3);
-    stat_big(c, x + 140, sy + 56, "GPU バッファ", v4);
+    stat_big(c, x, sy + 56, TR("キャッシュ済み"), v3);
+    stat_big(c, x + 140, sy + 56, TR("GPU バッファ"), v4);
 
     int32_t bx = x, bw = kx - x - 40, by = sy + 116, bh = 18;
     if (bw > 40 && g_mem.total_bytes) {
-        ui_draw_text(c, bx, by - 2, "メモリ構成", THEME_FONT_SMALL, th->text_dim, 0);
+        ui_draw_text(c, bx, by - 2, TR("メモリ構成"), THEME_FONT_SMALL, th->text_dim, 0);
         by += 16;
         ui_draw_fill(c, bx, by, bw, bh, th->surface);
         int32_t uw = (int32_t)((g_mem.used_bytes * (uint64_t)bw) / g_mem.total_bytes);
@@ -1806,19 +1807,19 @@ static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     }
 
     fmt_bytes(g_mem.total_bytes, kv, sizeof(kv));
-    stat_kv(c, kx, sy, 140, "合計", kv, kw);
-    snprintf(kv, sizeof(kv), "%u バイト", g_mem.page_size);
-    stat_kv(c, kx, sy + 20, 140, "ページ サイズ", kv, kw);
+    stat_kv(c, kx, sy, 140, TR("合計"), kv, kw);
+    snprintf(kv, sizeof(kv), TR("%u バイト"), g_mem.page_size);
+    stat_kv(c, kx, sy + 20, 140, TR("ページ サイズ"), kv, kw);
     uint64_t procs = 0u;
     for (uint32_t i = 0; i < g_proc_count; ++i) procs += g_procs[i].memory;
     fmt_bytes(procs, kv, sizeof(kv));
-    stat_kv(c, kx, sy + 40, 140, "プロセスの合計", kv, kw);
+    stat_kv(c, kx, sy + 40, 140, TR("プロセスの合計"), kv, kw);
     if (g_have_vmem) {
         char a[24], b[24];
         fmt_bytes(g_vmem.mapped_pages * g_vmem.page_size, a, sizeof(a));
         fmt_bytes(g_vmem.total_pages * g_vmem.page_size, b, sizeof(b));
         snprintf(kv, sizeof(kv), "%s / %s", a, b);
-        stat_kv(c, kx, sy + 60, 140, "物理ページ (使用/全体)", kv, kw);
+        stat_kv(c, kx, sy + 60, 140, TR("物理ページ (使用/全体)"), kv, kw);
     }
 }
 
@@ -1839,7 +1840,7 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     if (avail < 120) avail = 120;
     int32_t active_h = avail * 55 / 100, xfer_h = avail - active_h;
 
-    graph_caption(c, x, gy, w, "アクティブな時間", "100%");
+    graph_caption(c, x, gy, w, TR("アクティブな時間"), "100%");
     graph(c, x, gy + 20, w, active_h, g_h_disk_active[i], g_hist_n, color, true);
     graph_foot(c, x, gy + 20 + active_h + 4, w);
 
@@ -1848,7 +1849,7 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     uint64_t scale = scale_series(g_h_disk_read[i], g_h_disk_write[i], 128u * 1024u, rd, wr);
     char right[32];
     fmt_rate(scale, right, sizeof(right));
-    graph_caption(c, x, ty, w, "ディスク転送速度 (実線: 読み取り / 淡色: 書き込み)", right);
+    graph_caption(c, x, ty, w, TR("ディスク転送速度 (実線: 読み取り / 淡色: 書き込み)"), right);
     graph_box(c, x, ty + 20, w, xfer_h, color, true);
     graph_series(c, x, ty + 20, w, xfer_h, wr, g_hist_n, 0xFF2E7D32u, false);
     graph_series(c, x, ty + 20, w, xfer_h, rd, g_hist_n, color, true);
@@ -1864,33 +1865,33 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     fmt_ms(r->response_ns, v2, sizeof(v2));
     fmt_rate(r->read_rate, v3, sizeof(v3));
     fmt_rate(r->write_rate, v4, sizeof(v4));
-    stat_big(c, x, sy, "アクティブな時間", v1);
-    stat_big(c, x + 160, sy, "平均応答時間", v2);
-    stat_big(c, x, sy + 56, "読み取り速度", v3);
-    stat_big(c, x + 160, sy + 56, "書き込み速度", v4);
-    snprintf(kv, sizeof(kv), "%llu 回/秒", (unsigned long long)r->iops);
+    stat_big(c, x, sy, TR("アクティブな時間"), v1);
+    stat_big(c, x + 160, sy, TR("平均応答時間"), v2);
+    stat_big(c, x, sy + 56, TR("読み取り速度"), v3);
+    stat_big(c, x + 160, sy + 56, TR("書き込み速度"), v4);
+    snprintf(kv, sizeof(kv), TR("%llu 回/秒"), (unsigned long long)r->iops);
     stat_big(c, x, sy + 112, "I/O", kv);
 
     const system_disk_stats_t *st = &g_disk_stats[i];
     int32_t ky = sy;
     fmt_bytes(d->total_bytes, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, "容量", kv, kw); ky += 20;
-    stat_kv(c, kx, ky, 140, "接続", disk_protocol_name(d->protocol), kw); ky += 20;
-    stat_kv(c, kx, ky, 140, "種類",
-            (d->flags & SYSTEM_DISK_FLAG_WRITABLE) ? "読み書き" : "読み取り専用", kw); ky += 20;
-    stat_kv(c, kx, ky, 140, "起動ディスク",
-            (d->flags & SYSTEM_DISK_FLAG_BOOT) ? "はい" : "いいえ", kw); ky += 20;
-    snprintf(kv, sizeof(kv), "%u バイト", d->sector_size);
-    stat_kv(c, kx, ky, 140, "セクター サイズ", kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("容量"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("接続"), disk_protocol_name(d->protocol), kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("種類"),
+            (d->flags & SYSTEM_DISK_FLAG_WRITABLE) ? TR("読み書き") : TR("読み取り専用"), kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("起動ディスク"),
+            (d->flags & SYSTEM_DISK_FLAG_BOOT) ? TR("はい") : TR("いいえ"), kw); ky += 20;
+    snprintf(kv, sizeof(kv), TR("%u バイト"), d->sector_size);
+    stat_kv(c, kx, ky, 140, TR("セクター サイズ"), kv, kw); ky += 20;
     char a[24], b[24];
     fmt_bytes(st->read_bytes, a, sizeof(a));
     fmt_bytes(st->write_bytes, b, sizeof(b));
     snprintf(kv, sizeof(kv), "%s / %s", a, b);
-    stat_kv(c, kx, ky, 140, "読み取り / 書き込み 合計", kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("読み取り / 書き込み 合計"), kv, kw); ky += 20;
     fmt_count(st->read_ops + st->write_ops, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, "要求の合計", kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("要求の合計"), kv, kw); ky += 20;
     fmt_count(st->errors, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, "I/O エラー", kv, kw);
+    stat_kv(c, kx, ky, 140, TR("I/O エラー"), kv, kw);
     (void)th;
 }
 
@@ -1902,7 +1903,7 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
 
     int32_t gy = y + 48;
     if (!g_have_gpu_usage) {
-        ui_draw_text(c, x, gy + 8, "このカーネルは GPU 使用率を報告していません。",
+        ui_draw_text(c, x, gy + 8, TR("このカーネルは GPU 使用率を報告していません。"),
                      THEME_FONT_BODY, th->text_dim, w);
         return;
     }
@@ -1916,17 +1917,17 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
         int32_t ex = x + (int32_t)e * (ew + gap);
         char left[48], right[16];
         uint32_t flags = g_gpu_usage.engine_flags[e];
-        snprintf(left, sizeof(left), "%s%s", k_engine_name[e],
-                 (flags & SYSTEM_GPU_ENGINE_FLAG_SOFTWARE) ? " (CPU 転送)" : "");
+        snprintf(left, sizeof(left), "%s%s", TR(k_engine_name[e]),
+                 (flags & SYSTEM_GPU_ENGINE_FLAG_SOFTWARE) ? TR(" (CPU 転送)") : "");
         if (flags) fmt_pct(g_engine_now_pm[e], right, sizeof(right));
-        else snprintf(right, sizeof(right), "なし");
+        else snprintf(right, sizeof(right), TR("なし"));
         graph_caption(c, ex, gy, ew, left, right);
         if (flags) {
             graph(c, ex, gy + 20, ew, eng_h, g_h_engine[e], g_hist_n, color, true);
         } else {
             graph_box(c, ex, gy + 20, ew, eng_h, color, false);
             ui_draw_frame(c, ex, gy + 20, ew, eng_h, th->border);
-            text_mid(c, ex + 12, gy + 20, eng_h, "このエンジンはありません",
+            text_mid(c, ex + 12, gy + 20, eng_h, TR("このエンジンはありません"),
                      THEME_FONT_SMALL, th->text_dim, ew - 24);
         }
     }
@@ -1939,7 +1940,7 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     for (uint32_t i = 0; i < HISTORY; ++i) mem_pm[i] = per_mille(g_h_gpu_mem[i], full);
     char right[32];
     fmt_bytes(full, right, sizeof(right));
-    graph_caption(c, x, my, w, "共有 GPU メモリ使用量", right);
+    graph_caption(c, x, my, w, TR("共有 GPU メモリ使用量"), right);
     graph(c, x, my + 20, w, mem_h, mem_pm, g_hist_n, color, false);
 
     int32_t sy = my + 20 + mem_h + 26;
@@ -1949,23 +1950,23 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     fmt_pct(g_gpu_now_pm, v1, sizeof(v1));
     fmt_bytes(g_gpu_usage.shared_memory_bytes, v2, sizeof(v2));
     fmt_rate(g_present_bytes_rate, v3, sizeof(v3));
-    snprintf(v4, sizeof(v4), "%llu 回/秒", (unsigned long long)g_present_rate);
-    stat_big(c, x, sy, "使用率", v1);
-    stat_big(c, x + 140, sy, "共有 GPU メモリ", v2);
-    stat_big(c, x, sy + 56, "画面転送", v3);
-    stat_big(c, x + 140, sy + 56, "画面更新", v4);
+    snprintf(v4, sizeof(v4), TR("%llu 回/秒"), (unsigned long long)g_present_rate);
+    stat_big(c, x, sy, TR("使用率"), v1);
+    stat_big(c, x + 140, sy, TR("共有 GPU メモリ"), v2);
+    stat_big(c, x, sy + 56, TR("画面転送"), v3);
+    stat_big(c, x + 140, sy + 56, TR("画面更新"), v4);
     if (g_gpu_usage.dedicated_memory_bytes) {
         fmt_bytes(g_gpu_usage.dedicated_memory_bytes, kv, sizeof(kv));
-        stat_big(c, x, sy + 112, "専用 GPU メモリ", kv);
+        stat_big(c, x, sy + 112, TR("専用 GPU メモリ"), kv);
     }
 
     int32_t ky = sy;
     if (g_have_gfx) {
-        stat_kv(c, kx, ky, 140, "ベンダー", g_gfx.vendor, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("ベンダー"), g_gfx.vendor, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u × %u", g_gfx.display_width, g_gfx.display_height);
-        stat_kv(c, kx, ky, 140, "解像度", kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("解像度"), kv, kw); ky += 20;
         char accel_buf[40];
-        const char *accel = "なし (ソフトウェア描画)";
+        const char *accel = TR("なし (ソフトウェア描画)");
         if ((g_gfx.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_3D) != 0u) {
             if (g_gfx.render_api[0] != '\0') {
                 snprintf(accel_buf, sizeof(accel_buf), "%.15s (3D)", g_gfx.render_api);
@@ -1974,16 +1975,16 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
                 accel = "3D";
             }
         }
-        stat_kv(c, kx, ky, 140, "アクセラレーション", accel, kw); ky += 20;
+        stat_kv(c, kx, ky, 140, TR("アクセラレーション"), accel, kw); ky += 20;
     }
     fmt_rate(g_cmd_rate, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, "3D コマンド", kv, kw); ky += 20;
-    snprintf(kv, sizeof(kv), "%llu 個/秒", (unsigned long long)g_fence_rate);
-    stat_kv(c, kx, ky, 140, "完了したフェンス", kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("3D コマンド"), kv, kw); ky += 20;
+    snprintf(kv, sizeof(kv), TR("%llu 個/秒"), (unsigned long long)g_fence_rate);
+    stat_kv(c, kx, ky, 140, TR("完了したフェンス"), kv, kw); ky += 20;
     uint32_t copy_flags = g_gpu_usage.engine_flags[SYSTEM_GPU_ENGINE_COPY];
-    stat_kv(c, kx, ky, 140, "計測",
-            (copy_flags & SYSTEM_GPU_ENGINE_FLAG_SOFTWARE) ? "画面転送は CPU で計測"
-                                                           : "デバイスで計測", kw); ky += 20;
+    stat_kv(c, kx, ky, 140, TR("計測"),
+            (copy_flags & SYSTEM_GPU_ENGINE_FLAG_SOFTWARE) ? TR("画面転送は CPU で計測")
+                                                           : TR("デバイスで計測"), kw); ky += 20;
     if (g_have_gfx && (g_gfx.vendor_id || g_gfx.device_id)) {
         snprintf(kv, sizeof(kv), "%04X:%04X", g_gfx.vendor_id, g_gfx.device_id);
         stat_kv(c, kx, ky, 140, "PCI ID", kv, kw);
@@ -1993,7 +1994,7 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
 static void paint_performance(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     const theme_t *th = TH();
-    page_header(c, x, y, "パフォーマンス");
+    page_header(c, x, y, TR("パフォーマンス"));
     int32_t list_w = 236;
     int32_t ty = y + PAGE_HEAD_H;
     uint32_t n = perf_device_count();
@@ -2002,7 +2003,7 @@ static void paint_performance(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
 
         if (i == perf_gpu_index() && g_disk_state != DISKS_LOADED) {
             int32_t tile_y = ty + slot * (TILE_H + 4);
-            ui_draw_text(c, x + 28, tile_y + 20, "ディスク情報を読み込み中…",
+            ui_draw_text(c, x + 28, tile_y + 20, TR("ディスク情報を読み込み中…"),
                          THEME_FONT_SMALL, th->text_dim, list_w - 32);
             ++slot;
             if (g_disk_state == DISKS_NONE) {
@@ -2036,16 +2037,16 @@ static uint32_t menu_items(menu_item_t *items)
     const proc_t *p = find_proc(g_menu_pid);
     uint8_t prio = p ? p->priority : 0xFFu;
     uint32_t n = 0u;
-    items[n++] = (menu_item_t){ "タスクを終了する", MENU_END, false, can_end(g_menu_pid), false };
+    items[n++] = (menu_item_t){ TR("タスクを終了する"), MENU_END, false, can_end(g_menu_pid), false };
     if (is_app_row(p))
-        items[n++] = (menu_item_t){ g_expanded[p->pid] ? "折りたたむ" : "展開する",
+        items[n++] = (menu_item_t){ g_expanded[p->pid] ? TR("折りたたむ") : TR("展開する"),
                                     MENU_TOGGLE, false, true, false };
-    items[n++] = (menu_item_t){ "優先度: 低",   MENU_PRIO_LOW,     prio == 0u, p != NULL, true };
-    items[n++] = (menu_item_t){ "優先度: 通常", MENU_PRIO_NORMAL,  prio == 1u, p != NULL, false };
-    items[n++] = (menu_item_t){ "優先度: 高",   MENU_PRIO_HIGH,    prio == 2u, p != NULL, false };
-    items[n++] = (menu_item_t){ "優先度: 最高", MENU_PRIO_HIGHEST, prio == 3u, p != NULL, false };
+    items[n++] = (menu_item_t){ TR("優先度: 低"),   MENU_PRIO_LOW,     prio == 0u, p != NULL, true };
+    items[n++] = (menu_item_t){ TR("優先度: 通常"), MENU_PRIO_NORMAL,  prio == 1u, p != NULL, false };
+    items[n++] = (menu_item_t){ TR("優先度: 高"),   MENU_PRIO_HIGH,    prio == 2u, p != NULL, false };
+    items[n++] = (menu_item_t){ TR("優先度: 最高"), MENU_PRIO_HIGHEST, prio == 3u, p != NULL, false };
     if (g_page == PAGE_PROCESSES)
-        items[n++] = (menu_item_t){ "詳細に移動", MENU_GOTO_DETAILS, false, p != NULL, true };
+        items[n++] = (menu_item_t){ TR("詳細に移動"), MENU_GOTO_DETAILS, false, p != NULL, true };
     return n;
 }
 
@@ -2092,18 +2093,18 @@ static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
     int32_t x = 0, y = 0;
     ui_draw_fill(c, 0, 0, w, h, th->surface);
     char title[128], body[160];
-    snprintf(title, sizeof(title), "%s を終了しますか？", g_dialog_name);
+    snprintf(title, sizeof(title), TR("%s を終了しますか？"), g_dialog_name);
     ui_draw_text(c, x + 24, y + 24, title, THEME_FONT_TITLE, th->text, w - 48);
     if (g_dialog_tree)
-        snprintf(body, sizeof(body), "PID %d と、その下の %u 個のプロセスを強制終了します。",
+        snprintf(body, sizeof(body), TR("PID %d と、その下の %u 個のプロセスを強制終了します。"),
                  g_dialog_pid, g_dialog_members - 1u);
     else
-        snprintf(body, sizeof(body), "PID %d のプロセスを強制終了します。", g_dialog_pid);
+        snprintf(body, sizeof(body), TR("PID %d のプロセスを強制終了します。"), g_dialog_pid);
     ui_draw_text(c, x + 24, y + 72, body, THEME_FONT_BODY, th->text_dim, w - 48);
-    ui_draw_text(c, x + 24, y + 94, "保存されていない作業は失われます。", THEME_FONT_BODY,
+    ui_draw_text(c, x + 24, y + 94, TR("保存されていない作業は失われます。"), THEME_FONT_BODY,
                  th->text_dim, w - 48);
 
-    const char *ok = "終了する", *cancel = "キャンセル";
+    const char *ok = TR("終了する"), *cancel = TR("キャンセル");
     float px = THEME_FONT_BODY;
     int32_t okw = ui_text_width(ok, px) + 48, bh = 40, by = y + h - 24 - bh;
     int32_t okx = x + w - 24 - okw;
@@ -2197,9 +2198,9 @@ static void do_end(void)
     if (process_kill(g_dialog_pid) < 0) failed = true;
     if (failed) {
         char message[160];
-        snprintf(message, sizeof(message), "%s (PID %d) を終了できませんでした。",
+        snprintf(message, sizeof(message), TR("%s (PID %d) を終了できませんでした。"),
                  g_dialog_name, g_dialog_pid);
-        window_show_notification("タスク マネージャー", message);
+        window_show_notification(TR("タスク マネージャー"), message);
     }
     if (g_sel_pid == g_dialog_pid) g_sel_pid = -1;
     sample();
@@ -2257,7 +2258,7 @@ static void ask_end(int32_t pid)
     g_dialog_members = p->members;
     snprintf(g_dialog_name, sizeof(g_dialog_name), "%s", p->label);
 
-    ui_dialog_t *d = ui_dialog_open(DIALOG_W, DIALOG_H, "タスクの終了");
+    ui_dialog_t *d = ui_dialog_open(DIALOG_W, DIALOG_H, TR("タスクの終了"));
     if (!d) return;
     d->on_key = dialog_on_key;
     d->on_cancel = dialog_on_cancel;
@@ -2278,7 +2279,7 @@ static void menu_action(menu_action_t action)
     case MENU_TOGGLE: toggle_app(pid, -1); break;
     case MENU_PRIO_LOW: case MENU_PRIO_NORMAL: case MENU_PRIO_HIGH: case MENU_PRIO_HIGHEST:
         if (process_set_priority(pid, (uint32_t)(action - MENU_PRIO_LOW)) < 0)
-            window_show_notification("タスク マネージャー", "優先度を変更できませんでした。");
+            window_show_notification(TR("タスク マネージャー"), TR("優先度を変更できませんでした。"));
         sample();
         break;
     case MENU_GOTO_DETAILS: {
@@ -2467,6 +2468,15 @@ static void search_type(const input_keyboard_event_t *ev)
     }
 }
 
+static void on_text(const char *text)
+{
+    const size_t used = strlen(g_search);
+    const size_t length = strlen(text);
+    if (!g_search_focus || used + length >= sizeof(g_search)) return;
+    memcpy(g_search + used, text, length + 1u);
+    search_changed();
+}
+
 static bool on_key(const input_keyboard_event_t *ev)
 {
     bool ctrl = (ev->modifiers & INPUT_KBD_MOD_CTRL) != 0u;
@@ -2567,7 +2577,7 @@ int _start(void)
 {
     serial_write_string("[taskmanager] start\n");
 
-    g_app = ui_create(1100, 680, "タスク マネージャー");
+    g_app = ui_create(1100, 680, TR("タスク マネージャー"));
     if (!g_app) {
         serial_write_string("[taskmanager] no window\n");
         process_exit(1);
@@ -2584,6 +2594,7 @@ int _start(void)
 
     g_app->on_tick = on_tick;
     g_app->on_key = on_key;
+    g_app->on_text = on_text;
 
     load_static_info();
     sample();

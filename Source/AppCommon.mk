@@ -42,6 +42,17 @@ COMMON_OBJS := $(COMMON_LIBS_DIR)/Syscalls.o \
                $(COMMON_LIBS_DIR)/API/X11Wire.o \
                $(COMMON_LIBS_DIR)/API/LinuxEnv.o \
                $(COMMON_LIBS_DIR)/API/Session.o \
+               $(COMMON_LIBS_DIR)/API/Settings.o \
+               $(COMMON_LIBS_DIR)/API/Accounts.o \
+               $(COMMON_LIBS_DIR)/API/Clipboard.o \
+               $(COMMON_LIBS_DIR)/API/XClipboard.o \
+               $(COMMON_LIBS_DIR)/API/Deflate.o \
+               $(COMMON_LIBS_DIR)/API/Language.o \
+               $(COMMON_LIBS_DIR)/API/Broker.o \
+               $(COMMON_LIBS_DIR)/API/Firewall.o \
+               $(COMMON_LIBS_DIR)/API/Png.o \
+               $(COMMON_LIBS_DIR)/API/TimeZone.o \
+               $(COMMON_LIBS_DIR)/API/Keymap.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/math.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/stdio.o \
                $(COMMON_LIBRARY_OBJS)

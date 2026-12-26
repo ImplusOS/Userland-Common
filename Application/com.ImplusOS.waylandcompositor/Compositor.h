@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Keymap.h"
+
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -11,6 +13,7 @@
 #define WLC_RX_CAP        (128u * 1024u)
 #define WLC_TX_CAP        (16u * 1024u)
 #define WLC_MAX_RX_FDS    16u
+#define WLC_MIME_MAX      32u
 
 enum {
     O_NONE = 0, O_DISPLAY, O_REGISTRY, O_CALLBACK, O_COMPOSITOR, O_SHM,
@@ -38,6 +41,8 @@ typedef struct {
     int32_t  p_ax, p_ay, p_ox, p_oy;
     uint32_t p_aw, p_ah, p_w, p_h;
     uint32_t p_anchor, p_gravity;
+
+    char     d_mime[WLC_MIME_MAX];
 } wlc_obj_t;
 
 typedef struct wlc_client {
@@ -52,7 +57,12 @@ typedef struct wlc_client {
     uint32_t   pointer;
     uint32_t   keyboard;
     uint32_t   output;
+    uint32_t   data_device;
+    uint32_t   offer;
+    uint32_t   source;
+    uint64_t   offer_serial;
     bool       keymap_sent;
+    uint32_t   keymap_generation;
     bool       broken;
 } wlc_client_t;
 
@@ -122,10 +132,13 @@ bool wlc_client_accept(int32_t fd);
 void wlc_client_drop(wlc_client_t *c);
 bool wlc_client_pump(wlc_client_t *c);
 bool wlc_frames_done(void);
+bool wlc_clipboard_poll(void);
 
 void wlc_seat_pointer_motion(int32_t x, int32_t y);
 void wlc_seat_pointer_button(uint32_t button, bool pressed);
 void wlc_seat_pointer_axis(int32_t steps);
 void wlc_seat_pointer_leave_all(void);
+void wlc_seat_layout(keymap_layout_t layout);
+void wlc_seat_text(const char *text);
 void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers);
 void wlc_seat_refresh_focus(void);

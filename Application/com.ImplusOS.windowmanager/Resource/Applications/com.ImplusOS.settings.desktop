@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[ja]=設定
+Comment=Display, wallpaper, sound, keyboard, time zone and accounts
+Comment[ja]=ディスプレイ、壁紙、サウンド、キーボード、タイムゾーン、アカウントを設定する
+Exec=/Userland/com.ImplusOS.settings/com.ImplusOS.settings.ELF
+Icon=preferences-system
+Categories=System;Settings;

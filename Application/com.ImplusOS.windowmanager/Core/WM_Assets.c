@@ -37,6 +37,7 @@ static void *wm_realloc_sized(void *pointer, size_t old_size, size_t new_size)
 #define STBI_NO_SIMD
 #define STBI_NO_THREAD_LOCALS
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #define STBI_MALLOC(size) malloc(size)
 #define STBI_REALLOC(pointer, size) wm_realloc_sized(pointer, 0u, size)
 #define STBI_REALLOC_SIZED(pointer, old_size, size) \
@@ -385,14 +386,15 @@ bool wm_assets_load_next_icon(wm_assets_t *assets)
     return true;
 }
 
-bool wm_assets_reload_wallpaper(wm_assets_t *assets)
+#define WALLPAPER_SHIPPED "/Userland/com.ImplusOS.windowmanager/Resource/Background.png"
+
+bool wm_assets_reload_wallpaper(wm_assets_t *assets, const char *path)
 {
     if (!assets) return false;
     uint32_t width = 0u;
     uint32_t height = 0u;
-    uint32_t *pixels = wm_assets_load_png(
-        "/Userland/com.ImplusOS.windowmanager/Resource/Background.png",
-        &width, &height);
+    uint32_t *pixels = path && path[0] ? wm_assets_load_png(path, &width, &height) : NULL;
+    if (!pixels) pixels = wm_assets_load_png(WALLPAPER_SHIPPED, &width, &height);
     free(assets->wallpaper_pixels);
     assets->wallpaper_pixels = pixels;
     assets->wallpaper_width = pixels ? width : 0u;

@@ -123,6 +123,7 @@ static struct {
 
     gpu_quad_t quads[WM_GPU_MAX_QUADS];
     uint32_t quad_count;
+    float view_scale, view_x, view_y;
     uint32_t bos[WM_GPU_MAX_BOS];
     uint32_t bo_count;
 } g = { .fd = -1 };
@@ -451,6 +452,14 @@ void wm_gpu_frame_begin(void)
     g.bos[0] = g.target.bo;
     g.bos[1] = g.vertices.bo;
     g.bo_count = 2u;
+    wm_gpu_frame_view(1.0f, 0.0f, 0.0f);
+}
+
+void wm_gpu_frame_view(float scale, float center_x, float center_y)
+{
+    g.view_scale = scale;
+    g.view_x = center_x * (1.0f - scale);
+    g.view_y = center_y * (1.0f - scale);
 }
 
 void wm_gpu_frame_quad(const wm_gpu_texture_t *t, float x0, float y0,
@@ -459,7 +468,10 @@ void wm_gpu_frame_quad(const wm_gpu_texture_t *t, float x0, float y0,
 {
     if (g.quad_count >= WM_GPU_MAX_QUADS || !t->view) return;
     gpu_quad_t *q = &g.quads[g.quad_count++];
-    q->x0 = x0; q->y0 = y0; q->x1 = x1; q->y1 = y1;
+    q->x0 = x0 * g.view_scale + g.view_x;
+    q->y0 = y0 * g.view_scale + g.view_y;
+    q->x1 = x1 * g.view_scale + g.view_x;
+    q->y1 = y1 * g.view_scale + g.view_y;
     q->u0 = 0.0f;
     q->v0 = 0.0f;
     q->u1 = (float)tex_w / (float)t->width;

@@ -3,6 +3,8 @@
 #include "../Compositor/WM_Compositor.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
+#include "../Core/WM_Settings.h"
+#include "../IME/WM_Ime.h"
 #include "../Input/WM_Input.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../UI/WM_Notification.h"
@@ -76,6 +78,15 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
     wm_window_t *window;
 
     switch (header->type) {
+    case WM_SETTINGS_CHANGED:
+        wm_settings_reload(state);
+        break;
+    case WM_IME_STATE:
+        wm_ime_handle_state(state, message);
+        break;
+    case WM_SET_TEXT_CURSOR:
+        wm_ime_set_text_cursor(state, message);
+        break;
     case WM_CREATE_WINDOW:
         handle_create(state, message, header);
         break;
@@ -96,7 +107,7 @@ void wm_ipc_handle_message(wm_state_t *state, const ipc_message_t *message)
         window = owned_window(state, message, header);
         if (!window) break;
         const struct set_frame_message *command = (const void *)message->data;
-        wm_scene_set_frame(state, window,
+        wm_scene_set_frame_for_owner(state, window,
             (wm_rect_t){(int32_t)command->x, (int32_t)command->y,
                         command->width, command->height});
         break;

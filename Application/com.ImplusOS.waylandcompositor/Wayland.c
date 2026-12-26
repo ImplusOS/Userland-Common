@@ -2,8 +2,10 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 
+#include "Clipboard.h"
 #include "Compositor.h"
 #include "File.h"
 #include "Memory.h"
@@ -144,6 +146,9 @@ static void m_send_fd(wlc_msg_t *m, wlc_client_t *c, int32_t passfd)
 
 wlc_client_t g_clients[WLC_MAX_CLIENTS];
 
+static void copies_forget_client(const wlc_client_t *c);
+static void offer_clipboard(wlc_client_t *c, uint64_t serial);
+
 static uint32_t g_serial = 1u;
 static uint32_t next_serial(void) { return g_serial++; }
 
@@ -279,6 +284,8 @@ bool wlc_client_accept(int32_t fd)
         c->fd_head = c->fd_tail = 0;
         c->seat_version = 0;
         c->pointer = c->keyboard = c->output = 0;
+        c->data_device = c->offer = c->source = 0u;
+        c->offer_serial = 0u;
         c->keymap_sent = false;
         c->broken = false;
         c->obj[1].type = O_DISPLAY;
@@ -305,9 +312,237 @@ void wlc_client_drop(wlc_client_t *c)
     c->rxlen = 0;
     c->fd_head = c->fd_tail = 0;
     c->pointer = c->keyboard = c->output = 0;
+    c->data_device = c->offer = c->source = 0u;
+    copies_forget_client(c);
     if (g_pointer_focus >= 0 && !g_windows[g_pointer_focus].used) g_pointer_focus = -1;
     if (g_keyboard_focus >= 0 && !g_windows[g_keyboard_focus].used) g_keyboard_focus = -1;
     wlc_damage_all();
+}
+
+#define WLC_FIRST_SERVER_ID 0xFF000000u
+#define WLC_COPIES_MAX      8u
+#define WLC_COPY_WAIT_MS    30000u
+#define WLC_CLIPBOARD_MS    200u
+#define WLC_FIONBIO         0x5421u
+#define WLC_AGAIN           (-11)
+
+typedef struct {
+    int32_t       fd;
+    bool          to_client;
+    wlc_client_t *client;
+    char         *text;
+    size_t        size;
+    size_t        at;
+    uint32_t      started_ms;
+} wlc_copy_t;
+
+static wlc_copy_t g_copies[WLC_COPIES_MAX];
+static uint32_t g_next_offer = WLC_FIRST_SERVER_ID;
+
+static const char *const k_text_mimes[] = {
+    "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING",
+};
+#define WLC_TEXT_MIMES (sizeof(k_text_mimes) / sizeof(k_text_mimes[0]))
+
+static wlc_copy_t *copy_begin(int32_t fd, bool to_client, wlc_client_t *c)
+{
+    int32_t on = 1;
+    for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
+        wlc_copy_t *copy = &g_copies[i];
+        if (copy->client != NULL) continue;
+        if (file_ioctl(fd, WLC_FIONBIO, &on) < 0) return NULL;
+        memset(copy, 0, sizeof(*copy));
+        copy->fd = fd;
+        copy->to_client = to_client;
+        copy->client = c;
+        copy->started_ms = wlc_now_ms();
+        return copy;
+    }
+    return NULL;
+}
+
+static void copy_end(wlc_copy_t *copy)
+{
+    (void)file_close(copy->fd);
+    free(copy->text);
+    memset(copy, 0, sizeof(*copy));
+}
+
+static void copies_forget_client(const wlc_client_t *c)
+{
+    for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
+        if (g_copies[i].client == c) copy_end(&g_copies[i]);
+    }
+}
+
+static bool copy_out(wlc_copy_t *copy)
+{
+    while (copy->at < copy->size) {
+        const int64_t n = file_write(copy->fd, copy->text + copy->at, copy->size - copy->at);
+        if (n == WLC_AGAIN) return false;
+        if (n <= 0) break;
+        copy->at += (size_t)n;
+    }
+    return true;
+}
+
+static bool copy_in(wlc_copy_t *copy)
+{
+    for (;;) {
+        if (copy->size - copy->at < 4096u) {
+            const size_t next = copy->size + 65536u;
+            char *more = next <= CLIPBOARD_MAX + 65536u ? realloc(copy->text, next) : NULL;
+            if (more == NULL) return true;
+            copy->text = more;
+            copy->size = next;
+        }
+        const int64_t n = file_read(copy->fd, copy->text + copy->at, copy->size - copy->at);
+        if (n == WLC_AGAIN) return false;
+        if (n > 0) {
+            copy->at += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            const uint64_t serial = clipboard_set_text(copy->text, copy->at);
+            if (serial != 0u) copy->client->offer_serial = serial;
+        }
+        return true;
+    }
+}
+
+static void cancel_source(wlc_client_t *c)
+{
+    const wlc_obj_t *o = obj(c, c->source);
+    if (o && o->type == O_DATA_SOURCE) {
+        wlc_msg_t m;
+        m_begin(&m, c->source, 2u);
+        m_send(&m, c);
+    }
+    c->source = 0u;
+}
+
+static void offer_clipboard(wlc_client_t *c, uint64_t serial)
+{
+    if (c == NULL || c->data_device == 0u || serial == 0u || serial == c->offer_serial) return;
+    cancel_source(c);
+    c->offer_serial = serial;
+    c->offer = g_next_offer++;
+    wlc_msg_t m;
+    m_begin(&m, c->data_device, 0u);
+    m_u32(&m, c->offer);
+    m_send(&m, c);
+    for (uint32_t i = 0u; i < WLC_TEXT_MIMES; ++i) {
+        m_begin(&m, c->offer, 0u);
+        m_str(&m, k_text_mimes[i]);
+        m_send(&m, c);
+    }
+    m_begin(&m, c->data_device, 5u);
+    m_u32(&m, c->offer);
+    m_send(&m, c);
+}
+
+bool wlc_clipboard_poll(void)
+{
+    static uint32_t polled_ms;
+    const uint32_t now = wlc_now_ms();
+    bool any = false;
+    for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
+        wlc_copy_t *copy = &g_copies[i];
+        if (copy->client == NULL) continue;
+        any = true;
+        if ((copy->to_client ? copy_out(copy) : copy_in(copy)) ||
+            now - copy->started_ms > WLC_COPY_WAIT_MS) copy_end(copy);
+    }
+    if (now - polled_ms >= WLC_CLIPBOARD_MS) {
+        polled_ms = now;
+        if (g_keyboard_focus >= 0 && g_windows[g_keyboard_focus].used) {
+            offer_clipboard(g_windows[g_keyboard_focus].client, clipboard_serial());
+        }
+    }
+    return any;
+}
+
+static bool read_string(const uint8_t *a, uint32_t n, char *out, uint32_t cap)
+{
+    if (n < 4u) return false;
+    const uint32_t size = r_u32(a);
+    if (size == 0u || size > n - 4u || size > cap || a[4u + size - 1u] != 0u) return false;
+    memcpy(out, a + 4, size);
+    return true;
+}
+
+static int32_t mime_rank(const char *mime)
+{
+    for (uint32_t i = 0u; i < WLC_TEXT_MIMES; ++i) {
+        if (strcmp(mime, k_text_mimes[i]) == 0) return (int32_t)i;
+    }
+    return -1;
+}
+
+static void req_data_source(wlc_client_t *c, uint32_t id, uint16_t op,
+                            const uint8_t *a, uint32_t n)
+{
+    char mime[WLC_MIME_MAX];
+    if (op == 1u) {
+        if (c->source == id) c->source = 0u;
+        obj_destroy(c, id);
+        return;
+    }
+    if (op != 0u || !read_string(a, n, mime, sizeof(mime))) return;
+    wlc_obj_t *o = obj(c, id);
+    const int32_t rank = mime_rank(mime);
+    const int32_t before = mime_rank(o->d_mime);
+    if (rank >= 0 && (before < 0 || rank < before)) {
+        snprintf(o->d_mime, sizeof(o->d_mime), "%s", mime);
+    }
+}
+
+static void take_selection(wlc_client_t *c, uint32_t source)
+{
+    const wlc_obj_t *o = obj(c, source);
+    int32_t ends[2] = {-1, -1};
+    if (!o || o->type != O_DATA_SOURCE || o->d_mime[0] == '\0' || file_pipe(ends) != 0) return;
+    if (c->source != source) cancel_source(c);
+    c->source = source;
+    wlc_msg_t m;
+    m_begin(&m, source, 1u);
+    m_str(&m, o->d_mime);
+    m_send_fd(&m, c, ends[1]);
+    (void)file_close(ends[1]);
+    if (copy_begin(ends[0], false, c) == NULL) (void)file_close(ends[0]);
+}
+
+static void req_data_device(wlc_client_t *c, uint32_t id, uint16_t op,
+                            const uint8_t *a, uint32_t n)
+{
+    if (op == 2u) {
+        if (c->data_device == id) c->data_device = 0u;
+        obj_destroy(c, id);
+    } else if (op == 1u && n >= 4u && r_u32(a) != 0u) {
+        take_selection(c, r_u32(a));
+    }
+}
+
+static int32_t take_passed_fd(wlc_client_t *c)
+{
+    if (c->fd_tail == c->fd_head) return -1;
+    const int32_t fd = c->rx_fds[c->fd_tail];
+    c->fd_tail = (c->fd_tail + 1u) % WLC_MAX_RX_FDS;
+    return fd;
+}
+
+static void req_offer(wlc_client_t *c, uint16_t op)
+{
+    if (op != 1u) return;
+    const int32_t fd = take_passed_fd(c);
+    if (fd < 0) return;
+    wlc_copy_t *copy = copy_begin(fd, true, c);
+    if (copy == NULL) {
+        (void)file_close(fd);
+        return;
+    }
+    copy->text = clipboard_get_text(&copy->size);
+    if (copy->text == NULL) copy->size = 0u;
 }
 
 struct global { uint32_t name; const char *iface; uint32_t version; };
@@ -355,28 +590,69 @@ static void send_output_info(wlc_client_t *c, uint32_t out)
     m_begin(&m, out, 2u); m_send(&m, c);
 }
 
-static const char k_keymap[] =
-    "xkb_keymap {\n"
-    "  xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n"
-    "  xkb_types { include \"complete\" };\n"
-    "  xkb_compatibility { include \"complete\" };\n"
-    "  xkb_symbols { include \"pc+us+inet(evdev)\" };\n"
-    "};\n";
+#define TEXT_KEYS           48u
+#define TEXT_KEY_EVDEV_BASE 600u
+#define KEYMAP_BYTES_MAX    8192u
 
+static uint32_t g_text_keys[TEXT_KEYS];
+static uint32_t g_text_key_next;
+static keymap_layout_t g_layout;
 static int32_t g_keymap_shm = -1;
+static void *g_keymap_text;
+static uint32_t g_keymap_size;
+static uint32_t g_keymap_generation = 1u;
+
+static uint32_t keymap_write(char *out, uint32_t cap)
+{
+    uint32_t n = (uint32_t)snprintf(out, cap,
+        "xkb_keymap {\n"
+        "  xkb_keycodes { include \"evdev+aliases(qwerty)\"\n"
+        "    maximum = %u;\n", TEXT_KEY_EVDEV_BASE + TEXT_KEYS + 8u);
+    for (uint32_t i = 0u; i < TEXT_KEYS; ++i) {
+        n += (uint32_t)snprintf(out + n, cap - n, "    <IM%02u> = %u;\n",
+                                i, TEXT_KEY_EVDEV_BASE + i + 8u);
+    }
+    n += (uint32_t)snprintf(out + n, cap - n,
+        "  };\n"
+        "  xkb_types { include \"complete\" };\n"
+        "  xkb_compatibility { include \"complete\" };\n"
+        "  xkb_symbols { include \"%s\"\n", keymap_xkb_symbols(g_layout));
+    for (uint32_t i = 0u; i < TEXT_KEYS; ++i) {
+        if (g_text_keys[i] == 0u) continue;
+        n += (uint32_t)snprintf(out + n, cap - n, "    key <IM%02u> { [ 0x%x ] };\n",
+                                i, (unsigned)keymap_keysym(g_text_keys[i]));
+    }
+    n += (uint32_t)snprintf(out + n, cap - n, "  };\n};\n");
+    return n + 1u;
+}
+
+static bool keymap_prepare(void)
+{
+    if (g_keymap_shm >= 0) return true;
+    const int32_t h = os_shared_memory_create(KEYMAP_BYTES_MAX);
+    if (h < 0) return false;
+    char *p = (char *)os_shared_memory_map(h);
+    if (!p) return false;
+    g_keymap_size = keymap_write(p, KEYMAP_BYTES_MAX);
+    g_keymap_shm = h;
+    g_keymap_text = p;
+    return true;
+}
+
+static void keymap_changed(void)
+{
+    if (g_keymap_shm >= 0) {
+        (void)os_shared_memory_unmap(g_keymap_shm, g_keymap_text);
+        (void)os_shared_memory_close(g_keymap_shm);
+    }
+    g_keymap_shm = -1;
+    ++g_keymap_generation;
+}
 
 static void send_keymap(wlc_client_t *c, uint32_t kbd)
 {
-    uint32_t size = (uint32_t)sizeof(k_keymap);
-
-    if (g_keymap_shm < 0) {
-        int32_t h = os_shared_memory_create(size);
-        if (h < 0) return;
-        void *p = os_shared_memory_map(h);
-        if (!p) return;
-        memcpy(p, k_keymap, size);
-        g_keymap_shm = h;
-    }
+    if (!keymap_prepare()) return;
+    const uint32_t size = g_keymap_size;
 
     int32_t fd = os_memfd_from_shm(g_keymap_shm);
     if (fd < 0) return;
@@ -389,6 +665,7 @@ static void send_keymap(wlc_client_t *c, uint32_t kbd)
 
     (void)file_close(fd);
     c->keymap_sent = true;
+    c->keymap_generation = g_keymap_generation;
 
     m_begin(&m, kbd, 5u);
     m_i32(&m, 25);
@@ -463,6 +740,7 @@ void wlc_seat_refresh_focus(void)
     if (want == g_keyboard_focus) return;
     keyboard_leave(g_keyboard_focus);
     g_keyboard_focus = want;
+    if (want >= 0) offer_clipboard(g_windows[want].client, clipboard_serial());
     keyboard_enter(g_keyboard_focus);
 }
 
@@ -548,11 +826,45 @@ void wlc_seat_pointer_axis(int32_t steps)
 #define XKB_MOD_CONTROL (1u << 2)
 #define XKB_MOD_MOD1    (1u << 3)
 
+void wlc_seat_layout(keymap_layout_t layout)
+{
+    if (g_layout == layout) return;
+    g_layout = layout;
+    keymap_changed();
+}
+
+void wlc_seat_text(const char *text)
+{
+    while (*text != '\0') {
+        uint16_t keys[TEXT_KEYS / 2u];
+        uint32_t count = 0u;
+        bool changed = false;
+        while (*text != '\0' && count < TEXT_KEYS / 2u) {
+            const uint32_t codepoint = keymap_next_codepoint(&text);
+            uint32_t slot = 0u;
+            while (slot < TEXT_KEYS && g_text_keys[slot] != codepoint) ++slot;
+            if (slot == TEXT_KEYS) {
+                slot = g_text_key_next;
+                g_text_key_next = (g_text_key_next + 1u) % TEXT_KEYS;
+                g_text_keys[slot] = codepoint;
+                changed = true;
+            }
+            keys[count++] = (uint16_t)(TEXT_KEY_EVDEV_BASE + slot);
+        }
+        if (changed) keymap_changed();
+        for (uint32_t i = 0u; i < count; ++i) {
+            wlc_seat_key(keys[i], true, 0u);
+            wlc_seat_key(keys[i], false, 0u);
+        }
+    }
+}
+
 void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers)
 {
     if (g_keyboard_focus < 0 || !g_windows[g_keyboard_focus].used) return;
     wlc_client_t *c = g_windows[g_keyboard_focus].client;
     if (!c || !c->keyboard) return;
+    if (c->keymap_generation != g_keymap_generation) send_keymap(c, c->keyboard);
 
     uint32_t depressed = 0u;
     if (modifiers & INPUT_KBD_MOD_SHIFT) depressed |= XKB_MOD_SHIFT;
@@ -695,11 +1007,7 @@ static void req_shm(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_t n)
     uint32_t nid = r_u32(a);
     uint32_t size = r_u32(a + 4);
 
-    int32_t fd = -1;
-    if (c->fd_tail != c->fd_head) {
-        fd = c->rx_fds[c->fd_tail];
-        c->fd_tail = (c->fd_tail + 1u) % WLC_MAX_RX_FDS;
-    }
+    const int32_t fd = take_passed_fd(c);
 
     wlc_obj_t *o = obj_set(c, nid, O_SHM_POOL);
     if (!o) return;
@@ -1157,7 +1465,10 @@ static void req_ddm(wlc_client_t *c, uint32_t id, uint16_t op,
     if (n < 4u) return;
     uint32_t nid = r_u32(a);
     if (op == 0u)      obj_set(c, nid, O_DATA_SOURCE);
-    else if (op == 1u) obj_set(c, nid, O_DATA_DEVICE);
+    else if (op == 1u && obj_set(c, nid, O_DATA_DEVICE)) {
+        c->data_device = nid;
+        c->offer_serial = 0u;
+    }
 }
 
 static void dispatch(wlc_client_t *c, uint32_t id, uint16_t op,
@@ -1165,6 +1476,11 @@ static void dispatch(wlc_client_t *c, uint32_t id, uint16_t op,
 {
     if (id == 1u) {
         req_display(c, op, args, alen);
+        return;
+    }
+
+    if (id >= WLC_FIRST_SERVER_ID) {
+        req_offer(c, op);
         return;
     }
 
@@ -1195,8 +1511,8 @@ static void dispatch(wlc_client_t *c, uint32_t id, uint16_t op,
     case O_SUBCOMPOSITOR: req_subcompositor(c, id, op, args, alen); break;
     case O_SUBSURFACE:    if (op == 0u) obj_destroy(c, id); break;
     case O_DDM:           req_ddm(c, id, op, args, alen); break;
-    case O_DATA_DEVICE:   if (op == 2u) obj_destroy(c, id); break;
-    case O_DATA_SOURCE:   if (op == 1u) obj_destroy(c, id); break;
+    case O_DATA_DEVICE:   req_data_device(c, id, op, args, alen); break;
+    case O_DATA_SOURCE:   req_data_source(c, id, op, args, alen); break;
     default: break;
     }
 }

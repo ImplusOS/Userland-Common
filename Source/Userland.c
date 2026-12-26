@@ -229,8 +229,8 @@ static void draw_background(void) {
             uint8_t *file_buf = (uint8_t *)malloc((size_t)st.size);
             if (file_buf) {
                 int64_t total = 0;
-                while (total < st.size) {
-                    int64_t n = file_read(fd, file_buf + total, st.size - total);
+                while ((uint64_t)total < st.size) {
+                    int64_t n = file_read(fd, file_buf + total, st.size - (uint64_t)total);
                     if (n <= 0) break;
                     total += n;
                 }

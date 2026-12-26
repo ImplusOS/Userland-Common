@@ -316,7 +316,7 @@ bool wm_font_init(wm_font_t *font, const char *path)
         return false;
     }
 
-    impl->buffer_size = stat.size;
+    impl->buffer_size = (uint32_t)stat.size;
     impl->units_per_em = impl->face->units_per_EM ? impl->face->units_per_EM : 1000;
     impl->em_ascent = (impl->units_per_em * 88) / 100;
     {

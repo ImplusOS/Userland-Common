@@ -13,8 +13,8 @@
 #define WM_DECOR_SHADOW_PERCENT 25u
 
 #define BTN_SZ   WM_TITLE_BUTTON_SIZE
-#define BTN_GLYPH 16u
-#define WM_DECOR_ICON_SIZE 16u
+#define BTN_GLYPH WM_PX(16u)
+#define WM_DECOR_ICON_SIZE WM_PX(16u)
 
 static uint32_t apply_opacity(uint32_t color, uint8_t opacity)
 {
@@ -35,7 +35,7 @@ uint32_t wm_decoration_title_button_count(const wm_window_t *window)
 bool wm_decoration_has_title_buttons(uint32_t frame_width, uint32_t count)
 {
 
-    return frame_width >= title_controls_width(count) + WM_DECOR_ICON_SIZE + 16u;
+    return frame_width >= title_controls_width(count) + WM_DECOR_ICON_SIZE + WM_PX(16u);
 }
 
 wm_rect_t wm_decoration_title_button_rect(const wm_state_t *state,
@@ -95,7 +95,7 @@ static bool build_shadow_cache(wm_window_t *window,
         window->shadow_cache_alpha        == theme_alpha) return true;
 
     uint64_t w64 = (uint64_t)frame_w + shadow_size * 2u;
-    uint64_t h64 = (uint64_t)frame_h + shadow_size * 3u + 6u;
+    uint64_t h64 = (uint64_t)frame_h + shadow_size * 3u + WM_PX(6u);
     if (!w64 || !h64 || w64>UINT32_MAX || h64>UINT32_MAX || w64*h64>SIZE_MAX) return false;
     uint32_t W = (uint32_t)w64, H = (uint32_t)h64;
     uint32_t needed = W * H;
@@ -262,7 +262,7 @@ static void draw_window_icon(wm_state_t *state, wm_canvas_t *canvas,
                               wm_rect_t frame, uint8_t opacity)
 {
     uint32_t isz = WM_DECOR_ICON_SIZE;
-    int32_t x = frame.x + 9;
+    int32_t x = frame.x + WM_PX(9);
 
     int32_t y = frame.y + 1 + (int32_t)((state->theme.title_height - 1u - isz) / 2u);
     wm_icon_draw(canvas, (wm_rect_t){x,y,isz,isz}, WM_ICON_DOC,
@@ -272,8 +272,8 @@ static void draw_window_icon(wm_state_t *state, wm_canvas_t *canvas,
 void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
                                 wm_window_t *window)
 {
-    if (!state || !canvas || !window || !window->visible ||
-        window->minimized || window->visual_alpha <= 0.0f) return;
+    if (!state || !canvas || !window || !wm_window_on_screen(window) ||
+        window->visual_alpha <= 0.0f) return;
     const theme_t *th = &state->theme.color;
     uint8_t opacity = (uint8_t)(window->visual_alpha * 255.0f);
     wm_rect_t frame = visual_frame(state, window);
@@ -353,10 +353,10 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
     draw_window_icon(state, canvas, frame, opacity);
 
     uint32_t buttons = wm_decoration_title_button_count(window);
-    uint32_t reserved = title_controls_width(buttons) + WM_DECOR_ICON_SIZE + 26u;
-    uint32_t text_max = frame.w > reserved + 40u ? frame.w - reserved : 0u;
+    uint32_t reserved = title_controls_width(buttons) + WM_DECOR_ICON_SIZE + WM_PX(26u);
+    uint32_t text_max = frame.w > reserved + WM_PX(40u) ? frame.w - reserved : 0u;
     if (window->title[0] && text_max != 0u) {
-        int32_t text_x = frame.x + 9 + (int32_t)WM_DECOR_ICON_SIZE + 8;
+        int32_t text_x = frame.x + WM_PX(9) + (int32_t)WM_DECOR_ICON_SIZE + WM_PX(8);
         float size = THEME_FONT_BODY;
         int32_t text_y = frame.y + 1 +
             ((int32_t)state->theme.title_height - 1 - (int32_t)size) / 2;

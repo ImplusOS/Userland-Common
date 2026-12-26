@@ -1,3 +1,4 @@
+#include "../../../../Userland/API/Source/Language.h"
 #include "WM_Desktop.h"
 #include "WM_Icons.h"
 #include "WM_Taskbar.h"
@@ -13,12 +14,13 @@
 #define ICON_CFG          "/var/System/desktop.icons"
 #define ICON_CFG_DEFAULT  "/Userland/com.ImplusOS.windowmanager/Resource/Apps/desktop.icons"
 
-#define CELL_W        88
-#define CELL_H        90
-#define MARGIN_X      20
-#define MARGIN_Y      20
-#define ICON_BOX      36
-#define LABEL_H       16
+#define CELL_W        WM_PX(88)
+#define CELL_H        WM_PX(90)
+#define MARGIN_X      WM_PX(20)
+#define MARGIN_Y      WM_PX(20)
+#define ICON_BOX      WM_PX(36)
+#define LABEL_SHADOW 0x59000000u
+#define LABEL_H       WM_PX(16)
 
 typedef struct {
     char label[48];
@@ -123,7 +125,7 @@ static uint32_t rows_per_column(const wm_state_t *state)
 #if WM_TASKBAR_AT_TOP
     top = dock.y + (int32_t)dock.h + MARGIN_Y;
 #else
-    if (dock.h != 0u && dock.y < bottom) bottom = dock.y - 8;
+    if (dock.h != 0u && dock.y < bottom) bottom = dock.y - WM_PX(8);
 #endif
     int32_t usable = bottom - top;
     if (usable < CELL_H) return 1u;
@@ -147,16 +149,29 @@ static void icon_cell(const wm_state_t *state, uint32_t index,
     uint32_t rows = rows_per_column(state);
     uint32_t column = index / rows;
     uint32_t row = index % rows;
-    int32_t cell_x = MARGIN_X + (int32_t)(column * CELL_W);
-    int32_t cell_y = grid_top(state) + (int32_t)(row * CELL_H);
+    int32_t cell_x = MARGIN_X + (int32_t)column * CELL_W;
+    int32_t cell_y = grid_top(state) + (int32_t)row * CELL_H;
     box->x = cell_x + (CELL_W - ICON_BOX) / 2;
     box->y = cell_y;
-    box->w = ICON_BOX;
-    box->h = ICON_BOX;
+    box->w = (uint32_t)ICON_BOX;
+    box->h = (uint32_t)ICON_BOX;
     label->x = cell_x;
-    label->y = cell_y + ICON_BOX + 4;
-    label->w = CELL_W;
-    label->h = LABEL_H;
+    label->y = cell_y + ICON_BOX + WM_PX(4);
+    label->w = (uint32_t)CELL_W;
+    label->h = (uint32_t)LABEL_H;
+}
+
+static void draw_label(wm_font_t *font, wm_canvas_t *canvas, int32_t x,
+                       int32_t y, const char *text, uint32_t color, float size,
+                       uint32_t width)
+{
+    static const struct { int8_t x, y; } shadow[] = {
+        {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, 2}, {1, 2}, {0, 2},
+    };
+    for (uint32_t i = 0; i < sizeof(shadow) / sizeof(shadow[0]); ++i)
+        wm_font_draw(font, canvas, x + shadow[i].x, y + shadow[i].y, text,
+                     LABEL_SHADOW, size, width);
+    wm_font_draw(font, canvas, x, y, text, color, size, width);
 }
 
 void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
@@ -194,15 +209,15 @@ void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
                          on_wallpaper);
         }
 
-        const char *txt = g_icons[i].label[0] ? g_icons[i].label
-                        : app                 ? app->name
+        const char *txt = g_icons[i].label[0] ? TR(g_icons[i].label)
+                        : app                 ? TR(app->name)
                                               : g_icons[i].path;
         float size = THEME_FONT_SMALL;
         uint32_t tw = wm_font_measure(&state->font, txt, size);
         int32_t tx = label.x + ((int32_t)label.w - (int32_t)tw) / 2;
         if (tx < label.x) tx = label.x;
-        wm_font_draw(&state->font, canvas, tx, label.y, txt,
-                     on_wallpaper, size, label.w);
+        draw_label(&state->font, canvas, tx, label.y, txt, on_wallpaper,
+                   size, label.w);
     }
 }
 
@@ -219,8 +234,8 @@ const char *wm_desktop_hit_test(const wm_state_t *state, int32_t x, int32_t y,
         if (!shown) continue;
         wm_rect_t box, label;
         icon_cell(state, cell++, &box, &label);
-        if (x >= box.x - 8 && x < box.x + (int32_t)box.w + 8 &&
-            y >= box.y - 4 && y < label.y + (int32_t)label.h) {
+        if (x >= box.x - WM_PX(8) && x < box.x + (int32_t)box.w + WM_PX(8) &&
+            y >= box.y - WM_PX(4) && y < label.y + (int32_t)label.h) {
             if (!g_icons[i].path[0]) return NULL;
             if (argument_out && g_icons[i].argument[0])
                 *argument_out = g_icons[i].argument;

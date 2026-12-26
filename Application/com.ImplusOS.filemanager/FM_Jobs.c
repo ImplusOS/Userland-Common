@@ -1,16 +1,22 @@
+#include "Language.h"
 #include "FM.h"
+#include "FM_Archive.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "Process.h"
+#include "Session.h"
 
-#define CLIPBOARD_PATH   "/run/com.ImplusOS.filemanager.clipboard"
+#define CLIPBOARD_NAME   "files.clipboard"
 #define CLIPBOARD_MAX    (64u * 1024u)
 #define CHUNK            (256u * 1024u)
 #define TICK_BUDGET_MS   24u
 #define SELECT_AFTER_MAX 64u
+#define UNDO_MAX         16u
+#define HELPER_POLL_MS   100u
+#define WAIT_NO_HANG     1
 
 typedef enum { W_COPY = 0, W_MOVE, W_DELETE, W_RMDIR } work_type_t;
 
@@ -20,6 +26,13 @@ typedef struct {
     char   *src;
     char   *dst;
 } work_t;
+
+static const char *clipboard_path(void)
+{
+    static char path[SESSION_PATH_MAX];
+    if (path[0] == '\0') (void)session_runtime_path(CLIPBOARD_NAME, path, sizeof(path));
+    return path;
+}
 
 static work_t   *g_stack;
 static uint32_t  g_sp, g_cap;
@@ -37,6 +50,23 @@ static struct {
 } g_fc;
 
 static uint8_t *g_chunk;
+
+typedef struct { char src[FM_PATH_MAX]; char dst[FM_PATH_MAX]; bool is_dir; } item_t;
+static item_t  *g_items;
+static uint32_t g_item_count, g_item_room;
+static bool     g_item_undoable;
+
+typedef struct { item_t *items; uint32_t count; char what[48]; } undo_t;
+static undo_t   g_undo[UNDO_MAX];
+static uint32_t g_undo_count;
+
+static struct {
+    int32_t  pid;
+    bool     stopping;
+    char     request[FM_PATH_MAX];
+    char     target[FM_PATH_MAX];
+    uint64_t polled_ms;
+} g_helper;
 
 static char *read_small_file(const char *path, uint32_t max, uint32_t *len)
 {
@@ -84,10 +114,10 @@ void fm_clipboard_set(bool cut)
         o += (size_t)snprintf(buf + o, cap - o, "%s\n", full);
         ++n;
     }
-    if (n > 0 && write_small_file(CLIPBOARD_PATH, buf, (uint32_t)o)) {
+    if (n > 0 && write_small_file(clipboard_path(), buf, (uint32_t)o)) {
         g.clip_cut = cut;
         g.clip_count = n;
-        fm_status(cut ? "%u 個の項目を切り取りました" : "%u 個の項目をコピーしました", n);
+        fm_status(cut ? TR("%u 個の項目を切り取りました") : TR("%u 個の項目をコピーしました"), n);
     }
     free(buf);
     g.clip_checked_ms = get_uptime_ms();
@@ -98,7 +128,7 @@ typedef void (*clip_each_t)(const char *path, void *user);
 static int clipboard_read(clip_each_t each, void *user)
 {
     uint32_t len = 0;
-    char *buf = read_small_file(CLIPBOARD_PATH, CLIPBOARD_MAX, &len);
+    char *buf = read_small_file(clipboard_path(), CLIPBOARD_MAX, &len);
     if (!buf) return -1;
     int mode = -1;
     char *line = buf;
@@ -141,7 +171,7 @@ bool fm_clipboard_has_cut(const char *path)
     uint64_t now = get_uptime_ms();
     if (!g_cut_cache || now - g_cut_cache_ms > 1000u) {
         free(g_cut_cache);
-        g_cut_cache = read_small_file(CLIPBOARD_PATH, CLIPBOARD_MAX, NULL);
+        g_cut_cache = read_small_file(clipboard_path(), CLIPBOARD_MAX, NULL);
         g_cut_cache_ms = now;
     }
     if (!g_cut_cache) return false;
@@ -155,11 +185,18 @@ bool fm_clipboard_has_cut(const char *path)
 
 static void clipboard_clear(void)
 {
-    (void)file_unlink(CLIPBOARD_PATH);
+    (void)file_unlink(clipboard_path());
     g.clip_count = 0;
     g.clip_cut = false;
     free(g_cut_cache);
     g_cut_cache = NULL;
+}
+
+static bool name_taken(const char *full)
+{
+    for (uint32_t i = 0; i < g_item_count; ++i)
+        if (strcmp(g_items[i].dst, full) == 0) return true;
+    return fm_path_exists(full, NULL);
 }
 
 bool fm_unique_name(const char *dir, const char *name, bool copy_suffix,
@@ -168,7 +205,7 @@ bool fm_unique_name(const char *dir, const char *name, bool copy_suffix,
     char full[FM_PATH_MAX];
     if (!copy_suffix) {
         fm_join(dir, name, full, sizeof(full));
-        if (!fm_path_exists(full, NULL)) { snprintf(out, cap, "%s", name); return true; }
+        if (!name_taken(full)) { snprintf(out, cap, "%s", name); return true; }
     }
     char stem[FM_NAME_MAX], ext[FM_NAME_MAX] = "";
     snprintf(stem, sizeof(stem), "%s", name);
@@ -184,14 +221,14 @@ bool fm_unique_name(const char *dir, const char *name, bool copy_suffix,
     for (uint32_t i = 1; i < 1000; ++i) {
         char cand[FM_NAME_MAX + 32];
         if (copy_suffix && i == 1)
-            snprintf(cand, sizeof(cand), "%s - コピー%s", stem, ext);
+            snprintf(cand, sizeof(cand), TR("%s - コピー%s"), stem, ext);
         else if (copy_suffix)
-            snprintf(cand, sizeof(cand), "%s - コピー (%u)%s", stem, i, ext);
+            snprintf(cand, sizeof(cand), TR("%s - コピー (%u)%s"), stem, i, ext);
         else
             snprintf(cand, sizeof(cand), "%s (%u)%s", stem, i + 1u, ext);
-        if (strlen(cand) >= FM_NAME_MAX) return false;
+        if (strlen(cand) >= FM_LEAF_MAX) return false;
         fm_join(dir, cand, full, sizeof(full));
-        if (!fm_path_exists(full, NULL)) { snprintf(out, cap, "%s", cand); return true; }
+        if (!name_taken(full)) { snprintf(out, cap, "%s", cand); return true; }
     }
     return false;
 }
@@ -234,7 +271,7 @@ static void job_error(const char *what, const char *path)
 static bool push_children(work_type_t type, const char *dir, const char *dst_dir)
 {
     int32_t d = file_opendir(dir);
-    if (d < 0) { job_error("フォルダーを開けません", dir); return false; }
+    if (d < 0) { job_error(TR("フォルダーを開けません"), dir); return false; }
     uint32_t base = g_sp;
     file_dirent_t de;
     while (file_readdir(d, &de) > 0) {
@@ -281,7 +318,7 @@ static bool file_copy_start(const char *src, const char *dst, bool remove_src)
 {
     memset(&g_fc, 0, sizeof(g_fc));
     g_fc.in = file_open(src, 0);
-    if (g_fc.in < 0) { job_error("読み取れません", src); return false; }
+    if (g_fc.in < 0) { job_error(TR("読み取れません"), src); return false; }
     int64_t end = file_seek(g_fc.in, 0, 2  );
     (void)file_seek(g_fc.in, 0, 0);
     g_fc.size = end > 0 ? (uint64_t)end : 0u;
@@ -289,7 +326,7 @@ static bool file_copy_start(const char *src, const char *dst, bool remove_src)
     if (g_fc.out < 0) g_fc.out = file_open(dst, 1);
     if (g_fc.out < 0) {
         file_close(g_fc.in);
-        job_error("作成できません", dst);
+        job_error(TR("作成できません"), dst);
         return false;
     }
     (void)file_truncate(g_fc.out, 0);
@@ -304,12 +341,12 @@ static bool file_copy_start(const char *src, const char *dst, bool remove_src)
 static bool file_copy_step(void)
 {
     if (!g_chunk) g_chunk = malloc(CHUNK);
-    if (!g_chunk) { job_error("メモリが足りません", g_fc.src); file_copy_abort(); return false; }
+    if (!g_chunk) { job_error(TR("メモリが足りません"), g_fc.src); file_copy_abort(); return false; }
     int64_t n = file_read(g_fc.in, g_chunk, CHUNK);
-    if (n < 0) { job_error("読み取りに失敗しました", g_fc.src); file_copy_abort(); return false; }
+    if (n < 0) { job_error(TR("読み取りに失敗しました"), g_fc.src); file_copy_abort(); return false; }
     if (n > 0) {
         if (file_write(g_fc.out, g_chunk, (uint64_t)n) != n) {
-            job_error("書き込みに失敗しました (空き容量?)", g_fc.dst);
+            job_error(TR("書き込みに失敗しました (空き容量?)"), g_fc.dst);
             file_copy_abort();
             return false;
         }
@@ -320,7 +357,7 @@ static bool file_copy_step(void)
     file_close(g_fc.in);
     file_close(g_fc.out);
     g_fc.active = false;
-    if (g_fc.remove_src && file_unlink(g_fc.src) < 0) job_error("移動元を削除できません", g_fc.src);
+    if (g_fc.remove_src && file_unlink(g_fc.src) < 0) job_error(TR("移動元を削除できません"), g_fc.src);
     ++g_job.items_done;
     return false;
 }
@@ -333,14 +370,14 @@ static void run_one(work_t *w)
     case W_MOVE: {
         bool move = w->type == W_MOVE;
         if (fm_is_inside(w->dst, w->src)) {
-            job_error("移動先が移動元のフォルダーの中です", w->src);
+            job_error(TR("移動先が移動元のフォルダーの中です"), w->src);
             break;
         }
         if (move && file_rename(w->src, w->dst) >= 0) { ++g_job.items_done; break; }
         if (!w->is_dir) { (void)file_copy_start(w->src, w->dst, move); break; }
         bool exists_dir = false;
         if (file_mkdir(w->dst) < 0 && !(fm_path_exists(w->dst, &exists_dir) && exists_dir)) {
-            job_error("フォルダーを作成できません", w->dst);
+            job_error(TR("フォルダーを作成できません"), w->dst);
             break;
         }
         ++g_job.items_done;
@@ -358,7 +395,7 @@ static void run_one(work_t *w)
     }
     case W_DELETE:
         if (!w->is_dir) {
-            if (file_unlink(w->src) < 0) job_error("削除できません", w->src);
+            if (file_unlink(w->src) < 0) job_error(TR("削除できません"), w->src);
             else ++g_job.items_done;
             break;
         } else {
@@ -368,24 +405,57 @@ static void run_one(work_t *w)
         }
         break;
     case W_RMDIR:
-        if (!dir_is_empty(w->src)) { job_error("フォルダーが空になりませんでした", w->src); break; }
-        if (file_unlink(w->src) < 0) job_error("フォルダーを削除できません", w->src);
+        if (!dir_is_empty(w->src)) { job_error(TR("フォルダーが空になりませんでした"), w->src); break; }
+        if (file_unlink(w->src) < 0) job_error(TR("フォルダーを削除できません"), w->src);
         else ++g_job.items_done;
         break;
     }
 }
 
+static void keep_undo(const char *what, const item_t *items, uint32_t count)
+{
+    if (count == 0) return;
+    item_t *copy = malloc((size_t)count * sizeof(*copy));
+    if (!copy) return;
+    memcpy(copy, items, (size_t)count * sizeof(*copy));
+    if (g_undo_count == UNDO_MAX) {
+        free(g_undo[0].items);
+        memmove(&g_undo[0], &g_undo[1], sizeof(g_undo[0]) * (UNDO_MAX - 1u));
+        --g_undo_count;
+    }
+    undo_t *u = &g_undo[g_undo_count++];
+    u->items = copy;
+    u->count = count;
+    snprintf(u->what, sizeof(u->what), "%s", what);
+}
+
+static void settle_items(const char *what)
+{
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_item_count; ++i) {
+        const item_t *it = &g_items[i];
+        const bool left = it->src[0] && !fm_path_exists(it->src, NULL);
+        const bool arrived = it->dst[0] && fm_path_exists(it->dst, NULL);
+        const bool same = it->src[0] && it->dst[0] && strcasecmp(it->src, it->dst) == 0;
+        if (left && fm_is_trashed(it->src)) fm_trash_forget(it->src);
+        if (!arrived && fm_is_trashed(it->dst)) fm_trash_forget(it->dst);
+        if (arrived && (left || same || !it->src[0]) && !fm_is_trashed(it->src))
+            g_items[kept++] = *it;
+    }
+    if (g_item_undoable) keep_undo(what, g_items, kept);
+    g_item_count = 0;
+}
+
 static void job_finish(void)
 {
-    const char *verb = g_job.rename ? "名前の変更" :
-                       g_job.op == JOB_COPY ? "コピー" :
-                       g_job.op == JOB_MOVE ? "移動" : "削除";
+    const char *verb = g_job.verb;
+    settle_items(verb);
     bool cancelled = g_job.cancel;
-    if (cancelled) fm_status("%sを取り消しました", verb);
+    if (cancelled) fm_status(TR("%sを取り消しました"), verb);
     else if (g_job.errors)
-        fm_status("%sを完了できませんでした (%u 件のエラー) — %s", verb, g_job.errors,
+        fm_status(TR("%sを完了できませんでした (%u 件のエラー) — %s"), verb, g_job.errors,
                   g_job.first_error);
-    else fm_status("%sが完了しました", verb);
+    else fm_status(TR("%sが完了しました"), verb);
     if (g_clear_clipboard_after && !cancelled && !g_job.errors) clipboard_clear();
     g_clear_clipboard_after = false;
     bool same_folder = strcmp(g_job.dest_dir, g.cwd) == 0;
@@ -407,10 +477,13 @@ static void job_finish(void)
     ui_redraw();
 }
 
-static void job_begin(fm_job_op_t op, const char *dest_dir)
+static void job_begin(fm_job_op_t op, const char *verb, const char *dest_dir)
 {
     memset(&g_job, 0, sizeof(g_job));
     g_job.op = op;
+    g_job.verb = verb;
+    g_item_count = 0;
+    g_item_undoable = true;
     snprintf(g_job.dest_dir, sizeof(g_job.dest_dir), "%s", dest_dir ? dest_dir : g.cwd);
     g_select_count = 0;
 }
@@ -419,6 +492,90 @@ static void remember_select(const char *name)
 {
     if (g_select_count < SELECT_AFTER_MAX)
         snprintf(g_select_names[g_select_count++], FM_NAME_MAX, "%s", name);
+}
+
+static bool add_item(const char *src, const char *dst, bool is_dir)
+{
+    if (g_item_count == g_item_room) {
+        const uint32_t room = g_item_room ? g_item_room * 2u : 16u;
+        item_t *more = realloc(g_items, (size_t)room * sizeof(*more));
+        if (!more) { job_error(TR("メモリが足りません"), src); return false; }
+        g_items = more;
+        g_item_room = room;
+    }
+    item_t *it = &g_items[g_item_count++];
+    snprintf(it->src, sizeof(it->src), "%s", src);
+    snprintf(it->dst, sizeof(it->dst), "%s", dst);
+    it->is_dir = is_dir;
+    return true;
+}
+
+static bool can_start(void)
+{
+    if (!fm_job_active()) return true;
+    fm_status(TR("別の操作が実行中です"));
+    return false;
+}
+
+static void start_items(work_type_t type)
+{
+    for (uint32_t i = g_item_count; i-- > 0;) {
+        item_t *it = &g_items[i];
+        if (!push(type, it->src, it->dst[0] ? it->dst : NULL, it->is_dir))
+            job_error(TR("メモリが足りません"), it->src);
+        if (type == W_COPY) it->src[0] = '\0';
+    }
+    fm_job_tick();
+}
+
+static void helper_clean(void)
+{
+    char progress[FM_PATH_MAX], next[FM_PATH_MAX + 8];
+    archive_progress_path(g_helper.request, progress, sizeof(progress));
+    snprintf(next, sizeof(next), "%s.new", progress);
+    (void)file_unlink(progress);
+    (void)file_unlink(next);
+    (void)file_unlink(g_helper.request);
+    g_helper.pid = 0;
+}
+
+static void helper_tick(void)
+{
+    const uint64_t now = get_uptime_ms();
+    if (now - g_helper.polled_ms < HELPER_POLL_MS) return;
+    g_helper.polled_ms = now;
+    if (g_job.cancel && !g_helper.stopping) {
+        g_helper.stopping = true;
+        (void)process_kill(g_helper.pid);
+    }
+    int32_t status = 0;
+    const bool gone = process_waitpid(g_helper.pid, &status, WAIT_NO_HANG) != 0;
+    archive_progress_t p;
+    const bool told = archive_read_progress(g_helper.request, &p);
+    if (told) {
+        g_job.items_done = p.items;
+        g_job.bytes_done = p.bytes;
+        snprintf(g_job.current, sizeof(g_job.current), "%s", p.current);
+    }
+    ui_redraw();
+    if (!gone) return;
+    helper_clean();
+    if (g_helper.stopping) {
+        bool is_dir = false;
+        if (fm_path_exists(g_helper.target, &is_dir)) {
+            g_job.cancel = false;
+            g_job.op = JOB_DELETE;
+            g_job.verb = TR("途中のファイルの削除");
+            g_item_count = 0;
+            (void)push(W_DELETE, g_helper.target, NULL, is_dir);
+        }
+        return;
+    }
+    if (!told || !p.finished) job_error(TR("処理が途中で終わりました"), g_helper.target);
+    else if (p.error[0]) {
+        ++g_job.errors;
+        snprintf(g_job.first_error, sizeof(g_job.first_error), "%s", TR(p.error));
+    }
 }
 
 bool fm_job_active(void) { return g_job.op != JOB_NONE; }
@@ -433,6 +590,7 @@ void fm_job_cancel(void)
 void fm_job_tick(void)
 {
     if (!fm_job_active()) return;
+    if (g_helper.pid > 0) { helper_tick(); return; }
     if (g_job.cancel) {
         file_copy_abort();
         while (g_sp) { --g_sp; free(g_stack[g_sp].src); free(g_stack[g_sp].dst); }
@@ -456,11 +614,8 @@ void fm_job_tick(void)
 
 typedef struct { uint32_t pushed; bool cut; } paste_ctx_t;
 
-typedef struct { char src[FM_PATH_MAX]; char dst[FM_PATH_MAX]; bool is_dir; } paste_item_t;
-static paste_item_t *g_paste_items;
-static uint32_t      g_paste_n, g_paste_cap;
-static uint32_t      g_paste_skipped;
-static bool          g_paste_into_self;
+static uint32_t g_paste_skipped;
+static bool     g_paste_into_self;
 
 static void paste_each(const char *src, void *user)
 {
@@ -474,77 +629,265 @@ static void paste_each(const char *src, void *user)
     if (is_dir && fm_is_inside(g.cwd, src)) { g_paste_into_self = true; return; }
     char name[FM_NAME_MAX];
     if (!fm_unique_name(g.cwd, fm_basename(src), same_dir, name, sizeof(name))) return;
-    if (g_paste_n == g_paste_cap) {
-        uint32_t cap = g_paste_cap ? g_paste_cap * 2u : 16u;
-        paste_item_t *p = realloc(g_paste_items, (size_t)cap * sizeof(*p));
-        if (!p) return;
-        g_paste_items = p;
-        g_paste_cap = cap;
-    }
-    paste_item_t *it = &g_paste_items[g_paste_n++];
-    snprintf(it->src, sizeof(it->src), "%s", src);
-    fm_join(g.cwd, name, it->dst, sizeof(it->dst));
-    it->is_dir = is_dir;
+    char dst[FM_PATH_MAX];
+    fm_join(g.cwd, name, dst, sizeof(dst));
+    if (!add_item(src, dst, is_dir)) return;
     remember_select(name);
     ++ctx->pushed;
 }
 
 void fm_paste(void)
 {
-    if (fm_job_active()) { fm_status("別の操作が実行中です"); return; }
-    if (!g.cwd_writable) { fm_status("このフォルダーには書き込めません (読み取り専用)"); return; }
+    if (!can_start()) return;
+    if (!g.cwd_writable) { fm_status(TR("このフォルダーには書き込めません (読み取り専用)")); return; }
     paste_ctx_t ctx = { 0, false };
-    g_paste_n = 0;
     g_paste_skipped = 0;
     g_paste_into_self = false;
     g_select_count = 0;
 
     int mode = clipboard_read(NULL, NULL);
-    if (mode < 0) { fm_status("クリップボードは空です"); return; }
+    if (mode < 0) { fm_status(TR("クリップボードは空です")); return; }
     ctx.cut = mode == 1;
-    job_begin(ctx.cut ? JOB_MOVE : JOB_COPY, g.cwd);
+    job_begin(ctx.cut ? JOB_MOVE : JOB_COPY, ctx.cut ? TR("移動") : TR("コピー"), g.cwd);
     g_select_count = 0;
     (void)clipboard_read(paste_each, &ctx);
     if (g_paste_into_self) {
         g_job.op = JOB_NONE;
-        fm_status("移動先 (またはコピー先) のフォルダーは、元のフォルダーのサブフォルダーです");
+        fm_status(TR("移動先 (またはコピー先) のフォルダーは、元のフォルダーのサブフォルダーです"));
         return;
     }
     if (ctx.pushed == 0) {
         g_job.op = JOB_NONE;
-        fm_status(g_paste_skipped ? "同じ場所には移動できません" : "貼り付ける項目がありません");
+        fm_status(g_paste_skipped ? TR("同じ場所には移動できません") : TR("貼り付ける項目がありません"));
         return;
     }
-    for (uint32_t i = g_paste_n; i-- > 0;)
-        (void)push(ctx.cut ? W_MOVE : W_COPY, g_paste_items[i].src, g_paste_items[i].dst,
-                   g_paste_items[i].is_dir);
     g_clear_clipboard_after = ctx.cut;
-    fm_job_tick();
+    start_items(ctx.cut ? W_MOVE : W_COPY);
 }
 
-void fm_delete_selection(void)
+typedef bool (*selected_each_t)(const char *path, bool is_dir);
+
+static void each_selected(selected_each_t each)
 {
-    if (fm_job_active()) { fm_status("別の操作が実行中です"); return; }
-    job_begin(JOB_DELETE, g.cwd);
-    for (uint32_t v = g.view_count; v-- > 0;) {
+    for (uint32_t v = 0; v < g.view_count; ++v) {
         const fm_entry_t *e = &g.entries[g.view[v]];
         if (!e->selected) continue;
         char full[FM_PATH_MAX];
         fm_join(g.cwd, e->name, full, sizeof(full));
-        (void)push(W_DELETE, full, NULL, e->is_dir != 0);
+        if (!each(full, e->is_dir != 0)) return;
     }
-    if (g_sp == 0) { g_job.op = JOB_NONE; return; }
+}
+
+static bool delete_one(const char *path, bool is_dir)
+{
+    return add_item(path, "", is_dir);
+}
+
+static bool trash_one(const char *path, bool is_dir)
+{
+    char trashed[FM_PATH_MAX];
+    if (fm_trash_reserve(path, trashed, sizeof(trashed))) return add_item(path, trashed, is_dir);
+    job_error(TR("ごみ箱に入れられません"), path);
+    return true;
+}
+
+bool fm_delete_selection(bool forever)
+{
+    if (!can_start()) return true;
+    if (!forever && !fm_trash_prepare()) return false;
+    job_begin(forever ? JOB_DELETE : JOB_MOVE, forever ? TR("削除") : TR("ごみ箱への移動"), g.cwd);
+    each_selected(forever ? delete_one : trash_one);
+    start_items(forever ? W_DELETE : W_MOVE);
+    return true;
+}
+
+static bool restore_one(const char *path, bool is_dir)
+{
+    char origin[FM_PATH_MAX], parent[FM_PATH_MAX], name[FM_NAME_MAX], target[FM_PATH_MAX];
+    if (!fm_trash_origin(path, origin, sizeof(origin))) {
+        job_error(TR("元の場所が分かりません"), path);
+        return true;
+    }
+    fm_parent(origin, parent, sizeof(parent));
+    if (!fm_make_folders(parent) ||
+        !fm_unique_name(parent, fm_basename(origin), false, name, sizeof(name))) {
+        job_error(TR("元の場所に戻せません"), path);
+        return true;
+    }
+    fm_join(parent, name, target, sizeof(target));
+    return add_item(path, target, is_dir);
+}
+
+void fm_restore_selection(void)
+{
+    if (!can_start()) return;
+    job_begin(JOB_MOVE, TR("元の場所への移動"), g.cwd);
+    each_selected(restore_one);
+    start_items(W_MOVE);
+}
+
+void fm_empty_trash(void)
+{
+    if (!can_start()) return;
+    job_begin(JOB_DELETE, TR("ごみ箱を空にする操作"), g.cwd);
+    (void)push_children(W_DELETE, fm_trash_records(), NULL);
+    (void)push_children(W_DELETE, fm_trash_folder(), NULL);
     fm_job_tick();
+}
+
+bool fm_can_undo(void) { return g_undo_count != 0; }
+
+const char *fm_undo_label(void)
+{
+    static char label[96];
+    if (g_undo_count == 0) return TR("元に戻す");
+    snprintf(label, sizeof(label), TR("元に戻す: %s"), g_undo[g_undo_count - 1u].what);
+    return label;
+}
+
+void fm_remember_created(const char *path)
+{
+    item_t it;
+    memset(&it, 0, sizeof(it));
+    snprintf(it.dst, sizeof(it.dst), "%s", path);
+    keep_undo(TR("作成"), &it, 1);
+}
+
+static void undo_one(const item_t *it)
+{
+    char target[FM_PATH_MAX], parent[FM_PATH_MAX];
+    bool is_dir = false;
+    if (!fm_path_exists(it->dst, &is_dir)) {
+        job_error(TR("見つかりません"), it->dst);
+        return;
+    }
+    if (!it->src[0]) {
+        if (fm_is_trashed(it->dst)) return;
+        if (!fm_trash_prepare() || !fm_trash_reserve(it->dst, target, sizeof(target)))
+            job_error(TR("ごみ箱に入れられません"), it->dst);
+        else
+            (void)add_item(it->dst, target, is_dir);
+        return;
+    }
+    if (fm_path_exists(it->src, NULL) && strcasecmp(it->src, it->dst) != 0) {
+        job_error(TR("同じ名前の項目が既にあります"), it->src);
+        return;
+    }
+    fm_parent(it->src, parent, sizeof(parent));
+    if (!fm_make_folders(parent)) job_error(TR("元のフォルダーを作成できません"), parent);
+    else if (add_item(it->dst, it->src, is_dir)) remember_select(fm_basename(it->src));
+}
+
+void fm_undo(void)
+{
+    if (!can_start()) return;
+    if (g_undo_count == 0) { fm_status(TR("元に戻せる操作はありません")); return; }
+    const undo_t u = g_undo[--g_undo_count];
+    static char verb[96];
+    snprintf(verb, sizeof(verb), TR("%sの取り消し"), u.what);
+    job_begin(JOB_MOVE, verb, g.cwd);
+    g_item_undoable = false;
+    for (uint32_t i = u.count; i-- > 0;) undo_one(&u.items[i]);
+    free(u.items);
+    start_items(W_MOVE);
 }
 
 bool fm_move_one(const char *src, const char *dst, bool is_dir)
 {
-    if (!is_dir) return file_rename(src, dst) >= 0;
-    if (fm_job_active()) { fm_status("別の操作が実行中です"); return false; }
-    job_begin(JOB_MOVE, g.cwd);
-    g_job.rename = true;
+    if (!can_start()) return false;
+    char parent[FM_PATH_MAX];
+    fm_parent(dst, parent, sizeof(parent));
+    job_begin(JOB_MOVE, TR("名前の変更"), parent);
     remember_select(fm_basename(dst));
-    if (!push(W_MOVE, src, dst, true)) { g_job.op = JOB_NONE; return false; }
-    fm_job_tick();
+    if (!add_item(src, dst, is_dir)) { g_job.op = JOB_NONE; return false; }
+    start_items(W_MOVE);
     return true;
+}
+
+static bool helper_start(const char *op, const char *archive, const char *folder,
+                         const char *names, const char *target)
+{
+    const size_t size = strlen(op) + strlen(archive) + strlen(folder) + strlen(names) + 8u;
+    char *text = malloc(size);
+    if (!text) return false;
+    const int n = snprintf(text, size, "%s\n%s\n%s\n%s", op, archive, folder, names);
+    memset(&g_helper, 0, sizeof(g_helper));
+    char name[64];
+    snprintf(name, sizeof(name), "files.%d.%llu",
+             process_get_current_pid(), (unsigned long long)get_uptime_ms());
+    if (!session_runtime_path(name, g_helper.request, sizeof(g_helper.request))) {
+        free(text);
+        return false;
+    }
+    snprintf(g_helper.target, sizeof(g_helper.target), "%s", target);
+    char argument[FM_PATH_MAX + 32];
+    snprintf(argument, sizeof(argument), ARCHIVE_OPTION "%s", g_helper.request);
+    const bool written = write_small_file(g_helper.request, text, (uint32_t)n);
+    free(text);
+    g_helper.pid = written ? process_spawn_with_arg(FM_SELF, argument) : -1;
+    if (g_helper.pid > 0) return true;
+    helper_clean();
+    return false;
+}
+
+static void helper_job(fm_job_op_t op, const char *verb, const char *archive, const char *folder,
+                       const char *names, const char *target)
+{
+    job_begin(op, verb, g.cwd);
+    if (!add_item("", target, op == JOB_UNZIP) ||
+        !helper_start(op == JOB_ZIP ? "zip" : "unzip", archive, folder, names, target)) {
+        g_job.op = JOB_NONE;
+        g_item_count = 0;
+        fm_status(TR("%sを開始できませんでした"), verb);
+        return;
+    }
+    remember_select(fm_basename(target));
+    ui_redraw();
+}
+
+static void without_extension(const char *name, bool is_dir, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s", name);
+    char *dot = is_dir ? NULL : strrchr(out, '.');
+    if (dot && dot != out) *dot = '\0';
+}
+
+void fm_compress_selection(void)
+{
+    if (!can_start()) return;
+    size_t room = 1;
+    const fm_entry_t *first = NULL;
+    for (uint32_t v = 0; v < g.view_count; ++v) {
+        const fm_entry_t *e = &g.entries[g.view[v]];
+        if (!e->selected) continue;
+        if (!first) first = e;
+        room += strlen(e->name) + 1;
+    }
+    if (!first) return;
+    char *names = malloc(room);
+    if (!names) { fm_status(TR("メモリが足りません")); return; }
+    size_t o = 0;
+    for (uint32_t v = 0; v < g.view_count; ++v) {
+        const fm_entry_t *e = &g.entries[g.view[v]];
+        if (e->selected) o += (size_t)snprintf(names + o, room - o, "%s\n", e->name);
+    }
+    char stem[FM_NAME_MAX], wanted[FM_NAME_MAX + 8], name[FM_NAME_MAX], archive[FM_PATH_MAX];
+    without_extension(fm_basename(first->name), first->is_dir != 0, stem, sizeof(stem));
+    snprintf(wanted, sizeof(wanted), "%s.zip", stem);
+    if (fm_unique_name(g.cwd, wanted, false, name, sizeof(name))) {
+        fm_join(g.cwd, name, archive, sizeof(archive));
+        helper_job(JOB_ZIP, TR("圧縮"), archive, g.cwd, names, archive);
+    }
+    free(names);
+}
+
+void fm_extract(const char *archive)
+{
+    if (!can_start()) return;
+    if (!g.cwd_writable) { fm_status(TR("このフォルダーには展開できません (読み取り専用)")); return; }
+    char stem[FM_NAME_MAX], name[FM_NAME_MAX], folder[FM_PATH_MAX];
+    without_extension(fm_basename(archive), false, stem, sizeof(stem));
+    if (!fm_unique_name(g.cwd, stem, false, name, sizeof(name))) return;
+    fm_join(g.cwd, name, folder, sizeof(folder));
+    helper_job(JOB_UNZIP, TR("展開"), archive, folder, "", folder);
 }

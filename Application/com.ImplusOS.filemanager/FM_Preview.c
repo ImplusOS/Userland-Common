@@ -1,3 +1,4 @@
+#include "Language.h"
 #include "FM.h"
 
 #include <stdio.h>
@@ -80,12 +81,12 @@ bool fm_read_pe(const char *path, fm_pe_info_t *out)
 const char *fm_pe_machine_label(uint16_t machine)
 {
     switch (machine) {
-    case 0x8664: return "x64 (64 ビット)";
-    case 0x014c: return "x86 (32 ビット)";
+    case 0x8664: return TR("x64 (64 ビット)");
+    case 0x014c: return TR("x86 (32 ビット)");
     case 0xaa64: return "ARM64";
-    case 0x01c4: return "ARM (32 ビット)";
+    case 0x01c4: return TR("ARM (32 ビット)");
     case 0x0200: return "Itanium";
-    default:     return "不明な CPU";
+    default:     return TR("不明な CPU");
     }
 }
 
@@ -109,7 +110,7 @@ static void load_text(const char *path)
 {
     uint32_t len = 0;
     uint8_t *b = read_head(path, TEXT_PREVIEW_MAX, &len);
-    if (!b) { snprintf(g.preview.error, sizeof(g.preview.error), "ファイルを読み取れません"); return; }
+    if (!b) { snprintf(g.preview.error, sizeof(g.preview.error), TR("ファイルを読み取れません")); return; }
 
     uint32_t nul = 0;
     for (uint32_t i = 0; i < len; ++i) if (b[i] == 0) ++nul;
@@ -143,7 +144,7 @@ static void load_image(const char *path)
     uint8_t *enc = read_head(path, IMAGE_FILE_MAX, &len);
     if (!enc || len == 0) {
         free(enc);
-        snprintf(g.preview.error, sizeof(g.preview.error), "画像を読み取れません");
+        snprintf(g.preview.error, sizeof(g.preview.error), TR("画像を読み取れません"));
         g.preview.kind = PV_PLAIN;
         return;
     }
@@ -152,7 +153,7 @@ static void load_image(const char *path)
     free(enc);
     if (!rgba || w <= 0 || h <= 0) {
         fm_image_free(rgba);
-        snprintf(g.preview.error, sizeof(g.preview.error), "この形式の画像はプレビューできません");
+        snprintf(g.preview.error, sizeof(g.preview.error), TR("この形式の画像はプレビューできません"));
         g.preview.kind = PV_PLAIN;
         return;
     }
@@ -196,7 +197,7 @@ static void load_folder(const char *path)
 {
     g.preview.kind = PV_FOLDER;
     int32_t d = file_opendir(path);
-    if (d < 0) { snprintf(g.preview.error, sizeof(g.preview.error), "フォルダーを開けません"); return; }
+    if (d < 0) { snprintf(g.preview.error, sizeof(g.preview.error), TR("フォルダーを開けません")); return; }
     file_dirent_t de;
     uint32_t n = 0;
     while (file_readdir(d, &de) > 0) {
@@ -224,7 +225,7 @@ void fm_preview_update(void)
 
     if (e) {
         size_t kl = strlen(key);
-        snprintf(key + kl, sizeof(key) - kl, "\x01%u", e->size);
+        snprintf(key + kl, sizeof(key) - kl, "\x01%llu", (unsigned long long)e->size);
     }
     if (strcmp(key, g.preview.path) == 0) return;
 

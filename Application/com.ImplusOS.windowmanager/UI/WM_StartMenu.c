@@ -1,3 +1,4 @@
+#include "../../../../Userland/API/Source/Language.h"
 #include "WM_StartMenu.h"
 
 #include "../Compositor/WM_Raster.h"
@@ -55,7 +56,7 @@ static bool str_icontains(const char *haystack, const char *needle)
 static bool app_matches(const wm_launcher_app_t *app, const char *query)
 {
     if (!query || !query[0]) return true;
-    return str_icontains(app->name, query) ||
+    return str_icontains(app->name, query) || str_icontains(TR(app->name), query) ||
            str_icontains(app->comment, query) ||
            str_icontains(app->argument, query) ||
            str_icontains(app->path, query) ||
@@ -87,56 +88,56 @@ wm_rect_t wm_start_menu_rect(const wm_state_t *state)
 {
     if (!state) return (wm_rect_t){0, 0, 0, 0};
     wm_rect_t dock = wm_taskbar_rect(state);
-    uint32_t width  = wm_min_u32(520u, state->compositor.framebuffer_width);
+    uint32_t width  = wm_min_u32(WM_PX(520u), state->compositor.framebuffer_width);
 #if WM_TASKBAR_AT_TOP
     uint32_t max_h = state->compositor.framebuffer_height >
-        (uint32_t)(dock.y + (int32_t)dock.h + 16u) ?
+        (uint32_t)(dock.y + (int32_t)dock.h + WM_PX(16u)) ?
         state->compositor.framebuffer_height -
-        (uint32_t)(dock.y + (int32_t)dock.h) - 16u : 0u;
-    uint32_t height = wm_min_u32(680u, max_h);
-    int32_t y = dock.y + (int32_t)dock.h + 6;
+        (uint32_t)(dock.y + (int32_t)dock.h) - WM_PX(16u) : 0u;
+    uint32_t height = wm_min_u32(WM_PX(680u), max_h);
+    int32_t y = dock.y + (int32_t)dock.h + WM_PX(6);
 #else
-    uint32_t max_h = dock.y > 16 ? (uint32_t)dock.y - 16u : 0u;
-    uint32_t height = wm_min_u32(680u, max_h);
-    int32_t y = dock.y - (int32_t)height - 6;
+    uint32_t max_h = dock.y > WM_PX(16) ? (uint32_t)dock.y - WM_PX(16u) : 0u;
+    uint32_t height = wm_min_u32(WM_PX(680u), max_h);
+    int32_t y = dock.y - (int32_t)height - WM_PX(6);
     if (y < 0) y = 0;
-    wm_rect_t rest = {4, y, width, height};
+    wm_rect_t rest = {WM_PX(4), y, width, height};
     y += wm_panel_slide_offset(&state->launcher_anim, rest, dock.y);
 #endif
-    return (wm_rect_t){4, y, width, height};
+    return (wm_rect_t){WM_PX(4), y, width, height};
 }
 
-#define SM_HEADER_PAD_TOP   12u
-#define SM_SEARCH_H         44u
-#define SM_LABEL_PAD        14u
-#define SM_CARD_PAD_X       4u
-#define SM_CARD_PAD_Y       9u
-#define SM_CARD_GAP         2u
-#define SM_FOOTER_H         56u
-#define SM_FOOTER_PAD       12u
-#define SM_SESSION_BTN      40u
+#define SM_HEADER_PAD_TOP   WM_PX(12u)
+#define SM_SEARCH_H         WM_PX(44u)
+#define SM_LABEL_PAD        WM_PX(14u)
+#define SM_CARD_PAD_X       WM_PX(4u)
+#define SM_CARD_PAD_Y       WM_PX(9u)
+#define SM_CARD_GAP         WM_PX(2u)
+#define SM_FOOTER_H         WM_PX(56u)
+#define SM_FOOTER_PAD       WM_PX(12u)
+#define SM_SESSION_BTN      WM_PX(40u)
 
 static uint32_t sm_header_height(void)
 {
-    return SM_HEADER_PAD_TOP - 5u;
+    return SM_HEADER_PAD_TOP - WM_PX(5u);
 }
 
 static uint32_t sm_label_height(void)
 {
 
-    return (uint32_t)(THEME_FONT_SMALL + 0.5f) + 18u;
+    return (uint32_t)(THEME_FONT_SMALL + 0.5f) + WM_PX(18u);
 }
 
 static uint32_t sm_card_height(void)
 {
 
-    uint32_t name_h = (uint32_t)(THEME_FONT_BODY + 0.5f) + 4u;
+    uint32_t name_h = (uint32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(4u);
     uint32_t content = SM_CARD_PAD_Y + name_h + SM_CARD_PAD_Y;
-    uint32_t icon_area = SM_CARD_PAD_X + 36u + SM_CARD_PAD_X;
+    uint32_t icon_area = SM_CARD_PAD_X + WM_PX(36u) + SM_CARD_PAD_X;
     return content > icon_area ? content : icon_area;
 }
 
-#define SM_SEARCH_GAP 5u
+#define SM_SEARCH_GAP WM_PX(5u)
 
 static uint32_t sm_content_top(void)
 {
@@ -146,7 +147,7 @@ static uint32_t sm_content_top(void)
 
 static uint32_t sm_viewport_bottom(void)
 {
-    return sm_content_top() + sm_card_height() + 8u;
+    return sm_content_top() + sm_card_height() + WM_PX(8u);
 }
 
 static wm_rect_t app_viewport_rect(const wm_state_t *state)
@@ -155,8 +156,8 @@ static wm_rect_t app_viewport_rect(const wm_state_t *state)
     uint32_t top = sm_content_top();
     uint32_t bottom = sm_viewport_bottom();
     uint32_t height = menu.h > bottom ? menu.h - bottom : 0u;
-    uint32_t width  = menu.w > 24u ? menu.w - 24u : 0u;
-    return (wm_rect_t){menu.x + 12, (int32_t)(menu.y + (int32_t)top), width, height};
+    uint32_t width  = menu.w > WM_PX(24u) ? menu.w - WM_PX(24u) : 0u;
+    return (wm_rect_t){menu.x + WM_PX(12), (int32_t)(menu.y + (int32_t)top), width, height};
 }
 
 static uint32_t row_pitch(void)
@@ -260,13 +261,25 @@ static wm_rect_t sm_footer_rect(wm_rect_t menu)
                        menu.w - 2u, SM_FOOTER_H};
 }
 
-static wm_rect_t sm_session_button_rect(wm_rect_t menu, bool shutdown)
+static const struct {
+    wm_launcher_action_kind_t action;
+    wm_icon_kind_t icon;
+} SM_SESSION_BUTTONS[] = {
+    {WM_LAUNCHER_ACTION_SHUTDOWN, WM_ICON_POWER},
+    {WM_LAUNCHER_ACTION_REBOOT, WM_ICON_RESTART},
+    {WM_LAUNCHER_ACTION_SIGN_OUT, WM_ICON_LOGOUT},
+    {WM_LAUNCHER_ACTION_LOCK, WM_ICON_LOCK},
+};
+#define SM_SESSION_BUTTON_COUNT \
+    (sizeof(SM_SESSION_BUTTONS) / sizeof(SM_SESSION_BUTTONS[0]))
+
+static wm_rect_t sm_session_button_rect(wm_rect_t menu, uint32_t index)
 {
     wm_rect_t footer = sm_footer_rect(menu);
-    int32_t right = menu.x + (int32_t)menu.w - 12;
-    int32_t x = shutdown ? right - (int32_t)SM_SESSION_BTN
-                         : right - (int32_t)(SM_SESSION_BTN * 2u) - 4;
-    return (wm_rect_t){x, footer.y + 8, SM_SESSION_BTN, SM_SESSION_BTN};
+    int32_t right = menu.x + (int32_t)menu.w - WM_PX(12);
+    int32_t x = right - (int32_t)SM_SESSION_BTN -
+                (int32_t)index * ((int32_t)SM_SESSION_BTN + WM_PX(4));
+    return (wm_rect_t){x, footer.y + WM_PX(8), SM_SESSION_BTN, SM_SESSION_BTN};
 }
 
 static void draw_menu(wm_state_t *state, wm_canvas_t *canvas);
@@ -287,7 +300,7 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
     wm_rect_t menu = wm_start_menu_rect(state);
     if (menu.w == 0u || menu.h == 0u) return;
 
-    wm_rect_t halo = {menu.x - 12, menu.y - 6, menu.w + 24u, menu.h + 24u};
+    wm_rect_t halo = {menu.x - WM_PX(12), menu.y - WM_PX(6), menu.w + WM_PX(24u), menu.h + WM_PX(24u)};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
     ensure_filter_cache(state);
     wm_start_menu_clamp_scroll(state);
@@ -304,47 +317,47 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
 
     {
         int32_t sb_y = menu.y + (int32_t)sep_y + (int32_t)SM_SEARCH_GAP;
-        wm_rect_t sb = {menu.x + 12, sb_y, menu.w - 24u, SM_SEARCH_H};
+        wm_rect_t sb = {menu.x + WM_PX(12), sb_y, menu.w - WM_PX(24u), SM_SEARCH_H};
         uint32_t sb_radius = wm_pill_radius(sb.w, sb.h);
 
         if (state->search_active)
             wm_canvas_stroke_rounded(canvas, sb, sb_radius, 2u, th->accent);
-        uint32_t isz = 20u;
+        uint32_t isz = WM_PX(20u);
         wm_icon_draw(canvas,
-            (wm_rect_t){sb.x + 14, sb.y + (int32_t)(sb.h - isz)/2, isz, isz},
+            (wm_rect_t){sb.x + WM_PX(14), sb.y + (int32_t)(sb.h - isz)/2, isz, isz},
             WM_ICON_SEARCH, th->text_dim);
         const char *display = state->search_len > 0u ?
-            state->search_text : "アプリを検索";
+            state->search_text : TR("アプリを検索");
         uint32_t tc = state->search_len > 0u ?
             th->text : th->text_dim;
-        int32_t text_x = sb.x + 46;
+        int32_t text_x = sb.x + WM_PX(46);
         int32_t text_y = sb.y + ((int32_t)sb.h - (int32_t)THEME_FONT_LARGE) / 2;
         wm_font_draw(&state->font, canvas, text_x, text_y,
                      display, tc, THEME_FONT_LARGE,
-                     sb.w > 60u ? sb.w - 60u : 0u);
+                     sb.w > WM_PX(60u) ? sb.w - WM_PX(60u) : 0u);
         if (state->search_active && state->search_len > 0u) {
             uint32_t cursor_x = (uint32_t)text_x +
                 wm_font_measure(&state->font, state->search_text, THEME_FONT_LARGE);
             wm_canvas_fill(canvas,
                 (wm_rect_t){(int32_t)cursor_x, text_y - 2,
-                            2u, (uint32_t)THEME_FONT_LARGE + 4u},
+                            2u, (uint32_t)THEME_FONT_LARGE + WM_PX(4u)},
                 th->accent);
         }
     }
 
     {
         int32_t label_y = menu.y + (int32_t)sep_y + (int32_t)SM_SEARCH_GAP +
-                          (int32_t)SM_SEARCH_H + 10;
+                          (int32_t)SM_SEARCH_H + WM_PX(10);
         char label[64];
         (void)snprintf(label, sizeof(label), "%s (%u)",
-                       state->search_len > 0u ? "検索結果" : "すべてのアプリ",
+                       state->search_len > 0u ? TR("検索結果") : TR("すべてのアプリ"),
                        (unsigned)state->assets.app_count);
         if (state->search_len > 0u)
-            (void)snprintf(label, sizeof(label), "検索結果 (%u)",
+            (void)snprintf(label, sizeof(label), TR("検索結果 (%u)"),
                            (unsigned)state->filter_count);
         wm_font_draw(&state->font, canvas, menu.x + (int32_t)SM_LABEL_PAD, label_y,
                      label, th->text_dim, THEME_FONT_SMALL,
-                     menu.w > 28u ? menu.w - 28u : 0u);
+                     menu.w > WM_PX(28u) ? menu.w - WM_PX(28u) : 0u);
     }
 
     {
@@ -380,8 +393,8 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                 wm_canvas_fill_rounded(canvas, card, row_radius, row_container);
             }
 
-            wm_rect_t icon_rect = {card.x + 10, card.y + (int32_t)(card.h - 36u) / 2,
-                                   36u, 36u};
+            wm_rect_t icon_rect = {card.x + WM_PX(10), card.y + (int32_t)(card.h - WM_PX(36u)) / 2,
+                                   WM_PX(36u), WM_PX(36u)};
             if (app->icon_pixels) {
                 wm_canvas_blit_scaled(canvas, icon_rect, app->icon_pixels,
                                       app->icon_width, app->icon_height, 255u,
@@ -391,8 +404,8 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                     wm_pill_radius(icon_rect.w, icon_rect.h),
                     th->accent_soft);
                 wm_icon_draw(canvas,
-                    (wm_rect_t){icon_rect.x + 8, icon_rect.y + 8,
-                                icon_rect.w - 16u, icon_rect.h - 16u},
+                    (wm_rect_t){icon_rect.x + WM_PX(8), icon_rect.y + WM_PX(8),
+                                icon_rect.w - WM_PX(16u), icon_rect.h - WM_PX(16u)},
                     (wm_icon_kind_t)app->vector_icon, th->text);
             } else {
                 wm_canvas_fill_rounded(canvas, icon_rect,
@@ -406,56 +419,56 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                              icon_rect.y +
                                  (int32_t)(icon_rect.h - (uint32_t)THEME_FONT_BODY)/2,
                              badge, th->text,
-                             THEME_FONT_BODY, 32u);
+                             THEME_FONT_BODY, WM_PX(32u));
             }
 
-            uint32_t text_limit = card.w > 72u ? card.w - 72u : 0u;
+            uint32_t text_limit = card.w > WM_PX(72u) ? card.w - WM_PX(72u) : 0u;
             if (app->linux_backed) {
                 const char *chip = "Linux";
                 uint32_t chip_w = wm_font_measure(&state->font, chip,
-                                                  THEME_FONT_SMALL) + 18u;
-                uint32_t chip_h = (uint32_t)(THEME_FONT_SMALL + 0.5f) + 10u;
-                wm_rect_t chip_rect = {card.x + (int32_t)card.w - (int32_t)chip_w - 14,
+                                                  THEME_FONT_SMALL) + WM_PX(18u);
+                uint32_t chip_h = (uint32_t)(THEME_FONT_SMALL + 0.5f) + WM_PX(10u);
+                wm_rect_t chip_rect = {card.x + (int32_t)card.w - (int32_t)chip_w - WM_PX(14),
                                        card.y + (int32_t)(card.h - chip_h) / 2,
                                        chip_w, chip_h};
                 wm_canvas_stroke_rounded(canvas, chip_rect,
                     THEME_RADIUS,
                     1u, th->border);
-                wm_font_draw(&state->font, canvas, chip_rect.x + 9,
-                             chip_rect.y + 5, chip, on_row_dim,
+                wm_font_draw(&state->font, canvas, chip_rect.x + WM_PX(9),
+                             chip_rect.y + WM_PX(5), chip, on_row_dim,
                              THEME_FONT_SMALL, chip_w);
-                uint32_t consumed = chip_w + 20u;
+                uint32_t consumed = chip_w + WM_PX(20u);
                 text_limit = text_limit > consumed ? text_limit - consumed : 0u;
             }
 
             int32_t name_y = card.y +
                 ((int32_t)card.h - (int32_t)THEME_FONT_BODY) / 2;
             wm_font_draw(&state->font, canvas,
-                         card.x + 58, name_y,
-                         app->name, on_row, THEME_FONT_BODY, text_limit);
+                         card.x + WM_PX(58), name_y,
+                         TR(app->name), on_row, THEME_FONT_BODY, text_limit);
         }
 
         if (total == 0u) {
             wm_font_draw(&state->font, canvas,
-                         vp.x + 16, vp.y + 20,
-                         "一致するアプリはありません", th->text_dim,
-                         THEME_FONT_BODY, vp.w > 32u ? vp.w - 32u : 0u);
+                         vp.x + WM_PX(16), vp.y + WM_PX(20),
+                         TR("一致するアプリはありません"), th->text_dim,
+                         THEME_FONT_BODY, vp.w > WM_PX(32u) ? vp.w - WM_PX(32u) : 0u);
         }
 
         float limit = max_scroll(state);
         uint32_t content = content_height(state);
-        if (limit > 0.0f && vp.h >= 24u && content > 0u) {
-            wm_rect_t track = {vp.x + (int32_t)vp.w - 5, vp.y, 4u, vp.h};
+        if (limit > 0.0f && vp.h >= WM_PX(24u) && content > 0u) {
+            wm_rect_t track = {vp.x + (int32_t)vp.w - WM_PX(5), vp.y, WM_PX(4u), vp.h};
             wm_canvas_fill_rounded(canvas, track, 2u, th->border);
             uint32_t thumb_h = (uint32_t)(((uint64_t)vp.h * vp.h) / content);
-            if (thumb_h < 24u) thumb_h = 24u;
+            if (thumb_h < WM_PX(24u)) thumb_h = WM_PX(24u);
             if (thumb_h > vp.h) thumb_h = vp.h;
             uint32_t travel = vp.h - thumb_h;
             float at = (float)wm_scroll_offset(&state->launcher_scroll) / limit;
             if (at > 1.0f) at = 1.0f;
             uint32_t thumb_y = (uint32_t)(at * (float)travel + 0.5f);
             wm_canvas_fill_rounded(canvas,
-                (wm_rect_t){track.x, track.y + (int32_t)thumb_y, 4u, thumb_h},
+                (wm_rect_t){track.x, track.y + (int32_t)thumb_y, WM_PX(4u), thumb_h},
                 2u, th->text_dim);
         }
 list_done:
@@ -465,10 +478,10 @@ list_done:
     {
         wm_rect_t footer = sm_footer_rect(menu);
         wm_canvas_fill(canvas,
-            (wm_rect_t){menu.x + 12, footer.y, menu.w - 24u, 1u},
+            (wm_rect_t){menu.x + WM_PX(12), footer.y, menu.w - WM_PX(24u), 1u},
             th->border);
 
-        wm_rect_t avatar = {footer.x + (int32_t)SM_FOOTER_PAD, footer.y + 12, 32u, 32u};
+        wm_rect_t avatar = {footer.x + (int32_t)SM_FOOTER_PAD, footer.y + WM_PX(12), WM_PX(32u), WM_PX(32u)};
         wm_canvas_fill_rounded(canvas, avatar,
             wm_pill_radius(avatar.w, avatar.h),
             th->accent_soft);
@@ -478,22 +491,20 @@ list_done:
         wm_font_draw(&state->font, canvas,
                      avatar.x + (int32_t)(avatar.w - initial_w) / 2,
                      avatar.y + (int32_t)(avatar.h - (uint32_t)THEME_FONT_BODY) / 2,
-                     initial, th->text, THEME_FONT_BODY, 24u);
+                     initial, th->text, THEME_FONT_BODY, WM_PX(24u));
         wm_font_draw(&state->font, canvas,
-                     avatar.x + (int32_t)avatar.w + 12,
+                     avatar.x + (int32_t)avatar.w + WM_PX(12),
                      avatar.y + (int32_t)(avatar.h - (uint32_t)THEME_FONT_BODY) / 2,
                      sm_session_user(), th->text, THEME_FONT_BODY,
-                     menu.w > 200u ? menu.w - 200u : 0u);
+                     menu.w > WM_PX(260u) ? menu.w - WM_PX(260u) : 0u);
 
-        wm_rect_t rb = sm_session_button_rect(menu, false);
-        wm_rect_t sd = sm_session_button_rect(menu, true);
-        uint32_t btn_radius = wm_pill_radius(sd.w, sd.h);
-
-        wm_canvas_fill_rounded(canvas, sd, btn_radius, th->danger);
-        wm_icon_draw(canvas, (wm_rect_t){rb.x + 10, rb.y + 10, 20u, 20u},
-                     WM_ICON_RESTART, th->text_dim);
-        wm_icon_draw(canvas, (wm_rect_t){sd.x + 10, sd.y + 10, 20u, 20u},
-                     WM_ICON_POWER, th->on_danger);
+        for (uint32_t i = 0u; i < SM_SESSION_BUTTON_COUNT; ++i) {
+            const wm_rect_t b = sm_session_button_rect(menu, i);
+            const bool off = SM_SESSION_BUTTONS[i].action == WM_LAUNCHER_ACTION_SHUTDOWN;
+            if (off) wm_canvas_fill_rounded(canvas, b, wm_pill_radius(b.w, b.h), th->danger);
+            wm_icon_draw(canvas, (wm_rect_t){b.x + WM_PX(10), b.y + WM_PX(10), WM_PX(20u), WM_PX(20u)},
+                         SM_SESSION_BUTTONS[i].icon, off ? th->on_danger : th->text_dim);
+        }
     }
 }
 
@@ -505,12 +516,9 @@ wm_launcher_action_t wm_start_menu_hit_test(wm_state_t *state, int32_t x, int32_
     if (!wm_rect_intersects((wm_rect_t){x, y, 1u, 1u}, menu)) return result;
 
     wm_rect_t point = {x, y, 1u, 1u};
-    if (wm_rect_intersects(point, sm_session_button_rect(menu, false))) {
-        result.kind = WM_LAUNCHER_ACTION_REBOOT;
-        return result;
-    }
-    if (wm_rect_intersects(point, sm_session_button_rect(menu, true))) {
-        result.kind = WM_LAUNCHER_ACTION_SHUTDOWN;
+    for (uint32_t i = 0u; i < SM_SESSION_BUTTON_COUNT; ++i) {
+        if (!wm_rect_intersects(point, sm_session_button_rect(menu, i))) continue;
+        result.kind = SM_SESSION_BUTTONS[i].action;
         return result;
     }
 
@@ -598,7 +606,7 @@ int32_t wm_start_menu_launch_selected(wm_state_t *state)
 
     int32_t chosen = state->launcher_hover_index >= 0
         ? state->launcher_hover_index : state->launcher_selected_index;
-    if (chosen >= 0 && (uint32_t)chosen < state->assets.app_count) {
+    if (row_of_app(state, chosen) >= 0 && (uint32_t)chosen < state->assets.app_count) {
         return wm_assets_launch(&state->assets.apps[chosen]);
     }
     if (state->filter_count > 0u && state->menu_rows[0] < state->assets.app_count)

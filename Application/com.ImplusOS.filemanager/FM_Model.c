@@ -1,4 +1,8 @@
+#include "Language.h"
 #include "FM.h"
+
+#include "Settings.h"
+#include "TimeZone.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,14 +192,14 @@ fm_kind_t fm_kind_of(const char *name, bool is_dir)
 
 const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap)
 {
-    if (e->is_dir) return e->is_link ? "ファイル フォルダー (リンク)" : "ファイル フォルダー";
+    if (e->is_dir) return e->is_link ? TR("ファイル フォルダー (リンク)") : TR("ファイル フォルダー");
     const ext_info_t *x = ext_lookup(e->name);
     if (x) {
         if (e->is_link) {
-            snprintf(buf, cap, "%s (リンク)", x->label);
+            snprintf(buf, cap, TR("%s (リンク)"), TR(x->label));
             return buf;
         }
-        return x->label;
+        return TR(x->label);
     }
     const char *dot = strrchr(e->name, '.');
     if (dot && dot != e->name && dot[1] && strlen(dot) <= 12) {
@@ -207,10 +211,10 @@ const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap)
         }
         buf[o] = '\0';
         size_t n = strlen(buf);
-        snprintf(buf + n, cap - n, " ファイル");
+        snprintf(buf + n, cap - n, TR(" ファイル"));
         return buf;
     }
-    return e->is_link ? "ショートカット" : "ファイル";
+    return e->is_link ? TR("ショートカット") : TR("ファイル");
 }
 
 ui_icon_t fm_kind_icon(fm_kind_t kind)
@@ -267,7 +271,7 @@ void fm_format_size(uint64_t bytes, char *out, size_t cap)
 void fm_format_size_exact(uint64_t bytes, char *out, size_t cap)
 {
     char human[32];
-    if (bytes < 1024u) snprintf(human, sizeof(human), "%llu バイト", (unsigned long long)bytes);
+    if (bytes < 1024u) snprintf(human, sizeof(human), TR("%llu バイト"), (unsigned long long)bytes);
     else if (bytes < 1024u * 1024u)
         snprintf(human, sizeof(human), "%llu.%02llu KB", (unsigned long long)(bytes / 1024u),
                  (unsigned long long)((bytes % 1024u) * 100u / 1024u));
@@ -288,7 +292,14 @@ void fm_format_size_exact(uint64_t bytes, char *out, size_t cap)
     }
     grouped[o] = '\0';
     if (bytes < 1024u) snprintf(out, cap, "%s", human);
-    else snprintf(out, cap, "%s (%s バイト)", human, grouped);
+    else snprintf(out, cap, TR("%s (%s バイト)"), human, grouped);
+}
+
+static desktop_settings_t g_settings;
+
+void fm_load_settings(void)
+{
+    (void)settings_load(&g_settings);
 }
 
 void fm_format_time(int64_t sec, char *out, size_t cap)
@@ -296,7 +307,7 @@ void fm_format_time(int64_t sec, char *out, size_t cap)
     if (sec <= 0) { snprintf(out, cap, "-"); return; }
     time_t t = (time_t)sec;
     struct tm r;
-    if (!gmtime_r(&t, &r)) { snprintf(out, cap, "-"); return; }
+    if (!timezone_local(settings_timezone_rule(&g_settings), t, &r)) { snprintf(out, cap, "-"); return; }
     snprintf(out, cap, "%04d/%02d/%02d %02d:%02d", r.tm_year + 1900, r.tm_mon + 1,
              r.tm_mday, r.tm_hour, r.tm_min);
 }
@@ -378,6 +389,19 @@ static void fill_info(const char *dir, fm_entry_t *e)
     e->info_ok = 1u;
 }
 
+static void keep_deep(listing_t *l)
+{
+    uint32_t deep = 0;
+    for (uint32_t i = 0; i < g.entry_count; ++i) deep += g.entries[i].deep;
+    if (deep == 0) return;
+    fm_entry_t *more = realloc(l->e, (size_t)(l->n + deep) * sizeof(*more));
+    if (!more) return;
+    l->e = more;
+    for (uint32_t i = 0; i < g.entry_count; ++i)
+        if (g.entries[i].deep) l->e[l->n++] = g.entries[i];
+    l->cap = l->n;
+}
+
 static void adopt_listing(const char *path, listing_t *l, bool same_folder)
 {
     for (uint32_t i = 0; i < l->n; ++i) {
@@ -385,7 +409,7 @@ static void adopt_listing(const char *path, listing_t *l, bool same_folder)
         if (same_folder) {
             for (uint32_t j = 0; j < g.entry_count; ++j) {
                 fm_entry_t *o = &g.entries[j];
-                if (strcmp(o->name, e->name) != 0) continue;
+                if (o->deep || strcmp(o->name, e->name) != 0) continue;
                 e->selected = o->selected;
                 if (o->info_ok && o->size == e->size && o->is_dir == e->is_dir) {
                     e->mtime = o->mtime;
@@ -397,6 +421,7 @@ static void adopt_listing(const char *path, listing_t *l, bool same_folder)
         }
         if (!e->info_ok) fill_info(path, e);
     }
+    if (same_folder) keep_deep(l);
     if (reserve_entries(l->n ? l->n : 1u)) {
         if (l->n) memcpy(g.entries, l->e, (size_t)l->n * sizeof(*l->e));
         g.entry_count = l->n;
@@ -424,6 +449,8 @@ bool fm_load(const char *path)
         g.anchor_index = -1;
     }
     snprintf(g.cwd, sizeof(g.cwd), "%s", path);
+    fm_drop_deep();
+    g.search_stale = true;
     adopt_listing(path, &l, same);
     g.cwd_ok = true;
     file_info_t info;
@@ -451,7 +478,7 @@ bool fm_relist(bool force)
     return true;
 }
 
-static bool contains_ci(const char *hay, const char *needle)
+bool fm_contains_ci(const char *hay, const char *needle)
 {
     size_t n = strlen(needle);
     if (n == 0) return true;
@@ -523,12 +550,45 @@ void fm_rebuild_view(void)
         fm_entry_t *e = &g.entries[i];
         e->shown = 0u;
         if (e->hidden && !g.show_hidden && !q[0]) { e->selected = 0u; continue; }
-        if (q[0] && !contains_ci(e->name, q)) { e->selected = 0u; continue; }
+        if (q[0] && !fm_contains_ci(fm_basename(e->name), q)) { e->selected = 0u; continue; }
         e->shown = 1u;
         g.view[g.view_count++] = i;
     }
     qsort(g.view, g.view_count, sizeof(g.view[0]), view_cmp);
     if (g.focus_index >= (int32_t)g.view_count) g.focus_index = (int32_t)g.view_count - 1;
+}
+
+void fm_refresh_view(void)
+{
+    char focus_name[FM_NAME_MAX] = "";
+    const fm_entry_t *focused = fm_view_entry(g.focus_index);
+    if (focused) snprintf(focus_name, sizeof(focus_name), "%s", focused->name);
+    fm_rebuild_view();
+    g.focus_index = focus_name[0] ? fm_find_view_index(focus_name) : -1;
+    fm_clamp_scroll();
+}
+
+bool fm_add_deep(const char *relative, const file_dirent_t *found)
+{
+    if (strlen(relative) >= FM_NAME_MAX || !reserve_entries(g.entry_count + 1u)) return false;
+    fm_entry_t *e = &g.entries[g.entry_count++];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->name, sizeof(e->name), "%s", relative);
+    e->is_dir = found->is_dir ? 1u : 0u;
+    e->size = e->is_dir ? 0u : found->size;
+    e->hidden = found->name[0] == '.';
+    e->kind = (uint8_t)fm_kind_of(found->name, e->is_dir);
+    e->deep = 1u;
+    fill_info(g.cwd, e);
+    return true;
+}
+
+void fm_drop_deep(void)
+{
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g.entry_count; ++i)
+        if (!g.entries[i].deep) g.entries[kept++] = g.entries[i];
+    g.entry_count = kept;
 }
 
 fm_entry_t *fm_view_entry(int32_t view_index)

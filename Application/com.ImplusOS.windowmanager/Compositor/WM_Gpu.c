@@ -1,5 +1,6 @@
 #include "WM_Gpu.h"
 
+#include "WM_Compositor.h"
 #include "WM_Damage.h"
 #include "WM_GpuDevice.h"
 #include "WM_Raster.h"
@@ -11,13 +12,15 @@
 #include "../UI/WM_StartMenu.h"
 #include "../UI/WM_Taskbar.h"
 #include "../UI/WM_WifiPanel.h"
+#include "../IME/WM_Ime.h"
+#include "../UI/WM_TrayPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #define WM_GPU_TEX_ALIGN     64u
-#define WM_GPU_CURSOR_SIZE   64u
+#define WM_GPU_CURSOR_SIZE   128u
 #define WM_GPU_CURSOR_PAD    8
 #define WM_GPU_TILE          64u
 #define WM_GPU_CURSOR_FILL   0xFFFFFFFFu
@@ -320,10 +323,7 @@ static bool update_overlay(wm_state_t *state, const wm_rect_t *rects,
         wm_canvas_t canvas;
         canvas_for(&canvas, t);
         wm_canvas_set_clip(&canvas, r);
-        wm_taskbar_draw(state, &canvas);
-        wm_start_menu_draw(state, &canvas);
-        wm_notification_draw(state, &canvas, now_ms);
-        wm_wifi_panel_draw(state, &canvas);
+        wm_compositor_draw_shell(state, &canvas, now_ms);
 
         bool upload = false;
         uint32_t tx0 = (uint32_t)r.x / WM_GPU_TILE;
@@ -450,6 +450,11 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
     uint64_t theme = theme_signature(state);
     ++g.frame;
     wm_gpu_frame_begin();
+    if (wm_compositor_zoomed(state)) {
+        wm_gpu_frame_view((float)state->zoom / (float)WM_ZOOM_NONE,
+                          (float)state->scene.cursor_x, (float)state->scene.cursor_y);
+        present_all = true;
+    }
 
     bool spatial = wm_spatial_ready(state) && planes_fit();
     if (spatial) {
@@ -496,7 +501,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
         for (wm_window_t *w = state->scene.layer_bottom[layer]; w;
              w = w->z_prev) {
             if (w->id == 0u || w->id > WM_MAX_WINDOWS) continue;
-            if (!w->visible || w->minimized || w->visual_alpha <= 0.0f ||
+            if (!wm_window_on_screen(w) || w->visual_alpha <= 0.0f ||
                 !w->surface || w->frame.w == 0u || w->frame.h == 0u)
                 continue;
             if (!update_window_layer(state, w, theme)) return false;

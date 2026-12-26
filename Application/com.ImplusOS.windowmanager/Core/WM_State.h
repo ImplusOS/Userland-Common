@@ -11,6 +11,8 @@
 #include "../../../../Userland/API/Source/WM_Protocol.h"
 #include "../../../../Userland/API/Source/WiFi.h"
 #include "../../../API/Source/Theme.h"
+#include "../Theme/WM_Scale.h"
+#include "../../../API/Source/Settings.h"
 
 #define WM_MAX_WINDOWS                 128u
 #define WM_MAX_INPUT_SUBSCRIPTIONS     32u
@@ -26,7 +28,7 @@
 #define WM_APP_ARG_MAX                 256u
 #define WM_APP_COMMENT_MAX             96u
 #define WM_THEME_PATH_MAX              128u
-#define WM_SURFACE_MAX_BYTES           (16u * 1024u * 1024u)
+#define WM_SURFACE_MAX_BYTES           (64u * 1024u * 1024u)
 
 #define WM_TASKBAR_AT_TOP              0
 
@@ -34,15 +36,15 @@
 #define WM_CORNER_RADIUS               THEME_RADIUS
 #define WM_SHADOW_SIZE                 8u
 
-#define WM_SHADOW_POPUP                10u
-#define WM_SHADOW_CARD                  6u
+#define WM_SHADOW_POPUP                WM_PX(10u)
+#define WM_SHADOW_CARD                  WM_PX(6u)
 #define WM_DOCK_HEIGHT                 40u
 #define WM_DOCK_MARGIN                 0u
-#define WM_TITLE_BUTTON_SIZE           23u
-#define WM_TITLE_BUTTON_GAP             1u
-#define WM_TITLE_BUTTON_MARGIN          4u
-#define WM_MIN_WINDOW_WIDTH            160u
-#define WM_MIN_WINDOW_HEIGHT           80u
+#define WM_TITLE_BUTTON_SIZE           WM_PX(23u)
+#define WM_TITLE_BUTTON_GAP             WM_PX(1u)
+#define WM_TITLE_BUTTON_MARGIN          WM_PX(4u)
+#define WM_MIN_WINDOW_WIDTH            WM_PX(160u)
+#define WM_MIN_WINDOW_HEIGHT           WM_PX(80u)
 #define WM_CURSOR_WIDTH                14u
 #define WM_CURSOR_HEIGHT               22u
 
@@ -140,7 +142,10 @@ typedef struct wm_window {
     bool has_focus;
     bool is_system;
     bool minimized;
+    bool away;
+    uint32_t workspace;
     bool maximized;
+    bool refit;
     bool close_requested;
 
     bool owner_handles_close;
@@ -184,6 +189,13 @@ typedef struct wm_window {
     float visual_offset_y;
 } wm_window_t;
 
+#define WM_WORKSPACE_COUNT 4u
+
+static inline bool wm_window_on_screen(const wm_window_t *window)
+{
+    return window->visible && !window->minimized && !window->away;
+}
+
 typedef struct {
     int32_t subscriber_pid;
     uint32_t window_id;
@@ -196,6 +208,7 @@ typedef struct {
     wm_window_t *layer_bottom[WM_LAYER_COUNT];
     uint32_t window_count;
     uint32_t focused_id;
+    uint32_t workspace;
     wm_input_subscription_t input_subs[WM_MAX_INPUT_SUBSCRIPTIONS];
     uint32_t input_sub_count;
     uint32_t cursor_x;
@@ -357,6 +370,74 @@ typedef struct {
     bool scan_active;
 } wm_wifi_panel_t;
 
+typedef enum {
+    WM_TRAY_PANEL_NONE = 0,
+    WM_TRAY_PANEL_SOUND,
+    WM_TRAY_PANEL_INPUT
+} wm_tray_panel_kind_t;
+
+#define WM_IME_SEGMENTS_MAX   24u
+#define WM_IME_CANDIDATES_MAX 9u
+#define WM_IME_PENDING_MAX    32u
+#define WM_IME_HELD_KEYS      64u
+#define WM_IME_TEXT_MAX       4096u
+
+typedef struct {
+    char text[192];
+    bool chosen;
+} wm_ime_segment_t;
+
+typedef struct {
+    char label[8];
+    char text[128];
+    char note[96];
+    bool chosen;
+} wm_ime_candidate_t;
+
+typedef struct {
+    int32_t  pid;
+    bool     ready;
+    bool     finishing;
+    uint32_t window_id;
+    uint32_t next_request;
+    uint64_t waiting_since_ms;
+
+    input_keyboard_event_t pending[WM_IME_PENDING_MAX];
+    uint32_t pending_head;
+    uint32_t pending_count;
+    uint16_t held[WM_IME_HELD_KEYS];
+
+    wm_ime_segment_t preedit[WM_IME_SEGMENTS_MAX];
+    uint32_t preedit_count;
+    wm_ime_candidate_t candidates[WM_IME_CANDIDATES_MAX];
+    uint32_t candidate_count;
+
+    uint32_t  caret_window;
+    wm_rect_t caret;
+    wm_rect_t popup;
+
+    char     text[WM_IME_TEXT_MAX];
+    uint32_t text_used;
+} wm_ime_t;
+
+typedef struct {
+    wm_tray_panel_kind_t open;
+    wm_tray_panel_kind_t shown;
+    bool dragging;
+} wm_tray_panel_t;
+
+typedef struct {
+    bool     active;
+    char     user[64];
+    char     password[128];
+    uint32_t length;
+    char     message[96];
+    char     clock[32];
+    uint32_t failures;
+    uint64_t wait_until_ms;
+    uint64_t last_input_ms;
+} wm_lock_t;
+
 typedef struct {
     bool shown;
     bool active;
@@ -405,6 +486,14 @@ typedef struct {
     bool running;
     wm_ntp_state_t ntp;
     wm_wifi_panel_t wifi_panel;
+    wm_tray_panel_t tray_panel;
+    wm_panel_anim_t tray_anim;
+    desktop_settings_t settings;
+    wm_ime_t ime;
+    wm_lock_t lock;
+    uint32_t zoom;
+    bool meta_down;
+    bool meta_alone;
 } wm_state_t;
 
 extern wm_state_t g_wm_state;

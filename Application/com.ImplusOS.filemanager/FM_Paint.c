@@ -1,9 +1,11 @@
+#include "Language.h"
 #include "FM.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "Process.h"
+#include "Window.h"
 
 const theme_t *fm_theme(void) { return &g.app->theme; }
 #define TH fm_theme()
@@ -112,6 +114,15 @@ static void vrule(ui_canvas_t *c, int32_t x, int32_t y, int32_t h)
     ui_draw_fill(c, x, y, 1, h, TH->border);
 }
 
+static void report_text_cursor(int32_t x, int32_t y, int32_t h)
+{
+    static int32_t last_x = -1, last_y = -1;
+    if (x == last_x && y == last_y) return;
+    last_x = x;
+    last_y = y;
+    ui_set_text_cursor(x, y, h);
+}
+
 static void paint_edit_text(ui_canvas_t *c, const fm_edit_t *e, int32_t x, int32_t y,
                             int32_t w, int32_t h, float px, bool focused)
 {
@@ -142,6 +153,7 @@ static void paint_edit_text(ui_canvas_t *c, const fm_edit_t *e, int32_t x, int32
         int32_t off = prefix_width(e->buf, i, px) - shift;
         text_mid(c, x + off, y, h, e->buf + i, px, TH->text, w - off);
     }
+    if (focused) report_text_cursor(x + caret_x - shift, y, h);
     if (focused && (get_uptime_ms() / 530u) % 2u == 0u)
         ui_draw_fill(c, x + caret_x - shift, y + 7, 2, h - 14, TH->text);
 }
@@ -204,12 +216,12 @@ static void paint_breadcrumbs(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
 static void paint_top(ui_canvas_t *c, int32_t w, const char **tip)
 {
     int32_t y = 8, bh = 36;
-    icon_button(c, 8, y, 36, bh, UI_ICON_BACK, g.hist_i > 0, HOT_BACK, 0, "戻る (Alt+←)", tip);
+    icon_button(c, 8, y, 36, bh, UI_ICON_BACK, g.hist_i > 0, HOT_BACK, 0, TR("戻る (Alt+←)"), tip);
     icon_button(c, 46, y, 36, bh, UI_ICON_FORWARD, g.hist_i + 1 < g.hist_n, HOT_FORWARD, 0,
-                "進む (Alt+→)", tip);
+                TR("進む (Alt+→)"), tip);
     icon_button(c, 84, y, 36, bh, UI_ICON_UP, strcmp(g.cwd, "/") != 0, HOT_UP, 0,
-                "上へ (Alt+↑)", tip);
-    icon_button(c, 122, y, 36, bh, UI_ICON_REFRESH, true, HOT_REFRESH, 0, "最新の情報に更新 (F5)",
+                TR("上へ (Alt+↑)"), tip);
+    icon_button(c, 122, y, 36, bh, UI_ICON_REFRESH, true, HOT_REFRESH, 0, TR("最新の情報に更新 (F5)"),
                 tip);
 
     int32_t sw = w < 900 ? 200 : 280;
@@ -230,12 +242,12 @@ static void paint_top(ui_canvas_t *c, int32_t w, const char **tip)
         paint_edit_text(c, &g.search, sx + 12, ay, sw - 48, ah, THEME_FONT_BODY, sfocus);
     } else {
         char hint[160];
-        snprintf(hint, sizeof(hint), "%s の検索", fm_folder_display_name(g.cwd));
+        snprintf(hint, sizeof(hint), TR("%s の検索"), fm_folder_display_name(g.cwd));
         text_fit(c, sx + 12, ay, ah, hint, THEME_FONT_BODY, TH->text_dim, sw - 48);
     }
     if (g.search.len) {
         icon_button(c, sx + sw - 34, ay + 3, 28, ah - 6, UI_ICON_CLOSE, true, HOT_SEARCH_CLEAR, 0,
-                    "検索をクリア", tip);
+                    TR("検索をクリア"), tip);
     } else {
         ui_draw_icon(c, sx + sw - 30, ay + (ah - 18) / 2, 18, UI_ICON_SEARCH, TH->text_dim);
     }
@@ -245,8 +257,15 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
 {
     int32_t y = FM_TOP_H + 6, h = FM_CMD_H - 12;
     int32_t x = 12;
-    x += label_button(c, x, y, h, "新規作成", UI_ICON_NEW_FOLDER, TH->accent, true,
-                      fm_command_enabled(CMD_NEW_MENU), CMD_NEW_MENU) + 8;
+    if (fm_in_trash()) {
+        x += label_button(c, x, y, h, TR("元の場所に戻す"), UI_ICON_RESTART, TH->accent, false,
+                          fm_command_enabled(CMD_RESTORE), CMD_RESTORE) + 4;
+        x += label_button(c, x, y, h, TR("ごみ箱を空にする"), UI_ICON_TRASH, 0xFFC42B1Cu, false,
+                          fm_command_enabled(CMD_EMPTY_TRASH), CMD_EMPTY_TRASH) + 8;
+    } else {
+        x += label_button(c, x, y, h, TR("新規作成"), UI_ICON_NEW_FOLDER, TH->accent, true,
+                          fm_command_enabled(CMD_NEW_MENU), CMD_NEW_MENU) + 8;
+    }
     vrule(c, x, y + 6, h - 12);
     x += 9;
     static const struct { ui_icon_t icon; fm_cmd_t cmd; const char *tip; } k[] = {
@@ -258,24 +277,30 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
     };
     for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); ++i) {
         icon_button(c, x, y, 40, h, k[i].icon, fm_command_enabled(k[i].cmd), HOT_CMD,
-                    (int32_t)k[i].cmd, k[i].tip, tip);
+                    (int32_t)k[i].cmd, TR(k[i].tip), tip);
         x += 42;
     }
     x += 6;
     vrule(c, x, y + 6, h - 12);
     x += 9;
-    x += label_button(c, x, y, h, "並べ替え", UI_ICON_SORT, TH->text, true, true, CMD_SORT_MENU) + 4;
-    x += label_button(c, x, y, h, "表示", g.view_mode == VIEW_ICONS ? UI_ICON_APPS : UI_ICON_MENU,
+    x += label_button(c, x, y, h, TR("並べ替え"), UI_ICON_SORT, TH->text, true, true, CMD_SORT_MENU) + 4;
+    x += label_button(c, x, y, h, TR("表示"), g.view_mode == VIEW_ICONS ? UI_ICON_APPS : UI_ICON_MENU,
                       TH->text, true, true, CMD_VIEW_MENU) + 4;
-    icon_button(c, x, y, 40, h, UI_ICON_MORE, true, HOT_CMD, CMD_MORE_MENU, "もっと見る", tip);
+    icon_button(c, x, y, 40, h, UI_ICON_MORE, true, HOT_CMD, CMD_MORE_MENU, TR("もっと見る"), tip);
 
-    const char *pl = "プレビュー";
+    const char *pl = TR("プレビュー");
     int32_t pw = ui_text_width(pl, THEME_FONT_BODY) + 44;
     int32_t pxx = w - pw - 12;
     if (pxx > x + 48) {
         if (g.show_preview) ui_draw_round(c, pxx, y, pw, h, 6, TH->accent_soft);
         label_button(c, pxx, y, h, pl, UI_ICON_INFO, TH->text, false, true, CMD_TOGGLE_PREVIEW);
     }
+}
+
+static void draw_eject(ui_canvas_t *c, int32_t x, int32_t y, uint32_t color)
+{
+    for (int32_t i = 0; i < 7; ++i) ui_draw_fill(c, x + 6 - i, y + i, 2 * i + 2, 1, color);
+    ui_draw_fill(c, x, y + 10, 14, 2, color);
 }
 
 static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
@@ -295,8 +320,18 @@ static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
             ui_draw_round(c, ix, y, iw, ih, 6, color_alpha(TH->text, THEME_HOVER_PCT));
         if (sel) ui_draw_round(c, ix, y + 9, 3, ih - 18, 2, TH->accent);
         ui_draw_icon(c, ix + 14, y + 7, 20, pl->icon, pl->color);
-        text_fit(c, ix + 44, y, ih, pl->label, THEME_FONT_BODY, TH->text, iw - 50);
+        text_fit(c, ix + 44, y, ih, pl->label, THEME_FONT_BODY,
+                 pl->removable && !pl->connected ? TH->text_dim : TH->text,
+                 iw - (pl->removable ? 80 : 50));
         hot_add(ix, y, iw, ih, HOT_NAV, (int32_t)i, 0);
+        if (pl->removable && pl->connected) {
+            const int32_t ex = ix + iw - 32;
+            if (hovered(ex, y + 3, 28, 28)) {
+                ui_draw_round(c, ex, y + 3, 28, 28, 6, color_alpha(TH->text, THEME_HOVER_PCT));
+            }
+            draw_eject(c, ex + 7, y + 10, TH->text_dim);
+            hot_add(ex, y + 3, 28, 28, HOT_EJECT, (int32_t)i, 0);
+        }
         y += ih + 2;
     }
 }
@@ -316,11 +351,16 @@ static void columns(int32_t w, col_t out[4])
     out[3].x = out[2].x + type_w; out[3].w = size_w;
 }
 
+static bool preview_fits(void)
+{
+    return g.show_preview && g.app->root->w >= FM_NAV_W + FM_LIST_MIN_W + FM_PREVIEW_W;
+}
+
 void fm_list_area(int32_t *x, int32_t *y, int32_t *w, int32_t *h)
 {
-    int32_t cw = (int32_t)g.app->fb_w, ch = (int32_t)g.app->fb_h;
+    int32_t cw = g.app->root->w, ch = g.app->root->h;
     int32_t lx = FM_NAV_W, ly = FM_TOP_H + FM_CMD_H;
-    int32_t lw = cw - FM_NAV_W - (g.show_preview ? FM_PREVIEW_W : 0);
+    int32_t lw = cw - FM_NAV_W - (preview_fits() ? FM_PREVIEW_W : 0);
     int32_t lh = ch - ly - FM_STATUS_H;
     *x = lx; *y = ly; *w = lw; *h = lh;
 }
@@ -373,9 +413,10 @@ static void paint_scrollbar(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, int
 
 static void paint_empty_note(ui_canvas_t *c, int32_t x, int32_t y, int32_t w)
 {
-    const char *note = !g.cwd_ok ? "このフォルダーを開けません。" :
-                       g.search.len ? "検索条件に一致する項目はありません。" :
-                       "このフォルダーは空です。";
+    const char *note = !g.cwd_ok ? TR("このフォルダーを開けません。") :
+                       g.search.len && fm_search_active() ? TR("検索しています…") :
+                       g.search.len ? TR("検索条件に一致する項目はありません。") :
+                       fm_in_trash() ? TR("ごみ箱は空です。") : TR("このフォルダーは空です。");
     int32_t tw = ui_text_width(note, THEME_FONT_BODY);
     ui_draw_text(c, x + (w - tw) / 2, y + 28, note, THEME_FONT_BODY, TH->text_dim, 0);
 }
@@ -394,8 +435,8 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         if (hovered(hx, y, hw, FM_HEAD_H))
             ui_draw_fill(c, hx, y + 4, hw, FM_HEAD_H - 8, color_alpha(TH->text, THEME_HOVER_PCT));
         if (i > 0) vrule(c, hx, y + 8, FM_HEAD_H - 16);
-        if (i == 3) text_right(c, hx + hw - 14, y, FM_HEAD_H, head[i], px, TH->text_dim);
-        else text_mid(c, hx + 10, y, FM_HEAD_H, head[i], px, TH->text_dim, hw - 30);
+        if (i == 3) text_right(c, hx + hw - 14, y, FM_HEAD_H, TR(head[i]), px, TH->text_dim);
+        else text_mid(c, hx + 10, y, FM_HEAD_H, TR(head[i]), px, TH->text_dim, hw - 30);
         if (g.sort == key[i]) {
 
             int32_t cx = hx + hw / 2, cy = y + 6;
@@ -455,7 +496,7 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
             text_fit(c, x + col[2].x + 10, ry, FM_ROW_H, fm_kind_label(e, kb, sizeof(kb)), px,
                      TH->text_dim, col[2].w - 14);
         }
-        if (!e->is_dir) {
+        if (!e->is_dir && col[3].w > 0) {
             fm_format_size(e->size, buf, sizeof(buf));
             text_right(c, x + col[3].x + col[3].w - 14, ry, FM_ROW_H, buf, px, TH->text_dim);
         }
@@ -557,7 +598,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     const fm_preview_t *pv = &g.preview;
     char buf[160];
     if (pv->kind == PV_NONE) {
-        const char *t = "プレビューするファイルを選択します。";
+        const char *t = TR("プレビューするファイルを選択します。");
         ui_draw_icon(c, x + (w - 48) / 2, y + h / 2 - 60, 48, UI_ICON_INFO, TH->text_dim);
         int32_t tw = ui_text_width(t, THEME_FONT_BODY);
         ui_draw_text(c, x + (w - tw) / 2, y + h / 2, t, THEME_FONT_BODY, TH->text_dim, iw);
@@ -565,7 +606,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     }
     if (pv->kind == PV_MULTI) {
         ui_draw_icon(c, x + (w - 64) / 2, cy + 20, 64, UI_ICON_COPY, TH->text_dim);
-        snprintf(buf, sizeof(buf), "%u 個の項目を選択", pv->multi_count);
+        snprintf(buf, sizeof(buf), TR("%u 個の項目を選択"), pv->multi_count);
         int32_t tw = ui_text_width(buf, THEME_FONT_LARGE);
         ui_draw_text(c, x + (w - tw) / 2, cy + 104, buf, THEME_FONT_LARGE, TH->text, iw);
         char sz[64];
@@ -591,7 +632,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     }
     cy += art_h;
 
-    ui_draw_text(c, ix, cy, e->name, THEME_FONT_LARGE, TH->text, iw);
+    ui_draw_text(c, ix, cy, fm_basename(e->name), THEME_FONT_LARGE, TH->text, iw);
     cy += 26;
     char kb[96];
     ui_draw_text(c, ix, cy, fm_kind_label(e, kb, sizeof(kb)), THEME_FONT_SMALL, TH->text_dim, iw);
@@ -620,51 +661,51 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
 
     if (pv->kind == PV_IMAGE) {
         snprintf(buf, sizeof(buf), "%d × %d", pv->iw, pv->ih);
-        kv(c, ix, &cy, iw, "大きさ", buf);
+        kv(c, ix, &cy, iw, TR("大きさ"), buf);
     }
     if (pv->kind == PV_FOLDER) {
         if (pv->error[0]) snprintf(buf, sizeof(buf), "%s", pv->error);
-        else snprintf(buf, sizeof(buf), "%u%s 個の項目", pv->folder_items, pv->folder_more ? "+" : "");
-        kv(c, ix, &cy, iw, "内容", buf);
+        else snprintf(buf, sizeof(buf), TR("%u%s 個の項目"), pv->folder_items, pv->folder_more ? "+" : "");
+        kv(c, ix, &cy, iw, TR("内容"), buf);
     }
     if (pv->kind == PV_PROGRAM) {
         kv(c, ix, &cy, iw, "CPU", fm_pe_machine_label(pv->pe.machine));
-        const char *sub = pv->pe.subsystem == 2 ? "GUI アプリケーション" :
-                          pv->pe.subsystem == 3 ? "コンソール アプリケーション" : "その他";
+        const char *sub = pv->pe.subsystem == 2 ? TR("GUI アプリケーション") :
+                          pv->pe.subsystem == 3 ? TR("コンソール アプリケーション") : TR("その他");
         if (pv->pe.installer) {
-            snprintf(buf, sizeof(buf), "%s インストーラー", pv->pe.installer_name);
+            snprintf(buf, sizeof(buf), TR("%s インストーラー"), pv->pe.installer_name);
             sub = buf;
         }
-        kv(c, ix, &cy, iw, "種類", sub);
+        kv(c, ix, &cy, iw, TR("種類"), sub);
         if (pv->pe.machine == 0x014c) {
 
             int32_t bh = 92;
             ui_draw_round(c, ix - 6, cy, iw + 12, bh, 6, color_alpha(0xFF3A7BD5u, 22u));
             ui_draw_icon(c, ix, cy + 10, 20, UI_ICON_INFO, 0xFF3A7BD5u);
-            ui_draw_text(c, ix + 28, cy + 10, "32 ビット プログラム", THEME_FONT_BODY, TH->text, iw - 28);
-            ui_draw_text(c, ix, cy + 36, "Wine の WoW64 で実行します。", THEME_FONT_SMALL,
+            ui_draw_text(c, ix + 28, cy + 10, TR("32 ビット プログラム"), THEME_FONT_BODY, TH->text, iw - 28);
+            ui_draw_text(c, ix, cy + 36, TR("Wine の WoW64 で実行します。"), THEME_FONT_SMALL,
                          TH->text_dim, iw);
-            ui_draw_text(c, ix, cy + 53, "遅く、動かないものもあります。", THEME_FONT_SMALL,
+            ui_draw_text(c, ix, cy + 53, TR("遅く、動かないものもあります。"), THEME_FONT_SMALL,
                          TH->text_dim, iw);
             cy += bh + 12;
         }
     }
-    if (pv->kind == PV_PLAIN && pv->error[0]) kv(c, ix, &cy, iw, "プレビュー", pv->error);
+    if (pv->kind == PV_PLAIN && pv->error[0]) kv(c, ix, &cy, iw, TR("プレビュー"), pv->error);
     if (!e->is_dir) {
         char sz[64];
         fm_format_size_exact(e->size, sz, sizeof(sz));
-        kv(c, ix, &cy, iw, "サイズ", sz);
+        kv(c, ix, &cy, iw, TR("サイズ"), sz);
     }
     if (pv->info_ok && (pv->info.flags & FILE_INFO_TIMES_REAL)) {
         fm_format_time(pv->info.mtime_sec, buf, sizeof(buf));
-        kv(c, ix, &cy, iw, "更新日時", buf);
+        kv(c, ix, &cy, iw, TR("更新日時"), buf);
         if (pv->info.flags & FILE_INFO_HAS_BTIME) {
             fm_format_time(pv->info.btime_sec, buf, sizeof(buf));
-            kv(c, ix, &cy, iw, "作成日時", buf);
+            kv(c, ix, &cy, iw, TR("作成日時"), buf);
         }
     }
     if (pv->info_ok && (pv->info.flags & FILE_INFO_SYMLINK) && cy + 44 < y + h)
-        kv(c, ix, &cy, iw, "リンク先", pv->info.link_target);
+        kv(c, ix, &cy, iw, TR("リンク先"), pv->info.link_target);
 }
 
 static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
@@ -675,14 +716,12 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
     int32_t x = 16;
     if (fm_job_active()) {
         const fm_job_status_t *j = fm_job_status();
-        const char *verb = j->rename ? "名前を変更中" : j->op == JOB_COPY ? "コピー中" :
-                           j->op == JOB_MOVE ? "移動中" : "削除中";
         char sz[48];
         fm_format_size_exact(j->bytes_done, sz, sizeof(sz));
         if (j->op == JOB_DELETE)
-            snprintf(buf, sizeof(buf), "%s: %s  (%u 個完了)", verb, j->current, j->items_done);
+            snprintf(buf, sizeof(buf), TR("%s: %s  (%u 個完了)"), j->verb, j->current, j->items_done);
         else
-            snprintf(buf, sizeof(buf), "%s: %s  (%u 個完了, %s)", verb, j->current, j->items_done, sz);
+            snprintf(buf, sizeof(buf), TR("%s: %s  (%u 個完了, %s)"), j->verb, j->current, j->items_done, sz);
 
         int32_t bw = 140, bx = x, by = y + FM_STATUS_H / 2 - 2;
         ui_draw_round(c, bx, by, bw, 4, 2, color_alpha(TH->text, 15u));
@@ -701,17 +740,22 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
     } else {
         uint64_t bytes = 0;
         uint32_t n = fm_selected_count(&bytes);
-        int o = snprintf(buf, sizeof(buf), "%u 個の項目", g.view_count);
+        int o = snprintf(buf, sizeof(buf), TR("%u 個の項目"), g.view_count);
         if (n > 0 && o > 0 && (size_t)o < sizeof(buf)) {
             char sz[48];
             fm_format_size(bytes, sz, sizeof(sz));
             fm_entry_t *one = fm_single_selection();
-            if (n == 1 && one && one->is_dir) snprintf(buf + o, sizeof(buf) - (size_t)o, "    %u 個の項目を選択", n);
-            else snprintf(buf + o, sizeof(buf) - (size_t)o, "    %u 個の項目を選択  %s", n, sz);
+            if (n == 1 && one && one->is_dir) snprintf(buf + o, sizeof(buf) - (size_t)o, TR("    %u 個の項目を選択"), n);
+            else snprintf(buf + o, sizeof(buf) - (size_t)o, TR("    %u 個の項目を選択  %s"), n, sz);
+        }
+        if (g.search.len && (fm_search_active() || fm_search_limited())) {
+            const size_t l = strlen(buf);
+            snprintf(buf + l, sizeof(buf) - l, "%s", fm_search_active()
+                     ? TR("    サブフォルダーを検索しています…") : TR("    見つかった項目の一部だけを表示しています"));
         }
         if (!g.cwd_writable && g.cwd_ok) {
             size_t l = strlen(buf);
-            snprintf(buf + l, sizeof(buf) - l, "    読み取り専用");
+            snprintf(buf + l, sizeof(buf) - l, TR("    読み取り専用"));
         }
         text_fit(c, x, y, FM_STATUS_H, buf, px, TH->text_dim, w - x - 100);
     }
@@ -761,10 +805,13 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
 static bool dialog_props(void) { return g.dlg.kind == DLG_PROPERTIES; }
 static int32_t dialog_line_h(void) { return dialog_props() ? 30 : 22; }
 
+#define DLG_FIELD_H 44
+
 void fm_dialog_size(uint32_t *w, uint32_t *h)
 {
     *w = dialog_props() ? 520u : 480u;
-    *h = (uint32_t)(24 + 34 + (int32_t)g.dlg.lines * dialog_line_h() + 24 + 40 + 24);
+    *h = (uint32_t)(24 + 34 + (int32_t)g.dlg.lines * dialog_line_h() +
+                    (int32_t)g.dlg.fields * DLG_FIELD_H + 24 + 40 + 24);
 }
 
 const fm_hot_t *fm_dialog_hot_at(int32_t x, int32_t y)
@@ -796,6 +843,30 @@ static void dlg_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t 
     }
 }
 
+static void dlg_field(ui_canvas_t *c, int32_t y, uint32_t index)
+{
+    fm_dialog_state_t *d = &g.dlg;
+    const int32_t x = 150, w = c->w - x - 24, h = 34;
+    const bool focused = d->active == index;
+    text_mid(c, 24, y, h, d->field_label[index], THEME_FONT_BODY, TH->text_dim, x - 32);
+    ui_draw_round(c, x, y, w, h, 6, focused ? TH->accent : TH->border);
+    ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 5, TH->bg);
+    if (index == 0u) {
+        paint_edit_text(c, &d->field[index], x + 10, y, w - 20, h, THEME_FONT_BODY, focused);
+    } else {
+        fm_edit_t hidden = {.len = d->field[index].len, .caret = d->field[index].caret,
+                            .anchor = d->field[index].anchor};
+        memset(hidden.buf, '*', hidden.len);
+        paint_edit_text(c, &hidden, x + 10, y, w - 20, h, THEME_FONT_BODY, focused);
+    }
+    if (d->hot_count < sizeof(d->hot) / sizeof(d->hot[0])) {
+        d->hot[d->hot_count++] = (fm_hot_t){
+            .x = x, .y = y, .w = w, .h = h, .kind = HOT_DLG_BUTTON,
+            .a = FM_DLG_FIELD_BASE + (int32_t)index,
+        };
+    }
+}
+
 void fm_paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
 {
     (void)widget;
@@ -824,6 +895,10 @@ void fm_paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
                          i == 0 ? TH->text : TH->text_dim, w - 48);
         }
         ly += line_h;
+    }
+    for (uint32_t i = 0; i < d->fields; ++i) {
+        dlg_field(c, ly + 6, i);
+        ly += DLG_FIELD_H;
     }
     int32_t bh = 36, by = y + h - 24 - bh, bw = 120;
     int32_t bx = x + w - 24 - bw;
@@ -865,7 +940,7 @@ void fm_paint(ui_widget_t *w, ui_canvas_t *c)
     vrule(c, lx, ly, lh);
     if (g.view_mode == VIEW_ICONS) paint_icons(c, lx, ly, lw, lh);
     else paint_details(c, lx, ly, lw, lh);
-    if (g.show_preview) paint_preview(c, lx + lw, ly, FM_PREVIEW_W, lh);
+    if (preview_fits()) paint_preview(c, lx + lw, ly, FM_PREVIEW_W, lh);
 
     ui_draw_fill(c, 0, ch - FM_STATUS_H, cw, 1, TH->border);
     paint_status(c, cw, ch);

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Clipboard.h"
 #include "Input.h"
 #include "../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
@@ -44,6 +45,18 @@ static bool edit_delete_selection(fm_edit_t *e)
     e->len -= b - a;
     e->caret = e->anchor = a;
     return true;
+}
+
+void fm_edit_insert(fm_edit_t *e, const char *text)
+{
+    (void)edit_delete_selection(e);
+    const uint32_t length = (uint32_t)strlen(text);
+    if (e->len + length >= sizeof(e->buf)) return;
+    memmove(e->buf + e->caret + length, e->buf + e->caret, e->len - e->caret + 1u);
+    memcpy(e->buf + e->caret, text, length);
+    e->len += length;
+    e->caret += length;
+    e->anchor = e->caret;
 }
 
 bool fm_edit_key(fm_edit_t *e, const input_keyboard_event_t *ev)
@@ -88,15 +101,21 @@ bool fm_edit_key(fm_edit_t *e, const input_keyboard_event_t *ev)
         break;
     }
     if (ctrl && ev->keycode == KEY_A) { fm_edit_select_all(e); return true; }
+    if (ctrl && (ev->keycode == KEY_C || ev->keycode == KEY_X)) {
+        const uint32_t from = e->anchor < e->caret ? e->anchor : e->caret;
+        const uint32_t to = e->anchor < e->caret ? e->caret : e->anchor;
+        if (from != to) (void)clipboard_set_text(e->buf + from, to - from);
+        if (ev->keycode == KEY_X) (void)edit_delete_selection(e);
+        return true;
+    }
+    if (ctrl && ev->keycode == KEY_V) {
+        char text[sizeof(e->buf)];
+        if (clipboard_get_line(text, sizeof(text))) fm_edit_insert(e, text);
+        return true;
+    }
     if (!ctrl && ev->ascii >= 32u && ev->ascii < 127u) {
-        (void)edit_delete_selection(e);
-        if (e->len + 1u < sizeof(e->buf)) {
-            memmove(e->buf + e->caret + 1, e->buf + e->caret, e->len - e->caret + 1u);
-            e->buf[e->caret] = (char)ev->ascii;
-            ++e->len;
-            ++e->caret;
-            e->anchor = e->caret;
-        }
+        const char typed[2] = { (char)ev->ascii, '\0' };
+        fm_edit_insert(e, typed);
         return true;
     }
     return false;

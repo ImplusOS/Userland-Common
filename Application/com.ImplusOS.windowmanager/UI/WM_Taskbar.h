@@ -10,7 +10,8 @@ typedef enum {
     WM_TASKBAR_HIT_NOTIFICATION,
     WM_TASKBAR_HIT_NETWORK,
     WM_TASKBAR_HIT_AUDIO,
-    WM_TASKBAR_HIT_IME
+    WM_TASKBAR_HIT_IME,
+    WM_TASKBAR_HIT_WORKSPACE
 } wm_taskbar_hit_kind_t;
 
 typedef struct {

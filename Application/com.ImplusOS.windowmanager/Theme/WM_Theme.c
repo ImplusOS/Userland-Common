@@ -5,6 +5,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    uint32_t title_height;
+    uint32_t corner_radius;
+    uint32_t shadow_size;
+    uint32_t dock_height;
+} metrics_t;
+
+uint32_t g_wm_scale = WM_SCALE_ONE;
+static metrics_t g_metrics;
+
+void wm_scale_set(uint32_t percent)
+{
+    g_wm_scale = percent;
+}
+
+static void use_metrics(wm_theme_t *theme)
+{
+    theme->title_height  = WM_PX(g_metrics.title_height);
+    theme->corner_radius = WM_PX(g_metrics.corner_radius);
+    theme->shadow_size   = WM_PX(g_metrics.shadow_size);
+    theme->dock_height   = WM_PX(g_metrics.dock_height);
+}
+
 static void wm_theme_set_accent(wm_theme_t *theme, uint32_t accent, bool dark)
 {
     if (!theme) return;
@@ -18,10 +41,15 @@ void wm_theme_set_defaults(wm_theme_t *theme)
     if (!theme) return;
     memset(theme, 0, sizeof(*theme));
     wm_theme_set_accent(theme, THEME_ACCENT_DEFAULT, false);
-    theme->title_height  = WM_TITLE_HEIGHT;
-    theme->corner_radius = WM_CORNER_RADIUS;
-    theme->shadow_size   = WM_SHADOW_SIZE;
-    theme->dock_height   = WM_DOCK_HEIGHT;
+    g_metrics = (metrics_t){WM_TITLE_HEIGHT, WM_CORNER_RADIUS, WM_SHADOW_SIZE, WM_DOCK_HEIGHT};
+    use_metrics(theme);
+}
+
+void wm_theme_set_dark(wm_theme_t *theme, bool dark)
+{
+    if (theme && theme->color.dark != dark) {
+        wm_theme_set_accent(theme, theme->color.accent, dark);
+    }
 }
 
 static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
@@ -64,10 +92,11 @@ bool wm_theme_load(wm_theme_t *theme, const char *path)
     file_close(fd);
     if (got > 0) {
         text[(size_t)got] = '\0';
-        theme->title_height = clamp_u32(read_metric(text, "title_height", theme->title_height), 26u, 64u);
-        theme->corner_radius = clamp_u32(read_metric(text, "corner_radius", theme->corner_radius), 0u, 28u);
-        theme->shadow_size = clamp_u32(read_metric(text, "shadow_size", theme->shadow_size), 0u, 36u);
-        theme->dock_height = clamp_u32(read_metric(text, "dock_height", theme->dock_height), 34u, 80u);
+        g_metrics.title_height = clamp_u32(read_metric(text, "title_height", g_metrics.title_height), 26u, 64u);
+        g_metrics.corner_radius = clamp_u32(read_metric(text, "corner_radius", g_metrics.corner_radius), 0u, 28u);
+        g_metrics.shadow_size = clamp_u32(read_metric(text, "shadow_size", g_metrics.shadow_size), 0u, 36u);
+        g_metrics.dock_height = clamp_u32(read_metric(text, "dock_height", g_metrics.dock_height), 34u, 80u);
+        use_metrics(theme);
     }
     free(text);
     return true;

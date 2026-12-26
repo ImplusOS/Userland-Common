@@ -57,17 +57,14 @@ static inline int a64_logical_imm(uint64_t v, bool sf, uint32_t *enc)
     if (ones == 0u || ones == size) {
         return -1;
     }
-    unsigned rot = 0;
-    for (; rot < size; ++rot) {
-
-        const uint64_t r = size == 64u ? ((e >> rot) | (e << ((64u - rot) & 63u)))
-                                       : (((e >> rot) | (e << (size - rot))) & emask);
-        if (r == (1ULL << ones) - 1u) {
-            break;
+    unsigned rot = (unsigned)__builtin_ctzll(e);
+    if ((e >> rot) != (1ULL << ones) - 1u) {
+        const uint64_t zeros = ~e & emask;
+        const unsigned first_zero = (unsigned)__builtin_ctzll(zeros);
+        if ((zeros >> first_zero) != (1ULL << (size - ones)) - 1u) {
+            return -1;
         }
-    }
-    if (rot == size) {
-        return -1;
+        rot = first_zero + size - ones;
     }
     const uint32_t immr = (size - rot) % size;
     uint32_t imms = (uint32_t)(ones - 1u);

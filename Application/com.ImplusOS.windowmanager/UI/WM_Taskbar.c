@@ -1,11 +1,15 @@
 #include "WM_Taskbar.h"
+
+#include "../SceneGraph/WM_Workspace.h"
 #include "WM_Icons.h"
 
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
 #include "../Font/WM_Font.h"
 #include "../SceneGraph/WM_Node.h"
+#include "../../../../Userland/API/Source/Broker.h"
 #include "../../../../Userland/API/Source/Time.h"
+#include "../../../../Userland/API/Source/TimeZone.h"
 #include "../../../../Userland/API/Source/Network.h"
 #include "../../../../Userland/API/Source/Process.h"
 
@@ -18,23 +22,18 @@
 
 #define NTP_TIMEOUT_MS   5000u
 
-#define TB_PAD           3
-#define TB_BTN_GAP       4
-#define TB_TRAY_ICON_W   34u
-#define TB_NOTIF_W       34u
-#define TB_CLOCK_W       96u
-#define TB_CLOCK_PAD     8
-#define TB_CLOCK_MARGIN  6
+#define TB_PAD           WM_PX(3)
+#define TB_BTN_GAP       WM_PX(4)
+#define TB_TRAY_ICON_W   WM_PX(34u)
+#define TB_NOTIF_W       WM_PX(34u)
+#define TB_CLOCK_W       WM_PX(96u)
+#define TB_CLOCK_PAD     WM_PX(8)
+#define TB_CLOCK_MARGIN  WM_PX(6)
 #define TB_CLOCK_FONT    (THEME_FONT_SMALL - 1.0f)
-#define TB_SEP_GAP       8
-#define TB_ICON_SZ       18u
-
-static uint32_t day_of_week(uint32_t y, uint32_t m, uint32_t d)
-{
-    static const uint32_t t[] = {0,3,2,5,0,3,5,1,4,6,2,4};
-    if (m < 3) y--;
-    return (y + y/4u - y/100u + y/400u + t[m-1u] + d) % 7u;
-}
+#define TB_SEP_GAP       WM_PX(8)
+#define TB_ICON_SZ       WM_PX(18u)
+#define TB_PAGER_CELL    WM_PX(22)
+#define TB_PAGER_H       WM_PX(18u)
 
 static void split_clock(const char *text, char *date, size_t date_size,
                         const char **time_part)
@@ -79,7 +78,8 @@ bool wm_taskbar_update_clock(wm_state_t *state)
             now_ms - state->ntp.ntp_base_uptime_ms : 0u;
         time_t now_sec = state->ntp.ntp_base_sec + (time_t)(elapsed_ms / 1000ULL);
         struct tm r;
-        if (!gmtime_r(&now_sec, &r)) return false;
+        if (!timezone_local(settings_timezone_rule(&state->settings), now_sec, &r))
+            return false;
         snprintf(next_clock, sizeof(next_clock),
                  "%04d/%02d/%02d %02d:%02d:%02d",
                  r.tm_year + 1900, r.tm_mon + 1, r.tm_mday,
@@ -87,11 +87,21 @@ bool wm_taskbar_update_clock(wm_state_t *state)
     } else {
         rtc_time_t t;
         if (sys_get_rtc_time(&t) < 0) return false;
+        struct tm utc;
+        memset(&utc, 0, sizeof(utc));
+        utc.tm_year = (int)t.year - 1900;
+        utc.tm_mon = (int)t.month - 1;
+        utc.tm_mday = (int)t.day;
+        utc.tm_hour = (int)t.hour;
+        utc.tm_min = (int)t.minute;
+        utc.tm_sec = (int)t.second;
+        struct tm r;
+        if (!timezone_local(settings_timezone_rule(&state->settings),
+                            mktime(&utc), &r)) return false;
         snprintf(next_clock, sizeof(next_clock),
-                 "%04u/%02u/%02u %02u:%02u:%02u",
-                 (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
-                 (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second);
-        (void)day_of_week;
+                 "%04d/%02d/%02d %02d:%02d:%02d",
+                 r.tm_year + 1900, r.tm_mon + 1, r.tm_mday,
+                 r.tm_hour, r.tm_min, r.tm_sec);
     }
 
     if (strcmp(state->clock_text, next_clock) == 0) return false;
@@ -197,11 +207,7 @@ void wm_taskbar_poll_ntp(wm_state_t *state)
     }
     time_t unix_sec = (time_t)(ntp_sec - 2208988800u);
 
-    struct timespec corrected = {
-        .tv_sec = unix_sec,
-        .tv_nsec = 0,
-    };
-    (void)clock_settime(CLOCK_REALTIME, &corrected);
+    (void)broker_set_clock((int64_t)unix_sec);
 
     state->ntp.ntp_base_sec = unix_sec;
     state->ntp.ntp_base_uptime_ms = get_uptime_ms();
@@ -216,7 +222,7 @@ wm_rect_t wm_taskbar_rect(const wm_state_t *state)
     if (!state || state->compositor.framebuffer_width == 0u)
         return (wm_rect_t){0, 0, 0, 0};
     uint32_t height = state->theme.dock_height;
-    if (height < 34u) height = 34u;
+    if (height < WM_PX(34u)) height = WM_PX(34u);
     if (height > state->compositor.framebuffer_height)
         height = state->compositor.framebuffer_height;
     return (wm_rect_t){
@@ -237,6 +243,11 @@ static int32_t tray_left_x(const wm_state_t *state, wm_rect_t dock)
 static int32_t notif_x(const wm_state_t *state, wm_rect_t dock)
 {
     return tray_left_x(state, dock) - TB_SEP_GAP - (int32_t)TB_NOTIF_W;
+}
+
+static int32_t pager_x(const wm_state_t *state, wm_rect_t dock)
+{
+    return notif_x(state, dock) - TB_SEP_GAP - (int32_t)WM_WORKSPACE_COUNT * TB_PAGER_CELL;
 }
 
 wm_rect_t wm_taskbar_clock_rect(const wm_state_t *state)
@@ -269,7 +280,7 @@ static bool cursor_in(const wm_state_t *state, wm_rect_t r)
 
 static bool on_taskbar(const wm_window_t *w)
 {
-    return w && w->visible && !w->is_system && !w->close_requested &&
+    return w && w->visible && !w->away && !w->is_system && !w->close_requested &&
            w->parent_id == 0u;
 }
 
@@ -289,7 +300,7 @@ static void task_layout(const wm_state_t *state, wm_rect_t dock,
 {
     uint32_t count = visible_window_count(state);
     int32_t left  = tasks_left_x(dock);
-    int32_t right = notif_x(state, dock) - 8;
+    int32_t right = pager_x(state, dock) - WM_PX(8);
     uint32_t available = right > left ? (uint32_t)(right - left) : 0u;
     uint32_t width = (count == 0u) ? 0u : available / count;
     uint32_t slots = count;
@@ -338,6 +349,29 @@ static void tray_icon(wm_state_t *state, wm_canvas_t *canvas, int32_t x,
         kind, tint);
 }
 
+static void draw_pager(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock, uint32_t plate)
+{
+    const theme_t *th = &state->theme.color;
+    for (uint32_t i = 0u; i < WM_WORKSPACE_COUNT; ++i) {
+        const wm_rect_t cell = {pager_x(state, dock) + (int32_t)i * TB_PAGER_CELL + 2,
+                                dock.y + (int32_t)(dock.h - TB_PAGER_H) / 2,
+                                (uint32_t)TB_PAGER_CELL - WM_PX(4u), TB_PAGER_H};
+        const bool current = i == state->scene.workspace;
+        const uint32_t back = current ? th->accent_soft
+                            : cursor_in(state, cell) ? color_mix(plate, th->text, THEME_HOVER_PCT)
+                                                     : plate;
+        wm_canvas_fill_rounded(canvas, cell, THEME_RADIUS_SMALL, back);
+        if (!current && wm_workspace_used(state, i)) {
+            wm_canvas_stroke_rounded(canvas, cell, THEME_RADIUS_SMALL, 1u, th->border);
+        }
+        const char number[2] = {(char)('1' + (char)i), '\0'};
+        const uint32_t w = wm_font_measure(&state->font, number, TB_CLOCK_FONT);
+        wm_font_draw(&state->font, canvas, cell.x + ((int32_t)cell.w - (int32_t)w) / 2,
+                     cell.y + ((int32_t)cell.h - (int32_t)TB_CLOCK_FONT) / 2 - 1, number,
+                     current ? th->text : th->text_dim, TB_CLOCK_FONT, cell.w);
+    }
+}
+
 void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
     if (!state || !canvas) return;
@@ -358,7 +392,7 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
     bool start_hover = cursor_in(state, start);
     draw_destination(state, canvas, start, plate, state->launcher_open, start_hover);
     {
-        uint32_t isz = 24u;
+        uint32_t isz = WM_PX(24u);
         wm_rect_t ir = {start.x + (int32_t)(start.w - isz) / 2,
                         start.y + (int32_t)(start.h - isz) / 2, isz, isz};
         const wm_icon_image_t *logo = &state->assets.logo;
@@ -407,6 +441,8 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         ++drawn;
     }
 
+    draw_pager(state, canvas, dock, plate);
+
     {
         wm_rect_t nbtn = {notif_x(state, dock), dock.y + pad, TB_NOTIF_W,
                           dock.h - (uint32_t)pad * 2u};
@@ -421,27 +457,31 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
             nactive ? th->text : th->text_dim);
         if (state->notification_unread_count) {
 
-            wm_rect_t badge = {nbtn.x + (int32_t)nbtn.w - 15, nbtn.y + 7, 10u, 10u};
-            wm_canvas_fill_rounded(canvas, badge, 5u, plate);
+            wm_rect_t badge = {nbtn.x + (int32_t)nbtn.w - WM_PX(15), nbtn.y + WM_PX(7), WM_PX(10u), WM_PX(10u)};
+            wm_canvas_fill_rounded(canvas, badge, WM_PX(5u), plate);
             wm_canvas_fill_rounded(canvas,
-                (wm_rect_t){badge.x + 2, badge.y + 2, 6u, 6u}, 3u, th->danger);
+                (wm_rect_t){badge.x + 2, badge.y + 2, WM_PX(6u), WM_PX(6u)}, WM_PX(3u), th->danger);
         }
     }
 
     wm_canvas_fill(canvas,
-        (wm_rect_t){tray_left_x(state, dock) - TB_SEP_GAP / 2, dock.y + pad + 8,
-                    1u, dock.h - (uint32_t)pad * 2u - 16u},
+        (wm_rect_t){tray_left_x(state, dock) - TB_SEP_GAP / 2, dock.y + pad + WM_PX(8),
+                    1u, dock.h - (uint32_t)pad * 2u - WM_PX(16u)},
         th->border);
 
     {
         int32_t tx = tray_left_x(state, dock);
         bool wifi_connected = state->wifi_panel.status.state == WIFI_STATE_ASSOCIATED;
-        tray_icon(state, canvas, tx, dock, plate, WM_ICON_IME, false, false);
+        tray_icon(state, canvas, tx, dock, plate, WM_ICON_IME,
+                  state->tray_panel.open == WM_TRAY_PANEL_INPUT,
+                  state->settings.ime_on);
         tray_icon(state, canvas, tx + (int32_t)TB_TRAY_ICON_W, dock, plate,
                   wifi_connected ? WM_ICON_WIFI : WM_ICON_WIFI_OFF,
                   state->wifi_panel.open, wifi_connected);
         tray_icon(state, canvas, tx + 2 * (int32_t)TB_TRAY_ICON_W, dock, plate,
-                  WM_ICON_VOLUME, false, false);
+                  state->settings.muted || state->settings.volume == 0u
+                      ? WM_ICON_VOLUME_MUTE : WM_ICON_VOLUME,
+                  state->tray_panel.open == WM_TRAY_PANEL_SOUND, false);
     }
 
     if (state->clock_text[0]) {
@@ -454,7 +494,7 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         split_clock(state->clock_text, date, sizeof(date), &time_part);
 
         float size = TB_CLOCK_FONT;
-        int32_t line_h = (int32_t)size + 4;
+        int32_t line_h = (int32_t)size + WM_PX(4);
         int32_t lines = date[0] ? 2 : 1;
         int32_t block = line_h * (lines - 1) + (int32_t)size;
 
@@ -486,6 +526,14 @@ wm_taskbar_hit_t wm_taskbar_hit_test(wm_state_t *state, int32_t x, int32_t y)
     int32_t nx = notif_x(state, dock);
     if (x >= nx && x < nx + (int32_t)TB_NOTIF_W) {
         result.kind = WM_TASKBAR_HIT_NOTIFICATION;
+        return result;
+    }
+
+    const int32_t px = pager_x(state, dock);
+    if (x >= px && x < px + (int32_t)WM_WORKSPACE_COUNT * TB_PAGER_CELL) {
+        result.kind = WM_TASKBAR_HIT_WORKSPACE;
+        result.index = (uint32_t)((x - px) / TB_PAGER_CELL);
+        result.window_id = result.index;
         return result;
     }
 

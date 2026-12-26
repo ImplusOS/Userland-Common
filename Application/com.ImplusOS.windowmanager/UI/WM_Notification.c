@@ -1,3 +1,4 @@
+#include "../../../../Userland/API/Source/Language.h"
 #include "WM_Notification.h"
 
 #include "../Compositor/WM_Damage.h"
@@ -24,7 +25,7 @@ static wm_rect_t notification_area(const wm_state_t *state)
     uint32_t cards = active + 1u;
     if (cards > WM_MAX_NOTIFICATIONS) cards = WM_MAX_NOTIFICATIONS;
     int32_t bottom = wm_taskbar_rect(state).y;
-    int32_t top = bottom - 12 - (int32_t)(cards * 106u) - 16;
+    int32_t top = bottom - WM_PX(12) - (int32_t)(cards * WM_PX(106u)) - WM_PX(16);
     if (top < 0) top = 0;
     uint32_t width = wm_min_u32(412u, state->compositor.framebuffer_width);
     return (wm_rect_t){
@@ -37,15 +38,15 @@ wm_rect_t wm_notification_center_rect(const wm_state_t *state)
 {
     if (!state) return (wm_rect_t){0, 0, 0, 0};
     wm_rect_t dock = wm_taskbar_rect(state);
-    uint32_t width = wm_min_u32(392u,
-        state->compositor.framebuffer_width > 20u ?
-            state->compositor.framebuffer_width - 20u : state->compositor.framebuffer_width);
+    uint32_t width = wm_min_u32(WM_PX(392u),
+        state->compositor.framebuffer_width > WM_PX(20u) ?
+            state->compositor.framebuffer_width - WM_PX(20u) : state->compositor.framebuffer_width);
 
-    int32_t bottom = dock.y - 10;
-    uint32_t max_h = bottom > 10 ? (uint32_t)(bottom - 10) : 0u;
-    uint32_t height = wm_min_u32(560u, max_h);
+    int32_t bottom = dock.y - WM_PX(10);
+    uint32_t max_h = bottom > WM_PX(10) ? (uint32_t)(bottom - WM_PX(10)) : 0u;
+    uint32_t height = wm_min_u32(WM_PX(560u), max_h);
     wm_rect_t rest = {
-        (int32_t)state->compositor.framebuffer_width - (int32_t)width - 10,
+        (int32_t)state->compositor.framebuffer_width - (int32_t)width - WM_PX(10),
         bottom - (int32_t)height,
         width,
         height
@@ -65,7 +66,7 @@ static void damage_center(wm_state_t *state)
 {
     wm_rect_t r = wm_notification_center_rect(state);
     wm_region_add(&state->compositor.damage,
-        (wm_rect_t){r.x - 16, r.y - 12, r.w + 32u, r.h + 40u},
+        (wm_rect_t){r.x - WM_PX(16), r.y - WM_PX(12), r.w + WM_PX(32u), r.h + WM_PX(40u)},
         screen_bounds(state));
     damage_notifications(state);
 }
@@ -165,13 +166,13 @@ bool wm_notification_center_contains(const wm_state_t *state, int32_t x, int32_t
                               wm_notification_center_rect(state));
 }
 
-#define CENTER_CARD_H     68u
-#define CENTER_CARD_PITCH 76u
+#define CENTER_CARD_H     WM_PX(68u)
+#define CENTER_CARD_PITCH WM_PX(76u)
 
 static wm_rect_t center_list_rect(wm_rect_t panel)
 {
-    return (wm_rect_t){panel.x + 12, panel.y + 84, panel.w - 24u,
-                       panel.h > 96u ? panel.h - 96u : 0u};
+    return (wm_rect_t){panel.x + WM_PX(12), panel.y + WM_PX(84), panel.w - WM_PX(24u),
+                       panel.h > WM_PX(96u) ? panel.h - WM_PX(96u) : 0u};
 }
 
 wm_rect_t wm_notification_center_list_rect(const wm_state_t *state)
@@ -214,7 +215,7 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
     uint32_t radius = THEME_RADIUS_LARGE;
     uint32_t container = th->surface;
 
-    wm_rect_t halo = {card.x - 12, card.y - 6, card.w + 24u, card.h + 24u};
+    wm_rect_t halo = {card.x - WM_PX(12), card.y - WM_PX(6), card.w + WM_PX(24u), card.h + WM_PX(24u)};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
 
     wm_canvas_popup_surface(canvas, card, radius, WM_SHADOW_CARD,
@@ -222,30 +223,30 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
                             apply_opacity(th->border, opacity),
                             apply_opacity(container, opacity));
 
-    wm_rect_t badge = {card.x + 16, card.y + (int32_t)(card.h - 36u) / 2 - 4,
-                       36u, 36u};
+    wm_rect_t badge = {card.x + WM_PX(16), card.y + (int32_t)(card.h - WM_PX(36u)) / 2 - WM_PX(4),
+                       WM_PX(36u), WM_PX(36u)};
     wm_canvas_fill_rounded(canvas, badge,
         wm_pill_radius(badge.w, badge.h),
         apply_opacity(th->accent_soft, opacity));
     wm_icon_draw(canvas,
-        (wm_rect_t){badge.x + 9, badge.y + 9, 18u, 18u},
+        (wm_rect_t){badge.x + WM_PX(9), badge.y + WM_PX(9), WM_PX(18u), WM_PX(18u)},
         WM_ICON_NOTIFICATIONS,
         apply_opacity(th->text, opacity));
 
-    int32_t text_x = card.x + 66;
-    uint32_t text_max = card.w > 82u ? card.w - 82u : 0u;
-    wm_font_draw(&state->font, canvas, text_x, card.y + 18,
+    int32_t text_x = card.x + WM_PX(66);
+    uint32_t text_max = card.w > WM_PX(82u) ? card.w - WM_PX(82u) : 0u;
+    wm_font_draw(&state->font, canvas, text_x, card.y + WM_PX(18),
                  title, apply_opacity(th->text, opacity),
                  THEME_FONT_BODY, text_max);
     wm_font_draw(&state->font, canvas, text_x,
-                 card.y + 18 + (int32_t)(THEME_FONT_BODY + 0.5f) + 6,
+                 card.y + WM_PX(18) + (int32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(6),
                  message, apply_opacity(th->text_dim, opacity),
                  THEME_FONT_SMALL, text_max);
 
     if (progress) {
 
-        wm_rect_t track = {card.x + 16, card.y + (int32_t)card.h - 12,
-                           card.w - 32u, 4u};
+        wm_rect_t track = {card.x + WM_PX(16), card.y + (int32_t)card.h - WM_PX(12),
+                           card.w - WM_PX(32u), WM_PX(4u)};
         wm_canvas_fill_rounded(canvas, track, 2u,
             apply_opacity(th->accent_soft, opacity));
         if (remaining_width > track.w) remaining_width = track.w;
@@ -257,7 +258,7 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
 
 static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
 {
-    int32_t y = wm_taskbar_rect(state).y - 12 - 96;
+    int32_t y = wm_taskbar_rect(state).y - WM_PX(12) - WM_PX(96);
     for (uint32_t i = 0; i < WM_MAX_NOTIFICATIONS; ++i) {
         wm_notification_t *notification = &state->notifications[i];
         if (!notification->active) continue;
@@ -267,30 +268,30 @@ static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
         if (elapsed < 220u) {
             float progress = (float)elapsed / 220.0f;
             alpha = progress;
-            offset = (1.0f - progress) * 28.0f;
+            offset = (1.0f - progress) * (float)WM_PX(28);
         } else if (elapsed + 220u >= notification->duration_ms) {
             float remaining = (float)(notification->duration_ms - elapsed) / 220.0f;
             alpha = remaining;
-            offset = (1.0f - remaining) * 20.0f;
+            offset = (1.0f - remaining) * (float)WM_PX(20);
         }
         uint8_t opacity = (uint8_t)(alpha * 255.0f);
-        uint32_t width = wm_min_u32(372u,
-            state->compositor.framebuffer_width > 16u ?
-                state->compositor.framebuffer_width - 16u : 0u);
+        uint32_t width = wm_min_u32(WM_PX(372u),
+            state->compositor.framebuffer_width > WM_PX(16u) ?
+                state->compositor.framebuffer_width - WM_PX(16u) : 0u);
         wm_rect_t card = {
-            (int32_t)state->compositor.framebuffer_width - (int32_t)width - 12,
+            (int32_t)state->compositor.framebuffer_width - (int32_t)width - WM_PX(12),
             y + (int32_t)offset,
             width,
-            96u
+            WM_PX(96u)
         };
-        uint32_t track_w = card.w > 32u ? card.w - 32u : 0u;
+        uint32_t track_w = card.w > WM_PX(32u) ? card.w - WM_PX(32u) : 0u;
         uint32_t remaining_width = notification->duration_ms != 0u ?
             (uint32_t)(((uint64_t)(notification->duration_ms - elapsed) *
                         (uint64_t)track_w) / notification->duration_ms) : 0u;
         draw_notification_card(state, canvas, card, notification->title,
                                notification->message, opacity, true,
                                remaining_width);
-        y -= 106;
+        y -= WM_PX(106);
     }
 }
 
@@ -300,7 +301,7 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
                           state->notification_center_open)) return;
     const theme_t *th = &state->theme.color;
     wm_rect_t panel = wm_notification_center_rect(state);
-    wm_rect_t halo = {panel.x - 12, panel.y - 6, panel.w + 24u, panel.h + 24u};
+    wm_rect_t halo = {panel.x - WM_PX(12), panel.y - WM_PX(6), panel.w + WM_PX(24u), panel.h + WM_PX(24u)};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
     wm_scroll_clamp(&state->notification_center_scroll, max_center_scroll(state));
 
@@ -311,25 +312,25 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
                             color_alpha(0xFF000000u, 22u), 255u,
                             th->border, container);
 
-    wm_rect_t badge = {panel.x + 20, panel.y + 18, 40u, 40u};
+    wm_rect_t badge = {panel.x + WM_PX(20), panel.y + WM_PX(18), WM_PX(40u), WM_PX(40u)};
     wm_canvas_fill_rounded(canvas, badge,
         wm_pill_radius(badge.w, badge.h),
         th->accent_soft);
-    wm_icon_draw(canvas, (wm_rect_t){badge.x + 10, badge.y + 10, 20u, 20u},
+    wm_icon_draw(canvas, (wm_rect_t){badge.x + WM_PX(10), badge.y + WM_PX(10), WM_PX(20u), WM_PX(20u)},
                  WM_ICON_NOTIFICATIONS, th->text);
 
-    uint32_t header_max = panel.w > 96u ? panel.w - 96u : 0u;
-    wm_font_draw(&state->font, canvas, panel.x + 72, panel.y + 18,
-                 "通知", th->text, THEME_FONT_TITLE, header_max);
+    uint32_t header_max = panel.w > WM_PX(96u) ? panel.w - WM_PX(96u) : 0u;
+    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
+                 TR("通知"), th->text, THEME_FONT_TITLE, header_max);
     char count_text[32];
-    snprintf(count_text, sizeof(count_text), "%u 件",
+    snprintf(count_text, sizeof(count_text), TR("%u 件"),
              state->notification_history_count);
-    wm_font_draw(&state->font, canvas, panel.x + 72,
-                 panel.y + 18 + (int32_t)(THEME_FONT_TITLE + 0.5f) + 4,
+    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72),
+                 panel.y + WM_PX(18) + (int32_t)(THEME_FONT_TITLE + 0.5f) + WM_PX(4),
                  count_text, th->text_dim, THEME_FONT_SMALL,
                  header_max);
     wm_canvas_fill(canvas,
-        (wm_rect_t){panel.x + 16, panel.y + 70, panel.w - 32u, 1u},
+        (wm_rect_t){panel.x + WM_PX(16), panel.y + WM_PX(70), panel.w - WM_PX(32u), 1u},
         th->border);
 
     wm_rect_t list = center_list_rect(panel);
@@ -337,13 +338,13 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
     wm_canvas_set_clip(canvas, wm_rect_intersection(old_clip, list));
     if (state->notification_history_count == 0u) {
         wm_icon_draw(canvas,
-            (wm_rect_t){list.x + (int32_t)list.w / 2 - 16, list.y + 28, 32u, 32u},
+            (wm_rect_t){list.x + (int32_t)list.w / 2 - WM_PX(16), list.y + WM_PX(28), WM_PX(32u), WM_PX(32u)},
             WM_ICON_NOTIFICATIONS, th->border);
-        const char *empty = "通知はありません";
+        const char *empty = TR("通知はありません");
         uint32_t empty_w = wm_font_measure(&state->font, empty, THEME_FONT_BODY);
         wm_font_draw(&state->font, canvas,
                      list.x + ((int32_t)list.w - (int32_t)empty_w) / 2,
-                     list.y + 76, empty, th->text_dim,
+                     list.y + WM_PX(76), empty, th->text_dim,
                      THEME_FONT_BODY, list.w);
     } else if (canvas->clip.w != 0u && canvas->clip.h != 0u) {
         int32_t y = list.y - wm_scroll_offset(&state->notification_center_scroll);
@@ -355,20 +356,20 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
             wm_rect_t card = {list.x, y, list.w, CENTER_CARD_H};
 
             if (wm_rect_intersects(card, canvas->clip)) {
-                wm_rect_t dot = {card.x + 12, card.y + (int32_t)(card.h - 32u) / 2,
-                                 32u, 32u};
+                wm_rect_t dot = {card.x + WM_PX(12), card.y + (int32_t)(card.h - WM_PX(32u)) / 2,
+                                 WM_PX(32u), WM_PX(32u)};
                 wm_canvas_fill_rounded(canvas, dot,
                     wm_pill_radius(dot.w, dot.h),
                     th->accent_soft);
                 wm_icon_draw(canvas,
-                    (wm_rect_t){dot.x + 8, dot.y + 8, 16u, 16u},
+                    (wm_rect_t){dot.x + WM_PX(8), dot.y + WM_PX(8), WM_PX(16u), WM_PX(16u)},
                     WM_ICON_NOTIFICATIONS, th->text);
-                uint32_t item_max = card.w > 72u ? card.w - 72u : 0u;
-                wm_font_draw(&state->font, canvas, card.x + 56, card.y + 14,
+                uint32_t item_max = card.w > WM_PX(72u) ? card.w - WM_PX(72u) : 0u;
+                wm_font_draw(&state->font, canvas, card.x + WM_PX(56), card.y + WM_PX(14),
                              item->title, th->text, THEME_FONT_BODY,
                              item_max);
-                wm_font_draw(&state->font, canvas, card.x + 56,
-                             card.y + 14 + (int32_t)(THEME_FONT_BODY + 0.5f) + 6,
+                wm_font_draw(&state->font, canvas, card.x + WM_PX(56),
+                             card.y + WM_PX(14) + (int32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(6),
                              item->message, th->text_dim,
                              THEME_FONT_SMALL, item_max);
             }

@@ -31,6 +31,7 @@ bool wm_gpu_texture_upload(const wm_gpu_texture_t *t, wm_rect_t rect);
 void wm_gpu_texture_clear(const wm_gpu_texture_t *t, wm_rect_t rect);
 
 void wm_gpu_frame_begin(void);
+void wm_gpu_frame_view(float scale, float center_x, float center_y);
 void wm_gpu_frame_quad(const wm_gpu_texture_t *t, float x0, float y0,
                        float x1, float y1, uint32_t tex_w, uint32_t tex_h,
                        float alpha, bool force_opaque);
