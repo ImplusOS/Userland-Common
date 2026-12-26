@@ -10,7 +10,8 @@ APP_SRC := $(shell find $(SRC_DIR) -name '*.c')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
 WM_DIR := ../com.ImplusOS.windowmanager
-WM_SRC := Compositor/WM_Raster.c Compositor/WM_Damage.c Font/WM_Font.c \
+WM_SRC := Compositor/WM_Raster.c Compositor/WM_Damage.c \
+          Compositor/WM_GpuDevice.c Compositor/WM_Virgl.c Font/WM_Font.c \
           UI/WM_Icons.c Theme/WM_Theme.c
 WM_OBJS := $(WM_SRC:%.c=$(BUILD_DIR)/wm/%.o)
 APP_OBJS += $(WM_OBJS)

@@ -22,6 +22,7 @@
 #include "../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
 #include "Accounts.h"
+#include "Layers.h"
 
 #define WM_DIR          "/Userland/com.ImplusOS.windowmanager"
 #define WM_PATH         WM_DIR "/com.ImplusOS.windowmanager.ELF"
@@ -125,6 +126,7 @@ static uint32_t *g_fb;
 static uint32_t *g_scene;
 static uint32_t *g_wall;
 static uint32_t  g_w, g_h;
+static uint32_t  g_display_generation;
 
 static uint32_t *g_logo;
 static uint32_t  g_logo_w, g_logo_h;
@@ -397,23 +399,36 @@ static void build_shade(void)
                      color_alpha(0xFF000000u, DECOR_SHADOW_PCT), 255u);
 }
 
-static void draw_backdrop(wm_canvas_t *c)
+static void draw_wallpaper(wm_canvas_t *c)
 {
     wm_rect_t r = c->clip;
     if (!r.w || !r.h) return;
-    if (g_wall) {
-        for (uint32_t j = 0; j < r.h; ++j) {
-            size_t off = (size_t)(uint32_t)(r.y + (int32_t)j) * g_w + (uint32_t)r.x;
-            memcpy(g_scene + off, g_wall + off, (size_t)r.w * 4u);
-        }
-    } else {
+    if (!g_wall) {
         wm_canvas_fill(c, r, th()->bg);
+        return;
     }
-    wm_rect_t s = wm_rect_intersection(r, g_shade_box);
+    for (uint32_t j = 0; j < r.h; ++j) {
+        size_t y = (size_t)(uint32_t)(r.y + (int32_t)j);
+        memcpy(c->pixels + y * c->stride + (uint32_t)r.x,
+               g_wall + y * g_w + (uint32_t)r.x, (size_t)r.w * 4u);
+    }
+}
+
+static void draw_shadow(wm_canvas_t *c)
+{
+    if (!g_wt.shadow_size) return;
+    wm_canvas_shadow(c, L.frame, radius_for(L.frame, g_wt.corner_radius), WM_SHADOW_POPUP,
+                     color_alpha(0xFF000000u, DECOR_SHADOW_PCT), 255u);
+}
+
+static void draw_backdrop(wm_canvas_t *c)
+{
+    draw_wallpaper(c);
+    wm_rect_t s = wm_rect_intersection(c->clip, g_shade_box);
     if (!g_shade || !s.w || !s.h) return;
     for (uint32_t j = 0; j < s.h; ++j) {
         int32_t y = s.y + (int32_t)j;
-        memcpy(g_scene + (size_t)(uint32_t)y * g_w + (uint32_t)s.x,
+        memcpy(c->pixels + (size_t)(uint32_t)y * c->stride + (uint32_t)s.x,
                g_shade + (size_t)(uint32_t)(y - g_shade_box.y) * g_shade_box.w +
                    (uint32_t)(s.x - g_shade_box.x),
                (size_t)s.w * 4u);
@@ -673,23 +688,34 @@ static void draw_power_menu(wm_canvas_t *c)
     }
 }
 
-static void render_rect(wm_rect_t r)
+static void draw_window(wm_canvas_t *c)
+{
+    if (g.view == VIEW_SIGNIN) draw_signin(c);
+    else draw_create(c);
+}
+
+static void render_rect(uint32_t *pixels, wm_rect_t r)
 {
     wm_canvas_t c;
-    wm_canvas_init(&c, g_scene, g_w, g_h, g_w);
+    wm_canvas_init(&c, pixels, g_w, g_h, g_w);
     wm_canvas_set_clip(&c, r);
     draw_backdrop(&c);
-    if (g.view == VIEW_SIGNIN) draw_signin(&c);
-    else draw_create(&c);
+    draw_window(&c);
     draw_taskbar(&c);
     draw_power_menu(&c);
 }
 
 #define CURSOR_BOX 32
+#define CURSOR_PAD 2
+
+static void draw_cursor_layer(wm_canvas_t *c)
+{
+    wm_icon_draw_cursor(c, CURSOR_PAD, CURSOR_PAD, WM_CURSOR_DEFAULT, 0xFFFFFFFFu, 0xFF000000u);
+}
 
 static wm_rect_t cursor_rect(int32_t x, int32_t y)
 {
-    wm_rect_t r = { x - 2, y - 2, CURSOR_BOX, CURSOR_BOX };
+    wm_rect_t r = { x - CURSOR_PAD, y - CURSOR_PAD, CURSOR_BOX, CURSOR_BOX };
     return wm_rect_intersection(r, (wm_rect_t){ 0, 0, g_w, g_h });
 }
 
@@ -801,6 +827,32 @@ static void look_menu(menu_look_t *m)
     m->open = g.power_open;
 }
 
+static bool refresh_layers(const window_look_t *w, const taskbar_look_t *t,
+                           const menu_look_t *m)
+{
+    wm_rect_t screen = { 0, 0, g_w, g_h };
+    wm_rect_t cursor = { 0, 0, CURSOR_BOX, CURSOR_BOX };
+    if (!g_shown && (!layers_paint(LAYER_WALLPAPER, screen, draw_wallpaper) ||
+                     !layers_paint(LAYER_CURSOR, cursor, draw_cursor_layer)))
+        return false;
+    if (!g_shown || memcmp(&w->frame, &g_shown_window.frame, sizeof(w->frame)) != 0) {
+        if (!layers_paint(LAYER_SHADOW, shadow_box(L.frame), draw_shadow)) return false;
+    }
+    if (!g_shown || memcmp(w, &g_shown_window, sizeof(*w)) != 0) {
+        if (!layers_paint(LAYER_WINDOW, L.frame, draw_window)) return false;
+    }
+    if (!g_shown || memcmp(t, &g_shown_taskbar, sizeof(*t)) != 0) {
+        if (!layers_paint(LAYER_TASKBAR, L.dock, draw_taskbar)) return false;
+    }
+    if (!m->open) {
+        layers_hide(LAYER_MENU);
+    } else if (!g_shown || memcmp(m, &g_shown_menu, sizeof(*m)) != 0) {
+        if (!layers_paint(LAYER_MENU, shadow_box(L.menu), draw_power_menu)) return false;
+    }
+    layers_move(LAYER_CURSOR, g.mx - CURSOR_PAD, g.my - CURSOR_PAD);
+    return layers_present();
+}
+
 static void refresh(int32_t old_x, int32_t old_y)
 {
     layout();
@@ -812,6 +864,22 @@ static void refresh(int32_t old_x, int32_t old_y)
     look_window(&w);
     look_taskbar(&t);
     look_menu(&m);
+
+    if (layers_active()) {
+        if (refresh_layers(&w, &t, &m)) {
+            g_shown_window = w;
+            g_shown_taskbar = t;
+            g_shown_menu = m;
+            g_shown = true;
+            return;
+        }
+        layers_close();
+        g_shown = false;
+    }
+    if (!g_scene) {
+        g_scene = malloc((size_t)g_w * g_h * 4u);
+        if (!g_scene) return;
+    }
 
     wm_rect_t screen = { 0, 0, g_w, g_h };
     wm_region_t damage;
@@ -843,19 +911,30 @@ static void refresh(int32_t old_x, int32_t old_y)
     g_shown = true;
 
     if (damage.full) {
-        render_rect(screen);
+        render_rect(g_scene, screen);
         present_all();
     } else if (damage.count) {
-        for (uint32_t i = 0; i < damage.count; ++i) render_rect(damage.rects[i]);
+        for (uint32_t i = 0; i < damage.count; ++i) render_rect(g_scene, damage.rects[i]);
         present_rects(damage.rects, damage.count, old_x, old_y);
     } else if (old_x != g.mx || old_y != g.my) {
         present_rects(NULL, 0u, old_x, old_y);
     }
 }
 
+static void leave_gpu(void)
+{
+    if (!layers_active()) return;
+    build_shade();
+    render_rect(g_fb, (wm_rect_t){ 0, 0, g_w, g_h });
+    draw_cursor_fb();
+    layers_close();
+    g_shown = false;
+}
+
 static void start_session(const account_t *account)
 {
     accounts_begin_session(account, g_accounts, g_count);
+    leave_gpu();
 
     int32_t wm = process_spawn(WM_PATH);
     if (wm >= 0) process_set_priority(wm, 3);
@@ -1270,6 +1349,8 @@ static bool update_clock(void)
 
 static void load_wallpaper(void)
 {
+    free(g_wall);
+    g_wall = NULL;
     uint32_t iw = 0u, ih = 0u;
     uint32_t *img = wm_assets_load_png(WALLPAPER_PATH, &iw, &ih);
     if (!img) return;
@@ -1293,6 +1374,50 @@ static void load_wallpaper(void)
     free(img);
 }
 
+static bool open_display(void)
+{
+    display_topology_t topology;
+    memset(&topology, 0, sizeof(topology));
+    if (display_get_topology(&topology) >= 0) g_display_generation = topology.generation;
+    g_fb = (uint32_t *)sys_get_display_framebuffer();
+    g_w = get_display_width();
+    g_h = get_display_height();
+    return g_fb && g_w && g_h;
+}
+
+static void poll_display(void)
+{
+    static uint64_t last_ms;
+    uint64_t now = get_uptime_ms();
+    if (now - last_ms < 250u) return;
+    last_ms = now;
+
+    display_topology_t topology;
+    memset(&topology, 0, sizeof(topology));
+    if (display_get_topology(&topology) < 0 || !topology.width || !topology.height ||
+        (topology.generation == g_display_generation &&
+         topology.width == g_w && topology.height == g_h))
+        return;
+
+    uint32_t old_w = g_w, old_h = g_h;
+    layers_close();
+    if (!open_display()) {
+        g_display_generation = 0u;
+        g_w = old_w;
+        g_h = old_h;
+        return;
+    }
+    if (g_w != old_w || g_h != old_h) {
+        free(g_scene);
+        g_scene = NULL;
+        load_wallpaper();
+        if (g.mx >= (int32_t)g_w) g.mx = (int32_t)g_w - 1;
+        if (g.my >= (int32_t)g_h) g.my = (int32_t)g_h - 1;
+    }
+    g_shown = false;
+    (void)layers_open(g_w, g_h);
+}
+
 int _start(void);
 
 int _start(void)
@@ -1302,11 +1427,7 @@ int _start(void)
     (void)wm_theme_load(&g_wt, THEME_SHIPPED);
     (void)wm_theme_load(&g_wt, THEME_USER);
 
-    g_fb = (uint32_t *)sys_get_display_framebuffer();
-    g_w = get_display_width();
-    g_h = get_display_height();
-    g_scene = (g_fb && g_w && g_h) ? malloc((size_t)g_w * g_h * 4u) : NULL;
-    if (!g_scene) {
+    if (!open_display()) {
         for (;;) sleep_ms(1000);
     }
 
@@ -1326,8 +1447,10 @@ int _start(void)
     g.sel = g_count ? 0 : -1;
     if (g_count) show_signin();
     else show_create();
+    (void)layers_open(g_w, g_h);
 
     for (;;) {
+        poll_display();
         int32_t old_x = g.mx, old_y = g.my;
 
         input_keyboard_event_t ev;
