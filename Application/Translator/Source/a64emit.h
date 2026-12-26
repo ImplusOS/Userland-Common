@@ -336,6 +336,11 @@ static inline void a64_csetm(a64_t *a, bool sf, unsigned rd, unsigned cond)
     a64_csel_op(a, sf, 2, rd, A64_ZR, A64_ZR, cond ^ 1u);
 }
 
+static inline void a64_cmp_sxtw(a64_t *a, unsigned rn, unsigned rm)
+{
+    a64_put(a, 0xEB20C01Fu | (rm << 16) | (rn << 5));
+}
+
 static inline void a64_ccmp(a64_t *a, bool sf, unsigned rn, unsigned rm, unsigned nzcv, unsigned cond)
 {
     a64_put(a, a64_sf(sf) | 0x7A400000u | (rm << 16) | (cond << 12) | (rn << 5) | nzcv);

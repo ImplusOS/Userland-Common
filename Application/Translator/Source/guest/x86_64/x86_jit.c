@@ -3130,11 +3130,16 @@ static void e_sse_native(jx_t *x, const ji_t *d)
         const bool dbl = pf == 2u;
         sse_src(x, d, 0, dbl ? 8u : 4u);
         if (op == 0x2Du) a64_frintx(A, dbl, 0, 0);
-        a64_fcvtzs(A, dbl, w64, S0, 0);
-
+        
+        a64_fcvtzs(A, dbl, true, S0, 0);
         mov_imm(x, S1, w64 ? 0x8000000000000000ULL : 0x80000000ULL);
-        a64_addsub_imm(A, w64, false, true, ZR, S0, 1, false);
-        a64_csel(A, w64, S0, S1, S0, A64_VS);
+        if (w64) {
+            a64_addsub_imm(A, true, false, true, ZR, S0, 1, false);
+            a64_csel(A, true, S0, S1, S0, A64_VS);
+        } else {
+            a64_cmp_sxtw(A, S0, S0);
+            a64_csel(A, false, S0, S0, S1, A64_EQ);
+        }
         a64_fcmp(A, dbl, 0, 0);
         a64_csel(A, w64, HR[G], S1, S0, A64_VS);
         break;

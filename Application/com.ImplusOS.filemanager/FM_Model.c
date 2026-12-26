@@ -160,7 +160,7 @@ static const ext_info_t k_ext[] = {
     { ".pptx", KIND_DOCUMENT, "PowerPoint プレゼンテーション" },
     { ".ttf",  KIND_FILE, "TrueType フォント ファイル" },
     { ".otf",  KIND_FILE, "OpenType フォント ファイル" },
-    { ".crdownload", KIND_FILE, "ダウンロード中のファイル" },
+    { ".crdownload", KIND_FILE, "Chromium系ブラウザ ダウンロード中のファイル" },
     { ".part", KIND_FILE, "ダウンロード中のファイル" },
 };
 
