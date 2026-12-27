@@ -1769,6 +1769,18 @@ int32_t volume_format(uint32_t id, const char *fs_type, const char *label)
 
 #define SYSCALL_FIREWALL_GET 292ULL
 #define SYSCALL_FIREWALL_SET 293ULL
+#define SYSCALL_SYSTEM_SLEEP 294ULL
+#define SYSCALL_DISPLAY_POWER 295ULL
+
+int32_t system_sleep(void)
+{
+    return (int32_t)syscall0(SYSCALL_SYSTEM_SLEEP);
+}
+
+int32_t display_set_power(bool on)
+{
+    return (int32_t)syscall1(SYSCALL_DISPLAY_POWER, on ? 1u : 0u);
+}
 
 int32_t firewall_get(firewall_state_t *out)
 {

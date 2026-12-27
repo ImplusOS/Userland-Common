@@ -12,6 +12,7 @@
 #include "../IME/WM_Ime.h"
 #include "../Input/WM_Input.h"
 #include "../Lock/WM_Lock.h"
+#include "WM_Power.h"
 #include "../Shot/WM_Screenshot.h"
 #include "../IPC/WM_IPC.h"
 #include "../SceneGraph/WM_Node.h"
@@ -168,6 +169,7 @@ void wm_service_init(wm_state_t *state)
     wm_compositor_damage_all(state);
     state->compositor.next_frame_ms = get_uptime_ms();
     wm_lock_input_seen(state);
+    wm_power_input_seen(state);
 
     if (window_register_service() != 0) {
         state->running = false;
@@ -255,6 +257,8 @@ void wm_service_main_loop(void)
 
         if (wm_ime_poll(&g_wm_state, now_ms)) did_work = true;
         if (wm_lock_poll(&g_wm_state, now_ms)) did_work = true;
+        if (wm_power_poll(&g_wm_state, now_ms, wm_compositor_has_pending_frame(&g_wm_state)))
+            did_work = true;
         if (wm_screenshot_poll(&g_wm_state)) did_work = true;
 
         wm_taskbar_poll_ntp(&g_wm_state);

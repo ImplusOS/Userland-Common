@@ -26,6 +26,10 @@
 #define TB_BTN_GAP       WM_PX(4)
 #define TB_TRAY_ICON_W   WM_PX(34u)
 #define TB_NOTIF_W       WM_PX(34u)
+#define TB_BATTERY_W     WM_PX(66u)
+#define TB_BATTERY_ICON_W WM_PX(20u)
+#define TB_BATTERY_ICON_H WM_PX(11u)
+#define TB_BATTERY_LOW   10u
 #define TB_CLOCK_W       WM_PX(96u)
 #define TB_CLOCK_PAD     WM_PX(8)
 #define TB_CLOCK_MARGIN  WM_PX(6)
@@ -233,11 +237,16 @@ wm_rect_t wm_taskbar_rect(const wm_state_t *state)
     };
 }
 
+static int32_t battery_x(const wm_state_t *state, wm_rect_t dock)
+{
+    const int32_t clock_x = (int32_t)dock.w - (int32_t)clock_slot_width(state) -
+                            TB_CLOCK_MARGIN;
+    return clock_x - (state->power.has_battery ? (int32_t)TB_BATTERY_W : 0);
+}
+
 static int32_t tray_left_x(const wm_state_t *state, wm_rect_t dock)
 {
-    int32_t clock_x = (int32_t)dock.w - (int32_t)clock_slot_width(state) -
-                      TB_CLOCK_MARGIN;
-    return clock_x - 3 * (int32_t)TB_TRAY_ICON_W;
+    return battery_x(state, dock) - 3 * (int32_t)TB_TRAY_ICON_W;
 }
 
 static int32_t notif_x(const wm_state_t *state, wm_rect_t dock)
@@ -347,6 +356,33 @@ static void tray_icon(wm_state_t *state, wm_canvas_t *canvas, int32_t x,
                     btn.y + (int32_t)(btn.h - TB_ICON_SZ) / 2,
                     TB_ICON_SZ, TB_ICON_SZ},
         kind, tint);
+}
+
+static void draw_battery(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock)
+{
+    if (!state->power.has_battery) return;
+    const theme_t *th = &state->theme.color;
+    const power_battery_t *battery = &state->power.battery;
+    const wm_rect_t body = {battery_x(state, dock) + WM_PX(4),
+                            dock.y + (int32_t)(dock.h - TB_BATTERY_ICON_H) / 2,
+                            TB_BATTERY_ICON_W, TB_BATTERY_ICON_H};
+    const uint32_t line = WM_PX(1u);
+    const uint32_t inset = line * 2u;
+    const uint32_t color = battery->charging ? th->accent
+                         : battery->percent <= TB_BATTERY_LOW ? th->danger : th->text_dim;
+    wm_canvas_stroke_rounded(canvas, body, WM_PX(2u), line, th->text_dim);
+    wm_canvas_fill(canvas, (wm_rect_t){body.x + (int32_t)body.w, body.y + (int32_t)body.h / 3,
+                                       WM_PX(2u), body.h / 3u + 1u}, th->text_dim);
+    const uint32_t width = ((body.w - inset * 2u) * battery->percent + 99u) / 100u;
+    if (width != 0u) {
+        wm_canvas_fill(canvas, (wm_rect_t){body.x + (int32_t)inset, body.y + (int32_t)inset,
+                                           width, body.h - inset * 2u}, color);
+    }
+    char text[8];
+    snprintf(text, sizeof(text), "%u%%", (unsigned)battery->percent);
+    wm_font_draw(&state->font, canvas, body.x + (int32_t)body.w + WM_PX(5),
+                 dock.y + ((int32_t)dock.h - (int32_t)TB_CLOCK_FONT) / 2, text, th->text,
+                 TB_CLOCK_FONT, TB_BATTERY_W);
 }
 
 static void draw_pager(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock, uint32_t plate)
@@ -482,6 +518,7 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
                   state->settings.muted || state->settings.volume == 0u
                       ? WM_ICON_VOLUME_MUTE : WM_ICON_VOLUME,
                   state->tray_panel.open == WM_TRAY_PANEL_SOUND, false);
+        draw_battery(state, canvas, dock);
     }
 
     if (state->clock_text[0]) {

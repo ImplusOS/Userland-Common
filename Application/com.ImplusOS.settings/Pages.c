@@ -8,6 +8,7 @@
 #include "Audio.h"
 #include "File.h"
 #include "Graphics.h"
+#include "Power.h"
 #include "Process.h"
 #include "Session.h"
 #include "SystemInfo.h"
@@ -58,6 +59,7 @@ const char *page_title(page_id_t page)
     static const char *const titles[PAGE_COUNT] = {
         "ディスプレイ", "外観", "サウンド", "キーボードと入力",
         "日付と時刻", "アクセシビリティ", "アカウント", "ネットワーク", "ストレージ",
+        "電源",
         "このコンピューター",
     };
     return TR(titles[page]);
@@ -489,6 +491,45 @@ static void draw_accounts(void)
     row_button("", TR("追加"), add_account, 0);
 }
 
+static void choose_display_off(int32_t minutes)
+{
+    g_settings.display_off_minutes = (uint32_t)minutes;
+    settings_changed();
+}
+
+static void choose_power_button(int32_t index)
+{
+    g_settings.power_button = (settings_power_button_t)index;
+    settings_changed();
+}
+
+static void draw_power(void)
+{
+    power_battery_t battery;
+    if (power_battery_read(&battery)) {
+        char text[64];
+        snprintf(text, sizeof(text), battery.charging      ? TR("%u%% (充電中)")
+                                     : battery.discharging ? TR("%u%% (バッテリーで動作中)")
+                                                           : "%u%%",
+                 (unsigned)battery.percent);
+        row_text(TR("バッテリー"), text);
+    }
+    row_heading(TR("画面を消すまでの時間"));
+    static const struct { uint32_t minutes; const char *label; } waits[] = {
+        {0u, "しない"}, {1u, "1 分後"}, {5u, "5 分後"}, {15u, "15 分後"}, {60u, "1 時間後"},
+    };
+    for (uint32_t i = 0u; i < sizeof(waits) / sizeof(waits[0]); ++i) {
+        row_choice(TR(waits[i].label), NULL, g_settings.display_off_minutes == waits[i].minutes,
+                   choose_display_off, (int32_t)waits[i].minutes);
+    }
+    row_heading(TR("電源ボタンを押したとき"));
+    static const char *const actions[] = {"電源を切る", "スリープ", "何もしない"};
+    for (int32_t i = 0; i < (int32_t)(sizeof(actions) / sizeof(actions[0])); ++i) {
+        row_choice(TR(actions[i]), NULL, (int32_t)g_settings.power_button == i,
+                   choose_power_button, i);
+    }
+}
+
 static void draw_about(void)
 {
     char text[128];
@@ -530,7 +571,8 @@ void page_draw(page_id_t page)
 {
     static void (*const draw[PAGE_COUNT])(void) = {
         draw_display, draw_look, draw_sound, draw_input, draw_time, draw_access,
-        draw_accounts, network_draw, storage_draw, draw_about,
+        draw_accounts, network_draw, storage_draw, draw_power,
+        draw_about,
     };
     draw[page]();
 }

@@ -7,6 +7,7 @@
 #include "../SceneGraph/WM_Node.h"
 #include "../Animation/WM_Animation.h"
 #include "../Lock/WM_Lock.h"
+#include "../Core/WM_Power.h"
 #include "../Shot/WM_Screenshot.h"
 #include "WM_StickyKeys.h"
 #include "../SceneGraph/WM_Workspace.h"
@@ -319,7 +320,8 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
         (const input_keyboard_event_t *)(message->data + sizeof(wm_msg_header_t));
 
     wm_lock_input_seen(state);
-    if (handle_media_key(state, event)) return;
+    wm_power_input_seen(state);
+    if (wm_power_key(state, event) || handle_media_key(state, event)) return;
     if (wm_lock_active(state)) {
         if (event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA) {
             state->meta_down = event->pressed != 0u;
@@ -787,6 +789,12 @@ static bool handle_launcher_click(wm_state_t *state)
     if (action.kind == WM_LAUNCHER_ACTION_REBOOT)  { system_reboot();   return true; }
     if (action.kind == WM_LAUNCHER_ACTION_SHUTDOWN) { system_shutdown(); return true; }
     if (action.kind == WM_LAUNCHER_ACTION_SIGN_OUT) { state->running = false; return true; }
+    if (action.kind == WM_LAUNCHER_ACTION_SLEEP) {
+        state->launcher_open = false;
+        damage_ui(state);
+        wm_power_suspend(state);
+        return true;
+    }
     if (action.kind == WM_LAUNCHER_ACTION_LOCK) {
         damage_ui(state);
         (void)wm_lock_engage(state);
@@ -904,6 +912,7 @@ static void handle_mouse_event(wm_state_t *state,
     if (buttons == 0u && previous != 0u) state->input.sticky_click = true;
 
     wm_lock_input_seen(state);
+    wm_power_input_seen(state);
     if (wm_lock_active(state)) {
         state->scene.cursor_style = WM_CURSOR_DEFAULT;
         if (left_down) wm_lock_press(state, x, y);

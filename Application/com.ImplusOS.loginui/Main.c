@@ -1583,6 +1583,25 @@ static void poll_display(void)
     (void)layers_open(g_w, g_h);
 }
 
+static bool on_power_key(uint16_t code)
+{
+    switch (code) {
+    case KEY_POWER:
+        system_shutdown();
+        return true;
+    case KEY_SLEEP:
+    case KEY_LID_CLOSED:
+        (void)system_sleep();
+        return true;
+    case KEY_WAKEUP:
+    case KEY_LID_OPENED:
+        g_shown = false;
+        return true;
+    default:
+        return false;
+    }
+}
+
 int _start(void);
 
 int _start(void)
@@ -1631,7 +1650,7 @@ int _start(void)
                 continue;
             }
             if (!key_edge(ev.keycode, true)) continue;
-            on_key(&ev);
+            if (!on_power_key(ev.keycode)) on_key(&ev);
         }
         (void)poll_mouse();
         (void)update_clock();

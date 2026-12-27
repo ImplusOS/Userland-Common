@@ -17,6 +17,11 @@ static wm_rect_t screen_bounds(const wm_state_t *state)
                        state->compositor.framebuffer_height};
 }
 
+static uint64_t shown_for_ms(const wm_notification_t *notification, uint64_t now_ms)
+{
+    return now_ms > notification->start_ms ? now_ms - notification->start_ms : 0u;
+}
+
 static wm_rect_t notification_area(const wm_state_t *state)
 {
     uint32_t active = 0u;
@@ -130,7 +135,7 @@ bool wm_notification_tick(wm_state_t *state, uint64_t now_ms)
     for (uint32_t i = 0; i < WM_MAX_NOTIFICATIONS; ++i) {
         wm_notification_t *notification = &state->notifications[i];
         if (!notification->active) continue;
-        uint64_t elapsed = now_ms - notification->start_ms;
+        uint64_t elapsed = shown_for_ms(notification, now_ms);
         if (elapsed >= notification->duration_ms) {
             notification->active = false;
             damage_notifications(state);
@@ -262,7 +267,7 @@ static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
     for (uint32_t i = 0; i < WM_MAX_NOTIFICATIONS; ++i) {
         wm_notification_t *notification = &state->notifications[i];
         if (!notification->active) continue;
-        uint64_t elapsed = now_ms - notification->start_ms;
+        uint64_t elapsed = shown_for_ms(notification, now_ms);
         float alpha = 1.0f;
         float offset = 0.0f;
         if (elapsed < 220u) {

@@ -50,6 +50,7 @@ COMMON_OBJS := $(COMMON_LIBS_DIR)/Syscalls.o \
                $(COMMON_LIBS_DIR)/API/Language.o \
                $(COMMON_LIBS_DIR)/API/Broker.o \
                $(COMMON_LIBS_DIR)/API/Firewall.o \
+               $(COMMON_LIBS_DIR)/API/Power.o \
                $(COMMON_LIBS_DIR)/API/Png.o \
                $(COMMON_LIBS_DIR)/API/TimeZone.o \
                $(COMMON_LIBS_DIR)/API/Keymap.o \

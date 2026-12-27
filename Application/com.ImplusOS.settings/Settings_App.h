@@ -21,6 +21,7 @@ typedef enum {
     PAGE_ACCOUNTS,
     PAGE_NETWORK,
     PAGE_STORAGE,
+    PAGE_POWER,
     PAGE_ABOUT,
     PAGE_COUNT
 } page_id_t;

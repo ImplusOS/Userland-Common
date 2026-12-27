@@ -4,6 +4,7 @@
 
 void wm_lock_input_seen(wm_state_t *state);
 
+bool wm_lock_possible(void);
 bool wm_lock_engage(wm_state_t *state);
 bool wm_lock_active(const wm_state_t *state);
 

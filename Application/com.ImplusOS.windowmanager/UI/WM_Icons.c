@@ -34,6 +34,7 @@ static const char *const k_icon_file[] = {
     [WM_ICON_MEMORY]        = "memory",
     [WM_ICON_LOCK]          = "lock",
     [WM_ICON_LOGOUT]        = "logout",
+    [WM_ICON_SLEEP]         = "bedtime",
 };
 #define ICON_COUNT ((int)(sizeof(k_icon_file) / sizeof(k_icon_file[0])))
 

@@ -89,19 +89,30 @@ bool wm_lock_active(const wm_state_t *state)
     return state->lock.active;
 }
 
+static bool has_password(const session_t *session)
+{
+    account_t accounts[ACCOUNTS_MAX];
+    const uint32_t count = accounts_list(accounts, ACCOUNTS_MAX);
+    bool known = false;
+    for (uint32_t i = 0u; i < count && !known; ++i) {
+        known = strcmp(accounts[i].name, session->user) == 0;
+    }
+    return known;
+}
+
+bool wm_lock_possible(void)
+{
+    session_t session;
+    return session_get(&session) && has_password(&session);
+}
+
 bool wm_lock_engage(wm_state_t *state)
 {
     wm_lock_t *lock = &state->lock;
     if (lock->active) return true;
     session_t session;
-    account_t accounts[ACCOUNTS_MAX];
     if (!session_get(&session)) return false;
-    const uint32_t count = accounts_list(accounts, ACCOUNTS_MAX);
-    bool known = false;
-    for (uint32_t i = 0u; i < count && !known; ++i) {
-        known = strcmp(accounts[i].name, session.user) == 0;
-    }
-    if (!known) {
+    if (!has_password(&session)) {
         wm_notification_add(state, TR("画面のロック"), TR("このユーザーにはパスワードがありません。"));
         return false;
     }

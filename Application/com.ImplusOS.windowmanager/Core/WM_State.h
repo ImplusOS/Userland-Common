@@ -13,6 +13,7 @@
 #include "../../../API/Source/Theme.h"
 #include "../Theme/WM_Scale.h"
 #include "../../../API/Source/Settings.h"
+#include "../../../API/Source/Power.h"
 
 #define WM_MAX_WINDOWS                 128u
 #define WM_MAX_INPUT_SUBSCRIPTIONS     32u
@@ -440,6 +441,17 @@ typedef struct {
 } wm_lock_t;
 
 typedef struct {
+    bool            display_off;
+    bool            sleep_asked;
+    bool            has_battery;
+    bool            low_told;
+    power_battery_t battery;
+    uint64_t        sleep_asked_ms;
+    uint64_t        battery_read_ms;
+    uint64_t        last_input_ms;
+} wm_power_t;
+
+typedef struct {
     bool shown;
     bool active;
     uint64_t start_ms;
@@ -492,6 +504,7 @@ typedef struct {
     desktop_settings_t settings;
     wm_ime_t ime;
     wm_lock_t lock;
+    wm_power_t power;
     uint32_t zoom;
     bool meta_down;
     bool meta_alone;

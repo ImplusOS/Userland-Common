@@ -267,6 +267,7 @@ static const struct {
 } SM_SESSION_BUTTONS[] = {
     {WM_LAUNCHER_ACTION_SHUTDOWN, WM_ICON_POWER},
     {WM_LAUNCHER_ACTION_REBOOT, WM_ICON_RESTART},
+    {WM_LAUNCHER_ACTION_SLEEP, WM_ICON_SLEEP},
     {WM_LAUNCHER_ACTION_SIGN_OUT, WM_ICON_LOGOUT},
     {WM_LAUNCHER_ACTION_LOCK, WM_ICON_LOCK},
 };
@@ -496,7 +497,7 @@ list_done:
                      avatar.x + (int32_t)avatar.w + WM_PX(12),
                      avatar.y + (int32_t)(avatar.h - (uint32_t)THEME_FONT_BODY) / 2,
                      sm_session_user(), th->text, THEME_FONT_BODY,
-                     menu.w > WM_PX(260u) ? menu.w - WM_PX(260u) : 0u);
+                     menu.w > WM_PX(304u) ? menu.w - WM_PX(304u) : 0u);
 
         for (uint32_t i = 0u; i < SM_SESSION_BUTTON_COUNT; ++i) {
             const wm_rect_t b = sm_session_button_rect(menu, i);
