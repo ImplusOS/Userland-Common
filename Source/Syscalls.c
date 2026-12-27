@@ -1729,6 +1729,11 @@ int32_t file_set_owner(const char *path, uint32_t uid, uint32_t gid, uint32_t mo
 #define VOLUME_CONTROL_LOCK    6ULL
 #define VOLUME_CONTROL_ENCLOSING 7ULL
 #define VOLUME_CONTROL_MAKE_ROOT 8ULL
+#define VOLUME_CONTROL_SNAPSHOT 9ULL
+#define VOLUME_CONTROL_SNAPSHOT_REMOVE 10ULL
+#define VOLUME_CONTROL_SNAPSHOT_RESTORE 11ULL
+#define VOLUME_CONTROL_SNAPSHOT_ORIGIN 12ULL
+#define VOLUME_CONTROL_MAKE_GROUP 13ULL
 
 int32_t volume_list(volume_info_t *out, uint32_t max)
 {
@@ -1766,6 +1771,36 @@ int32_t volume_make_root(uint32_t id)
 {
     return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_MAKE_ROOT, (uint64_t)id, 0u,
                              0u);
+}
+
+int32_t volume_snapshot(uint32_t id, const char *name)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_SNAPSHOT, (uint64_t)id,
+                             (uint64_t)(uintptr_t)name, 0u);
+}
+
+int32_t volume_snapshot_remove(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_SNAPSHOT_REMOVE, (uint64_t)id,
+                             0u, 0u);
+}
+
+int32_t volume_snapshot_restore(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_SNAPSHOT_RESTORE, (uint64_t)id,
+                             0u, 0u);
+}
+
+int32_t volume_snapshot_origin(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_SNAPSHOT_ORIGIN, (uint64_t)id,
+                             0u, 0u);
+}
+
+int32_t volume_make_group(uint32_t id, uint32_t kept_percent)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_MAKE_GROUP, (uint64_t)id,
+                             (uint64_t)kept_percent, 0u);
 }
 
 int32_t volume_format(uint32_t id, const char *fs_type, const char *label)

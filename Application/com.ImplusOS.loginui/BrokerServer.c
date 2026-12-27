@@ -15,6 +15,7 @@
 #include "Process.h"
 #include "RemoteLogin.h"
 #include "Settings.h"
+#include "Snapshots.h"
 #include "StorageServer.h"
 #include "../../API/Source/Socket.h"
 
@@ -131,6 +132,10 @@ static broker_result_t change_storage(const account_t *signed_in, const broker_r
     case BROKER_PARTITION_ADD:
         return storage_add_partition(request->target, request->megabytes, request->fs_type,
                                      request->label);
+    case BROKER_SNAPSHOT_REMOVE:
+        return snapshots_remove(request->target);
+    case BROKER_SNAPSHOT_RESTORE:
+        return snapshots_restore(request->target);
     default:
         return storage_remove_partition(request->target);
     }
@@ -206,12 +211,16 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
                                      request->operation == BROKER_VOLUME_AUTO_ON);
     case BROKER_VOLUME_CHECK:
         return storage_check(request->target);
+    case BROKER_SNAPSHOT_ADD:
+        return snapshots_add(request->target);
     case BROKER_VOLUME_EJECT:
         return storage_eject(request->target);
     case BROKER_VOLUME_FORMAT:
     case BROKER_DISK_ERASE:
     case BROKER_PARTITION_ADD:
     case BROKER_PARTITION_REMOVE:
+    case BROKER_SNAPSHOT_REMOVE:
+    case BROKER_SNAPSHOT_RESTORE:
         return change_storage(signed_in, request);
     case BROKER_FIREWALL_SWITCH:
     case BROKER_FIREWALL_ALLOW:

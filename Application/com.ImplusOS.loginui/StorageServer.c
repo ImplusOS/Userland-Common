@@ -7,6 +7,7 @@
 #include "DiskTable.h"
 #include "File.h"
 #include "Process.h"
+#include "Snapshots.h"
 #include "Volume.h"
 #include "../../API/Source/Socket.h"
 
@@ -118,16 +119,25 @@ static job_t *free_job(void)
     return NULL;
 }
 
+broker_result_t storage_follow(int32_t pid, uint32_t volume, bool mount_after)
+{
+    job_t *job = free_job();
+    if (pid <= 0) return BROKER_FAILED;
+    if (job == NULL) {
+        (void)process_kill(pid);
+        return BROKER_BUSY;
+    }
+    *job = (job_t){.pid = pid, .reply_fd = g_reply_fd, .volume = volume, .uid = g_uid,
+                   .after = mount_after ? AFTER_MOUNT : AFTER_NOTHING, .key_fd = -1};
+    return BROKER_WORKING;
+}
+
 static broker_result_t start_job(const char *task, const volume_info_t *volume,
                                  const char *fs_type, const char *label, bool mount_after)
 {
-    job_t *job = free_job();
-    if (job == NULL) return BROKER_BUSY;
-    const int32_t pid = start_tool(task, volume, fs_type, label, g_no_stdio);
-    if (pid <= 0) return BROKER_FAILED;
-    *job = (job_t){.pid = pid, .reply_fd = g_reply_fd, .volume = volume->id, .uid = g_uid,
-                   .after = mount_after ? AFTER_MOUNT : AFTER_NOTHING, .key_fd = -1};
-    return BROKER_WORKING;
+    if (free_job() == NULL) return BROKER_BUSY;
+    return storage_follow(start_tool(task, volume, fs_type, label, g_no_stdio), volume->id,
+                          mount_after);
 }
 
 static broker_result_t start_key_job(const char *task, const volume_info_t *volume,
@@ -169,7 +179,7 @@ static bool is_worked_on(uint32_t id)
     return found;
 }
 
-static bool find(uint32_t id, volume_info_t *out)
+bool storage_find(uint32_t id, volume_info_t *out)
 {
     volume_info_t *list = malloc(sizeof(*list) * VOLUME_LIST_MAX);
     bool found = false;
@@ -185,7 +195,7 @@ static bool find(uint32_t id, volume_info_t *out)
 broker_result_t storage_mount(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume) || (volume.flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u) {
+    if (!storage_find(id, &volume) || (volume.flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u) {
         return BROKER_FAILED;
     }
     if ((volume.flags & VOLUME_FLAG_MOUNTED) != 0u) return BROKER_DONE;
@@ -197,7 +207,7 @@ broker_result_t storage_mount(uint32_t id)
 static broker_result_t unmount(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume)) return BROKER_FAILED;
+    if (!storage_find(id, &volume)) return BROKER_FAILED;
     if (is_worked_on(id)) return BROKER_BUSY;
     if ((volume.flags & VOLUME_FLAG_MOUNTED) == 0u) return BROKER_DONE;
     return (volume.flags & VOLUME_FLAG_FOREIGN) != 0u ? run_tool("eject", &volume)
@@ -236,7 +246,7 @@ static broker_result_t close_encrypted(const volume_info_t *encrypted)
 broker_result_t storage_eject(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume)) return BROKER_FAILED;
+    if (!storage_find(id, &volume)) return BROKER_FAILED;
     if ((volume.flags & VOLUME_FLAG_UNLOCKED) != 0u) return close_encrypted(&volume);
     const broker_result_t result = unmount(id);
     if (result == BROKER_DONE) {
@@ -245,11 +255,11 @@ broker_result_t storage_eject(uint32_t id)
     return result;
 }
 
-static broker_result_t release(uint32_t id)
+broker_result_t storage_release(uint32_t id)
 {
     volume_info_t volume;
     const uint32_t kept = VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI;
-    if (!find(id, &volume) || (volume.flags & kept) != 0u) return BROKER_FAILED;
+    if (!storage_find(id, &volume) || (volume.flags & kept) != 0u) return BROKER_FAILED;
     return (volume.flags & VOLUME_FLAG_UNLOCKED) != 0u ? close_encrypted(&volume) : unmount(id);
 }
 
@@ -265,7 +275,7 @@ static broker_result_t release_disk(uint32_t disk)
         }
     }
     for (int32_t i = 0; i < count && result == BROKER_DONE; ++i) {
-        if (list[i].disk == disk) result = release(list[i].id);
+        if (list[i].disk == disk) result = storage_release(list[i].id);
     }
     free(list);
     return result;
@@ -274,15 +284,16 @@ static broker_result_t release_disk(uint32_t disk)
 broker_result_t storage_format(uint32_t id, const char *fs_type, const char *label)
 {
     volume_info_t volume;
-    const broker_result_t released = release(id);
+    const broker_result_t released = storage_release(id);
     if (released != BROKER_DONE) return released;
-    if (!find(id, &volume)) return BROKER_FAILED;
+    if (!storage_find(id, &volume)) return BROKER_FAILED;
     if ((volume.flags & VOLUME_FLAG_WHOLE_DISK) == 0u) {
         (void)disk_table_mark_data(volume.disk, volume.first_sector);
     }
     if (strcmp(fs_type, VOLUME_ENCRYPTED) == 0) {
         return start_key_job("encrypt", &volume, label, AFTER_UNLOCK_AND_FORMAT);
     }
+    if (strcmp(fs_type, VOLUME_WITH_SNAPSHOTS) == 0) return snapshots_format(id, label);
     if (strcmp(fs_type, "ntfs") == 0 || strcmp(fs_type, "ext4") == 0) {
         return start_job("format", &volume, fs_type, label, true);
     }
@@ -293,7 +304,7 @@ broker_result_t storage_format(uint32_t id, const char *fs_type, const char *lab
 broker_result_t storage_unlock(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume) || (volume.flags & VOLUME_FLAG_NEEDS_KEY) == 0u) return BROKER_FAILED;
+    if (!storage_find(id, &volume) || (volume.flags & VOLUME_FLAG_NEEDS_KEY) == 0u) return BROKER_FAILED;
     if ((volume.flags & VOLUME_FLAG_UNLOCKED) != 0u) return BROKER_DONE;
     if (is_worked_on(id)) return BROKER_BUSY;
     return start_key_job("unlock", &volume, volume.label, AFTER_UNLOCK);
@@ -302,9 +313,9 @@ broker_result_t storage_unlock(uint32_t id)
 broker_result_t storage_check(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume)) return BROKER_FAILED;
+    if (!storage_find(id, &volume)) return BROKER_FAILED;
     const bool mounted = (volume.flags & VOLUME_FLAG_MOUNTED) != 0u;
-    const broker_result_t released = release(id);
+    const broker_result_t released = storage_release(id);
     if (released != BROKER_DONE) return released;
     return start_job("check", &volume, volume.fs_type, volume.label, mounted);
 }
@@ -351,10 +362,10 @@ broker_result_t storage_add_partition(uint32_t disk, uint64_t megabytes, const c
 broker_result_t storage_remove_partition(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume) || (volume.flags & VOLUME_FLAG_WHOLE_DISK) != 0u) {
+    if (!storage_find(id, &volume) || (volume.flags & VOLUME_FLAG_WHOLE_DISK) != 0u) {
         return BROKER_FAILED;
     }
-    const broker_result_t released = release(id);
+    const broker_result_t released = storage_release(id);
     if (released != BROKER_DONE) return released;
     const bool removed = disk_table_remove(volume.disk, volume.first_sector);
     return volume_rescan(MOUNT_FOUND) >= 0 && removed ? BROKER_DONE : BROKER_FAILED;
@@ -412,15 +423,14 @@ static bool read_key(int32_t fd, volume_key_t *out)
     return good;
 }
 
-static broker_result_t format_inside(const job_t *done, uint32_t disk)
+broker_result_t storage_format_disk(uint32_t disk, const char *fs_type, const char *label)
 {
     volume_info_t *list = malloc(sizeof(*list) * VOLUME_LIST_MAX);
     const int32_t count = list != NULL ? volume_list(list, VOLUME_LIST_MAX) : 0;
     broker_result_t result = BROKER_FAILED;
-    g_reply_fd = done->reply_fd;
     for (int32_t i = 0; i < count; ++i) {
         if (list[i].disk == disk) {
-            result = start_job("format", &list[i], ENCRYPTED_TYPE, done->label, true);
+            result = start_job("format", &list[i], fs_type, label, true);
         }
     }
     free(list);
@@ -452,8 +462,10 @@ static broker_result_t use_key(const job_t *done, broker_result_t result)
         const int32_t disk = good ? volume_unlock(done->volume, &key) : -1;
         result = answer(disk);
         if (disk >= 0) {
+            g_reply_fd = done->reply_fd;
             result = done->after == AFTER_UNLOCK_AND_FORMAT
-                         ? format_inside(done, (uint32_t)disk) : mount_new(before, count);
+                         ? storage_format_disk((uint32_t)disk, ENCRYPTED_TYPE, done->label)
+                         : mount_new(before, count);
         }
     }
     wipe(&key, sizeof(key));

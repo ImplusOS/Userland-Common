@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "Desks.h"
+#include "Snapshots.h"
 #include "RemoteLogin.h"
 #include "Language.h"
 #include "File.h"
@@ -1554,7 +1555,8 @@ int _start(void);
 int _start(void)
 {
     char argument[64] = {0};
-    if (process_get_launch_argument(argument, sizeof(argument)) >= 0 && desks_clean_as(argument)) {
+    if (process_get_launch_argument(argument, sizeof(argument)) >= 0 &&
+        (desks_clean_as(argument) || snapshots_restore_as(argument))) {
         process_exit(0);
     }
     (void)settings_load_machine(&g_machine);

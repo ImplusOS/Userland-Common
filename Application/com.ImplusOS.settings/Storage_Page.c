@@ -67,6 +67,8 @@ static const struct {
     {"fat32", "FAT32", "古い機器でも使えます。1 つのファイルは 4 GB までです"},
     {"ntfs", "NTFS", "Windows 用の形式です"},
     {"ext4", "ext4", "Linux 用の形式です。ファイルの持ち主と権限を保存できます"},
+    {VOLUME_WITH_SNAPSHOTS, "スナップショットを使える ext4",
+     "後からその時点の状態へ戻せます (LVM)。容量の 20% を空けておきます"},
     {VOLUME_ENCRYPTED, "暗号化した ext4", "中身を暗号化します (LUKS)。Linux でも開けます"},
 };
 
@@ -177,6 +179,9 @@ static void report(broker_result_t result, const char *done)
     case BROKER_BUSY:
         tell(TR("使用中のファイルがあります。アプリを閉じてからやり直してください。"), true);
         break;
+    case BROKER_NO_ROOM:
+        tell(TR("スナップショットを置く空きがありません。古いものを削除してください。"), true);
+        break;
     default:                    tell(TR("ストレージを変更できませんでした。"), true); break;
     }
 }
@@ -250,6 +255,18 @@ static void ask_remove_partition(int32_t index)
     if (v != NULL) ask_about(BROKER_PARTITION_REMOVE, v->id, v->name);
 }
 
+static void ask_restore(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v != NULL) ask_about(BROKER_SNAPSHOT_RESTORE, v->id, v->name);
+}
+
+static void ask_remove_snapshot(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v != NULL) ask_about(BROKER_SNAPSHOT_REMOVE, v->id, v->name);
+}
+
 static void ask_disk(broker_operation_t operation, int32_t disk)
 {
     char name[32];
@@ -317,6 +334,22 @@ static void check_volume(int32_t index)
     select_page_top();
 }
 
+static void add_snapshot(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v == NULL || s.working) return;
+    const broker_storage_t change = {
+        .operation = BROKER_SNAPSHOT_ADD, .target = v->id, .fs_type = "", .label = "",
+    };
+    begin("", &change, TR("スナップショットを作りました。"));
+    select_page_top();
+}
+
+static bool is_about_snapshot(void)
+{
+    return s.asking == BROKER_SNAPSHOT_RESTORE || s.asking == BROKER_SNAPSHOT_REMOVE;
+}
+
 static bool switches_automatic(void)
 {
     return s.asking == BROKER_VOLUME_AUTO_ON || s.asking == BROKER_VOLUME_AUTO_OFF;
@@ -324,7 +357,7 @@ static bool switches_automatic(void)
 
 static bool makes_encrypted(void)
 {
-    return !switches_automatic() && s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
+    return !switches_automatic() && !is_about_snapshot() && s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
            s.asking != BROKER_VOLUME_CHANGE_KEY &&
            strcmp(g_types[s.type].id, VOLUME_ENCRYPTED) == 0;
 }
@@ -364,6 +397,8 @@ static void go_ahead(int32_t index)
     begin(s.password.text, &change,
           s.asking == BROKER_VOLUME_UNLOCK       ? TR("暗号化ディスクを開きました。")
           : s.asking == BROKER_VOLUME_CHANGE_KEY ? TR("パスフレーズを変更しました。")
+          : s.asking == BROKER_SNAPSHOT_RESTORE  ? TR("スナップショットの時点に戻しました。")
+          : s.asking == BROKER_SNAPSHOT_REMOVE   ? TR("スナップショットを削除しました。")
           : s.asking == BROKER_VOLUME_AUTO_ON    ? TR("次の起動から自動で開きます。")
           : s.asking == BROKER_VOLUME_AUTO_OFF   ? TR("次の起動からパスフレーズを聞きます。")
                                                  : TR("ストレージを変更しました。"));
@@ -437,8 +472,30 @@ static void draw_automatic_question(void)
     row_button("", TR("キャンセル"), cancel, 0);
 }
 
+static void draw_snapshot_question(void)
+{
+    const bool restores = s.asking == BROKER_SNAPSHOT_RESTORE;
+    char heading[160];
+    snprintf(heading, sizeof(heading), restores ? TR("%s の時点に戻しますか?")
+                                                : TR("スナップショット %s を削除しますか?"), s.subject);
+    row_heading(heading);
+    if (restores) {
+        row_note(TR("この後に作ったり変えたりしたファイルは失われます。"), true);
+    } else {
+        row_note(TR("今のファイルは変わりません。この時点には戻せなくなります。"), false);
+    }
+    row_note(s.message, s.message_error);
+    row_field(TR("あなたのパスワード"), &s.password);
+    row_button("", restores ? TR("戻す") : TR("削除"), go_ahead, 0);
+    row_button("", TR("キャンセル"), cancel, 0);
+}
+
 static void draw_question(void)
 {
+    if (is_about_snapshot()) {
+        draw_snapshot_question();
+        return;
+    }
     if (switches_automatic()) {
         draw_automatic_question();
         return;
@@ -495,6 +552,25 @@ static bool can_check(const volume_info_t *v)
     return known && s.has_tools && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u;
 }
 
+static void draw_snapshot(uint32_t index)
+{
+    const volume_info_t *v = &s.volumes[index];
+    const bool mounted = (v->flags & VOLUME_FLAG_MOUNTED) != 0u;
+    const bool spoiled = (v->flags & VOLUME_FLAG_SPOILED) != 0u;
+    row_action_t actions[ROW_ACTIONS_MAX];
+    uint32_t count = 0u;
+    if (mounted) {
+        actions[count++] = (row_action_t){TR("取り出す"), eject_volume};
+    } else if (!spoiled && (v->flags & VOLUME_FLAG_CAN_MOUNT) != 0u) {
+        actions[count++] = (row_action_t){TR("接続"), connect_volume};
+    }
+    if (!spoiled) actions[count++] = (row_action_t){TR("この時点に戻す…"), ask_restore};
+    actions[count++] = (row_action_t){TR("削除…"), ask_remove_snapshot};
+    row_actions(v->name, spoiled ? TR("置き場所が足りず、使えなくなったスナップショット")
+                                 : TR("スナップショット・読み取り専用"),
+                actions, count, (int32_t)index);
+}
+
 static void draw_volume(uint32_t index)
 {
     const volume_info_t *v = &s.volumes[index];
@@ -546,6 +622,9 @@ static void draw_volume(uint32_t index)
             actions[count++] = (row_action_t){TR("削除…"), ask_remove_partition};
         }
     }
+    if (!encrypted && (v->flags & VOLUME_FLAG_CAN_SNAPSHOT) != 0u && count < ROW_ACTIONS_MAX) {
+        actions[count++] = (row_action_t){TR("スナップショット"), add_snapshot};
+    }
     const bool root = (v->flags & VOLUME_FLAG_SYSTEM) != 0u;
     row_actions(root && !encrypted ? "ImplusOS" : v->name, detail, actions, count, (int32_t)index);
 }
@@ -569,7 +648,12 @@ void storage_draw(void)
         }
         row_heading(text);
         for (uint32_t i = 0u; i < s.volume_count; ++i) {
-            if (s.volumes[i].disk == d) draw_volume(i);
+            if (s.volumes[i].disk != d) continue;
+            if ((s.volumes[i].flags & VOLUME_FLAG_SNAPSHOT) != 0u) {
+                draw_snapshot(i);
+            } else {
+                draw_volume(i);
+            }
         }
         if (disk->writable && disk->gap >= GAP_MIN_SECTORS && disk->volumes != 0u) {
             const row_action_t add = {TR("区画を追加…"), ask_add};
