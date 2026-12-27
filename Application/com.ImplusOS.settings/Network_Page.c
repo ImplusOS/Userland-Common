@@ -25,7 +25,7 @@
 #define OTHER_CARDS_MAX 7u
 #define SSH_SERVER     "/usr/bin/dropbear"
 
-typedef enum { ASK_NOTHING = 0, ASK_SWITCH, ASK_ALLOW, ASK_FORGET, ASK_REMOTE } question_t;
+typedef enum { ASK_NOTHING = 0, ASK_SWITCH, ASK_ALLOW, ASK_FORGET, ASK_REMOTE, ASK_SHARE } question_t;
 
 static struct {
     net_link_info_t link;
@@ -156,6 +156,12 @@ static void ask_remote(int32_t index)
     ask(ASK_REMOTE);
 }
 
+static void ask_share(int32_t index)
+{
+    (void)index;
+    ask(ASK_SHARE);
+}
+
 static void ask_forget(int32_t index)
 {
     if (index < 0 || (uint32_t)index >= n.firewall.rule_count) return;
@@ -190,8 +196,10 @@ static void cancel(int32_t index)
 static void go_ahead(int32_t index)
 {
     const bool remote = n.asking == ASK_REMOTE;
+    const bool share = n.asking == ASK_SHARE;
     const broker_result_t result =
-        remote ? broker_switch_remote_login(n.password.text, !n.remote)
+        share ? broker_switch_sharing(n.password.text, n.firewall.shared[0] == '\0')
+        : remote ? broker_switch_remote_login(n.password.text, !n.remote)
         : n.asking == ASK_SWITCH
             ? broker_switch_firewall(n.password.text, n.firewall.enabled == 0u)
             : broker_change_port(n.password.text, n.protocol, n.port, n.asking == ASK_ALLOW);
@@ -204,9 +212,11 @@ static void go_ahead(int32_t index)
     }
     cancel(index);
     if (result == BROKER_DONE) clear_field(&n.number);
-    const char *done = remote ? TR("リモートログインを変更しました。")
+    const char *done = share ? TR("インターネット共有を変更しました。")
+                       : remote ? TR("リモートログインを変更しました。")
                               : TR("ファイアウォールを変更しました。");
-    const char *failed = remote ? TR("リモートログインを変更できませんでした。")
+    const char *failed = share ? TR("インターネット共有を変更できませんでした。")
+                         : remote ? TR("リモートログインを変更できませんでした。")
                                 : TR("ファイアウォールを変更できませんでした。");
     tell(result == BROKER_DONE ? done : failed, result != BROKER_DONE);
     refresh();
@@ -219,6 +229,10 @@ static void draw_question(void)
         snprintf(heading, sizeof(heading), "%s",
                  n.remote ? TR("リモートログインを切りますか?")
                           : TR("リモートログインを入れますか?"));
+    } else if (n.asking == ASK_SHARE) {
+        snprintf(heading, sizeof(heading), "%s",
+                 n.firewall.shared[0] != '\0' ? TR("インターネット共有を切りますか?")
+                                              : TR("インターネット共有を入れますか?"));
     } else if (n.asking == ASK_SWITCH) {
         snprintf(heading, sizeof(heading), "%s",
                  n.firewall.enabled != 0u ? TR("ファイアウォールを切りますか?")
@@ -317,6 +331,10 @@ void network_draw(void)
     row_note(n.message, n.message_error);
     draw_connection();
     if (n.can_remote) draw_remote();
+    row_heading(TR("インターネット共有"));
+    row_switch(TR("ほかの機器にインターネット接続を分ける"),
+               TR("ほかのカードや仮想ネットワークの機器は、このコンピューターを通して外へ出られます"),
+               n.firewall.shared[0] != '\0', ask_share);
     row_heading(TR("ファイアウォール"));
     row_switch(TR("外からの接続を止める"),
                TR("このコンピューターから始めた通信と、下で許可したポートだけを通します"),

@@ -2,12 +2,14 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "Broker.h"
 #include "Firewall.h"
+#include "Network.h"
 #include "Process.h"
 #include "RemoteLogin.h"
 #include "Settings.h"
@@ -141,6 +143,13 @@ static broker_result_t change_firewall(const account_t *signed_in,
     bool good = firewall_load(&state);
     if (request->operation == BROKER_FIREWALL_SWITCH) {
         state.enabled = request->target;
+    } else if (request->operation == BROKER_NETWORK_SHARE) {
+        net_link_info_t link;
+        memset(state.shared, 0, sizeof(state.shared));
+        if (request->target != 0u) {
+            good = good && net_get_link(0u, &link) >= 0 && link.name[0] != '\0';
+            if (good) snprintf(state.shared, sizeof(state.shared), "%s", link.name);
+        }
     } else if (request->operation == BROKER_FIREWALL_ALLOW) {
         good = good && firewall_allow_port(&state, protocol, port);
     } else {
@@ -193,6 +202,7 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
     case BROKER_FIREWALL_SWITCH:
     case BROKER_FIREWALL_ALLOW:
     case BROKER_FIREWALL_FORGET:
+    case BROKER_NETWORK_SHARE:
         return change_firewall(signed_in, request);
     default:
         return BROKER_FAILED;
