@@ -385,9 +385,9 @@ static void ask_server(const char *address, const char *problem)
     snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", TR("サーバーへ接続"));
     snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", TR("サーバーへ接続"));
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
-             problem != NULL ? problem : TR("ほかのコンピューターのフォルダーを開きます (SMB か SSH)。"));
+             problem != NULL ? problem : TR("ほかのコンピューターのフォルダーを開きます (SMB、SSH、NFS)。"));
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
-             TR("例: smb://user@nas/share、sftp://user@example.com/folder"));
+             TR("例: smb://user@nas/share、sftp://user@nas/folder、nfs://nas/export"));
     g.dlg.field_label[0] = TR("アドレス");
     g.dlg.field_label[1] = TR("パスワード");
     g.dlg.field_secret[1] = true;
@@ -425,6 +425,7 @@ static const char *server_problem(fm_remote_result_t result)
     case REMOTE_BAD_ADDRESS: return TR("アドレスの書き方が正しくありません。");
     case REMOTE_KEY_CHANGED: return TR("相手の鍵が前回と違います。正しい相手か確かめてください。");
     case REMOTE_REFUSED:     return TR("ユーザー名かパスワードが違います。");
+    case REMOTE_NOT_SHARED:  return TR("このコンピューターには公開されていません。");
     case REMOTE_NOT_FOUND:   return TR("サーバーが見つかりません。");
     case REMOTE_NO_ANSWER:   return TR("サーバーから応答がありません。");
     case REMOTE_NO_FOLDER:   return TR("サーバーにそのフォルダーがありません。");

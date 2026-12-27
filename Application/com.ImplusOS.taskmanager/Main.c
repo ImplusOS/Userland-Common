@@ -161,6 +161,7 @@ static const struct { const char *name, *label; } k_friendly[] = {
     { "Userland",                       "ImplusOS 初期化プロセス" },
     { "com.ImplusOS.windowmanager",     "ウィンドウ マネージャー" },
     { "com.ImplusOS.sysnotif",          "通知サービス" },
+    { "com.ImplusOS.nfs",               "ネットワークフォルダー (NFS)" },
     { "com.ImplusOS.loginui",           "ログイン画面" },
     { "com.ImplusOS.taskmanager",       "タスク マネージャー" },
     { "com.ImplusOS.waylandcompositor", "Wayland コンポジタ" },

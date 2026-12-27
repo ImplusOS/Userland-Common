@@ -406,6 +406,7 @@ typedef enum {
     REMOTE_NO_ANSWER,
     REMOTE_NO_FOLDER,
     REMOTE_FAILED,
+    REMOTE_NOT_SHARED,
 } fm_remote_result_t;
 
 bool        fm_remote_available(void);

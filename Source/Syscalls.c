@@ -1782,6 +1782,7 @@ int32_t volume_format(uint32_t id, const char *fs_type, const char *label)
 #define SYSCALL_DESKTOP_SHOWN 297ULL
 #define SYSCALL_PROCESS_GET_UID 298ULL
 #define SYSCALL_DISPLAY_RELEASE 299ULL
+#define SYSCALL_FOLDER_SERVE 300ULL
 
 int32_t system_sleep(void)
 {
@@ -1806,6 +1807,12 @@ int32_t desktop_shown(void)
 uint32_t process_get_uid(int32_t pid)
 {
     return (uint32_t)syscall1(SYSCALL_PROCESS_GET_UID, (uint64_t)(int64_t)pid);
+}
+
+int32_t folder_serve(int32_t device, const char *target, const char *source)
+{
+    return (int32_t)syscall3(SYSCALL_FOLDER_SERVE, (uint64_t)(int64_t)device,
+                             (uint64_t)(uintptr_t)target, (uint64_t)(uintptr_t)source);
 }
 
 void display_release_framebuffer(void)

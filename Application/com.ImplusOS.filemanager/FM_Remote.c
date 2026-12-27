@@ -24,15 +24,24 @@
 #define SMB_PORT      445u
 #define SMB_SETTINGS  ".smb"
 #define SMB_GUEST     "guest"
+#define NFS_PROGRAM   "/Userland/com.ImplusOS.nfs/com.ImplusOS.nfs.ELF"
+#define NFS_WISH_MAX  512u
+#define ID_DIGITS     10u
 #define NAME_TRIES    10u
 #define LEAVE_WAIT_MS 5000u
+
+typedef enum {
+    KIND_SSH,
+    KIND_SMB,
+    KIND_NFS,
+} kind_t;
 
 typedef struct {
     char     user[USER_MAX];
     char     host[HOST_MAX];
     char     path[FM_PATH_MAX];
     uint32_t port;
-    bool     smb;
+    kind_t   kind;
     bool     user_given;
 } address_t;
 
@@ -41,6 +50,7 @@ static struct {
     char    target[FM_PATH_MAX];
     char    address[FM_EDIT_MAX];
     bool    vault;
+    bool    nfs;
 } s = {.pid = -1};
 
 bool fm_remote_available(void)
@@ -85,7 +95,7 @@ static bool take(char *out, size_t cap, const char *from, size_t length)
     return true;
 }
 
-static bool is_smb_path(char *path)
+static bool is_share_path(char *path)
 {
     size_t length = strlen(path);
     while (length != 0u && path[length - 1u] == '/') path[--length] = '\0';
@@ -98,11 +108,14 @@ static bool is_smb_path(char *path)
 static void describe(const address_t *address, char *out, size_t cap)
 {
     char share[USER_MAX] = "";
-    if (!address->smb) {
+    if (address->kind == KIND_SSH) {
         snprintf(out, cap, "%s@%s", address->user, address->host);
         return;
     }
-    if (address->path[0] == '/') {
+    if (address->kind == KIND_NFS) {
+        const char *last = fm_basename(address->path);
+        (void)take(share, sizeof(share), last, strlen(last));
+    } else if (address->path[0] == '/') {
         const size_t length = strcspn(address->path + 1, "/");
         (void)take(share, sizeof(share), address->path + 1, length);
     }
@@ -110,16 +123,48 @@ static void describe(const address_t *address, char *out, size_t cap)
     else snprintf(out, cap, "%s", address->host);
 }
 
+static bool take_id(const char **text, char *out)
+{
+    const size_t digits = strspn(*text, "0123456789");
+    if (digits == 0u || digits > ID_DIGITS || strtoull(*text, NULL, 10) > UINT32_MAX) return false;
+    memcpy(out, *text, digits);
+    out[digits] = '\0';
+    *text += digits;
+    return true;
+}
+
+static bool split_ids(const char *user, char uid[ID_DIGITS + 1u], char gid[ID_DIGITS + 1u])
+{
+    uid[0] = gid[0] = '\0';
+    if (user[0] == '\0') return true;
+    if (!take_id(&user, uid)) return false;
+    if (*user == '\0') return true;
+    ++user;
+    return user[-1] == '.' && take_id(&user, gid) && *user == '\0';
+}
+
 static bool parse(const char *text, address_t *out)
 {
-    static const char *const schemes[] = {"sftp://", "ssh://", "smb://"};
+    static const struct {
+        const char *words;
+        kind_t      kind;
+        uint32_t    port;
+    } schemes[] = {
+        {"sftp://", KIND_SSH, PORT_DEFAULT},
+        {"ssh://", KIND_SSH, PORT_DEFAULT},
+        {"smb://", KIND_SMB, SMB_PORT},
+        {"nfs://", KIND_NFS, 0u},
+    };
     memset(out, 0, sizeof(*out));
     while (*text == ' ') ++text;
-    out->smb = strncmp(text, "smb://", 6u) == 0;
-    out->port = out->smb ? SMB_PORT : PORT_DEFAULT;
+    out->port = PORT_DEFAULT;
     for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); ++i) {
-        const size_t length = strlen(schemes[i]);
-        if (strncmp(text, schemes[i], length) == 0) text += length;
+        const size_t length = strlen(schemes[i].words);
+        if (strncmp(text, schemes[i].words, length) != 0) continue;
+        out->kind = schemes[i].kind;
+        out->port = schemes[i].port;
+        text += length;
+        break;
     }
     size_t end = strcspn(text, "/");
     if (!take(out->path, sizeof(out->path), text + end, strlen(text + end))) return false;
@@ -129,7 +174,7 @@ static bool parse(const char *text, address_t *out)
         out->user_given = true;
         end -= (size_t)(at - text) + 1u;
         text = at + 1;
-    } else {
+    } else if (out->kind != KIND_NFS) {
         session_t user;
         if (!session_get(&user)) return false;
         snprintf(out->user, sizeof(out->user), "%s", user.user);
@@ -147,7 +192,12 @@ static bool parse(const char *text, address_t *out)
             return false;
         }
     }
-    if (out->smb && (out->port != SMB_PORT || !is_smb_path(out->path))) return false;
+    if (out->kind == KIND_SMB && out->port != SMB_PORT) return false;
+    if (out->kind != KIND_SSH && !is_share_path(out->path)) return false;
+    if (out->kind == KIND_NFS) {
+        char uid[ID_DIGITS + 1u], gid[ID_DIGITS + 1u];
+        return split_ids(out->user, uid, gid) && is_plain(out->host, ".-_");
+    }
     return is_plain(out->user, "._-") && is_plain(out->host, close != NULL ? ".:[]%-" : ".-_");
 }
 
@@ -196,12 +246,32 @@ static fm_remote_result_t begin(const char *task, const char *const *extra, cons
     return s.pid >= 0 ? REMOTE_CONNECTING : REMOTE_FAILED;
 }
 
+static fm_remote_result_t begin_nfs(const address_t *address)
+{
+    char wish[NFS_WISH_MAX], uid[ID_DIGITS + 1u], gid[ID_DIGITS + 1u], port[8] = "";
+    char parent[FM_PATH_MAX];
+    if (address->port != 0u) snprintf(port, sizeof(port), "%u", (unsigned)address->port);
+    if (!split_ids(address->user, uid, gid) || !folder(parent, sizeof(parent))) {
+        return REMOTE_BAD_ADDRESS;
+    }
+    const int wrote = snprintf(wish, sizeof(wish), "%s\n%s\n%s\n%s\n%s\n%s\n", address->host, port,
+                               uid, gid, address->path[0] != '\0' ? address->path : "/", s.target);
+    if (wrote < 0 || wrote >= (int)sizeof(wish)) return REMOTE_BAD_ADDRESS;
+    (void)file_mkdir(parent);
+    s.pid = process_spawn_with_arg(NFS_PROGRAM, wish);
+    return s.pid >= 0 ? REMOTE_CONNECTING : REMOTE_FAILED;
+}
+
 fm_remote_result_t fm_remote_connect(const char *text, const char *password)
 {
     address_t address;
     if (fm_remote_is_connecting()) return REMOTE_BUSY;
     if (!parse(text, &address)) return REMOTE_BAD_ADDRESS;
     if (!choose_target(&address, s.target, sizeof(s.target))) return REMOTE_FAILED;
+    s.vault = false;
+    s.nfs = address.kind == KIND_NFS;
+    snprintf(s.address, sizeof(s.address), "%s", text);
+    if (s.nfs) return begin_nfs(&address);
 
     char remote[USER_MAX + HOST_MAX + FM_PATH_MAX + 16u];
     char port[16], target[FM_PATH_MAX + 8u], ask[8];
@@ -218,9 +288,7 @@ fm_remote_result_t fm_remote_connect(const char *text, const char *password)
     const char *const smb[] = {"KIND=smb", host, login, path, target,
                                named ? "PLAIN=" : "PLAIN=1", NULL};
 
-    s.vault = false;
-    snprintf(s.address, sizeof(s.address), "%s", text);
-    return begin("connect", address.smb ? smb : ssh, password);
+    return begin("connect", address.kind == KIND_SMB ? smb : ssh, password);
 }
 
 bool fm_vault_available(void)
@@ -249,6 +317,7 @@ fm_remote_result_t fm_vault_open(const char *path, const char *password, bool cr
     snprintf(target, sizeof(target), "TARGET=%s", s.target);
     const char *const extra[] = {vault, target, NULL};
     s.vault = true;
+    s.nfs = false;
     snprintf(s.address, sizeof(s.address), "%s", path);
     return begin(create ? "vault-create" : "vault-open", extra, password);
 }
@@ -313,6 +382,16 @@ static char *read_note(const char *target, const char *inside, const char *file)
     return read_small(path);
 }
 
+static bool is_mounted(const char *target)
+{
+    char words[FM_PATH_MAX + 4u];
+    snprintf(words, sizeof(words), " %s ", target);
+    char *text = read_small("/proc/mounts");
+    const bool found = text != NULL && strstr(text, words) != NULL;
+    free(text);
+    return found;
+}
+
 static bool start_folder(const char *target, char *out, size_t cap)
 {
     char *inner = read_note(target, SMB_SETTINGS, "/folder");
@@ -327,9 +406,13 @@ fm_remote_result_t fm_remote_poll(char *target, size_t cap)
 {
     int32_t status = 0;
     if (s.pid < 0) return REMOTE_IDLE;
-    if (process_waitpid(s.pid, &status, WAIT_NO_HANG) != s.pid) return REMOTE_CONNECTING;
+    const bool ended = process_waitpid(s.pid, &status, WAIT_NO_HANG) == s.pid;
+    if (!ended && !(s.nfs && is_mounted(s.target))) return REMOTE_CONNECTING;
     s.pid = -1;
-    if (status != 0) return why_refused();
+    if (ended && (s.nfs || status != 0)) {
+        const fm_remote_result_t why = why_refused();
+        return s.nfs && why == REMOTE_REFUSED ? REMOTE_NOT_SHARED : why;
+    }
     return start_folder(s.target, target, cap) ? REMOTE_CONNECTED : REMOTE_FAILED;
 }
 
