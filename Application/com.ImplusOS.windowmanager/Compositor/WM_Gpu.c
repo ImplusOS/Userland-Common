@@ -151,6 +151,11 @@ void wm_gpu_shutdown(void)
     if (wm_gpu_device_is_open()) shutdown_device();
 }
 
+void wm_gpu_leave_screen(void)
+{
+    if (g.active) wm_gpu_device_leave_screen();
+}
+
 void wm_gpu_background_changed(void)
 {
     g.background_dirty = true;

@@ -426,6 +426,12 @@ bool wm_gpu_device_scanout(void)
     return scanout(IMPLUS_SCANOUT_SET, (wm_rect_t){0, 0, 0u, 0u}) >= 0;
 }
 
+void wm_gpu_device_leave_screen(void)
+{
+    (void)scanout(IMPLUS_SCANOUT_RELEASE, (wm_rect_t){0, 0, 0u, 0u});
+    g.scanout_lost = true;
+}
+
 bool wm_gpu_device_scanout_lost(void)
 {
     return g.scanout_lost;

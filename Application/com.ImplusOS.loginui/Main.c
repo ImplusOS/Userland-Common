@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "BrokerServer.h"
+#include "Desks.h"
 #include "RemoteLogin.h"
 #include "Language.h"
 #include "File.h"
@@ -33,8 +33,6 @@
 #include "Layers.h"
 
 #define WM_DIR          "/Userland/com.ImplusOS.windowmanager"
-#define WM_PATH         WM_DIR "/com.ImplusOS.windowmanager.ELF"
-#define SYSNOTIF        "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF"
 #define FONT_PATH       WM_DIR "/Resource/Fonts/NotoSansJP-Regular.ttf"
 #define FONT_PATH_ALT   "/BootManager/Resource/Fonts/NotoSansJP-Regular.ttf"
 #define WALLPAPER_PATH  WM_DIR "/Resource/Background.png"
@@ -44,6 +42,9 @@
 
 #define AUTOLOGIN_FILE  "/var/System/autologin"
 #define AUTOLOGIN_SEED  "/Userland/com.ImplusOS.loginui/Resource/autologin.conf"
+
+#define DESK_POLL_MS       100u
+#define DESK_START_POLL_MS 20u
 
 #define ROW_H       WM_PX(48)
 #define CTRL_H      WM_PX(36)
@@ -153,6 +154,7 @@ static struct {
     char     status[192];
     bool     status_error;
     bool     power_open;
+    bool     shutdown_warned;
     uint32_t fails;
     uint64_t lock_until;
     int32_t  mx, my;
@@ -559,8 +561,15 @@ static void draw_list(wm_canvas_t *c)
                                    color_alpha(th()->text, THEME_HOVER_PCT));
         draw_avatar(c, (wm_rect_t){ r.x + WM_PX(14), ry + (ROW_H - WM_PX(32)) / 2, WM_PX(32u), WM_PX(32u) },
                     g_accounts[idx].name);
+        const bool signed_in = desks_find(g_accounts[idx].uid) != NULL;
+        const char *mark = TR("サインイン中");
+        const uint32_t mark_w = signed_in ? text_w(mark, THEME_FONT_SMALL) + WM_PX(14u) : 0u;
         text_mid(c, r.x + WM_PX(58), ry, ROW_H, g_accounts[idx].name, th()->text,
-                 THEME_FONT_BODY, r.w - WM_PX(72u));
+                 THEME_FONT_BODY, r.w - WM_PX(72u) - mark_w);
+        if (signed_in) {
+            text_mid(c, r.x + (int32_t)(r.w - mark_w), ry, ROW_H, mark, th()->text_dim,
+                     THEME_FONT_SMALL, mark_w);
+        }
     }
     if (g_count > L.rows) {
         int32_t track = (int32_t)r.h - 2 * LIST_PAD;
@@ -960,77 +969,12 @@ static void leave_gpu(void)
     g_shown = false;
 }
 
-#define PID_LIMIT        1024
-#define STATE_UNUSED     0u
-#define STATE_TERMINATED 3u
-#define STATE_ZOMBIE     5u
-#define SIGNAL_TERMINATE 15
-#define WAIT_NO_HANG     1
-#define POLITE_END_MS    3000u
-#define FORCED_END_MS    3000u
-
-static char g_kept[PID_LIMIT][64];
-
-static bool running_process(int32_t pid, char name[64])
-{
-    process_perf_info_t info;
-    memset(&info, 0, sizeof(info));
-    if (get_process_perf_info(pid, &info) < 0 || info.is_thread ||
-        info.state == STATE_UNUSED || info.state == STATE_TERMINATED ||
-        info.state == STATE_ZOMBIE) return false;
-    memcpy(name, info.name, sizeof(info.name));
-    name[63] = '\0';
-    return true;
-}
-
-static void remember_running(void)
-{
-    for (int32_t pid = 0; pid < PID_LIMIT; ++pid) {
-        if (!running_process(pid, g_kept[pid])) g_kept[pid][0] = '\0';
-    }
-}
-
-static void reap_children(void)
-{
-    int32_t status;
-    while (process_waitpid(-1, &status, WAIT_NO_HANG) > 0) { }
-}
-
-static uint32_t each_of_session(bool force, bool act)
-{
-    uint32_t count = 0u;
-    char name[64];
-    const int32_t self = process_get_current_pid();
-    for (int32_t pid = 1; pid < PID_LIMIT; ++pid) {
-        if (pid == self || !running_process(pid, name) ||
-            (g_kept[pid][0] != '\0' && strcmp(g_kept[pid], name) == 0)) continue;
-        ++count;
-        if (act) (void)(force ? process_kill(pid) : process_send_signal(pid, SIGNAL_TERMINATE));
-    }
-    return count;
-}
-
-static void end_session(void)
-{
-    (void)each_of_session(false, true);
-    const uint64_t polite = get_uptime_ms() + POLITE_END_MS;
-    while (get_uptime_ms() < polite) {
-        reap_children();
-        if (each_of_session(false, false) == 0u) break;
-        sleep_ms(50);
-    }
-    const uint64_t forced = get_uptime_ms() + FORCED_END_MS;
-    while (each_of_session(true, true) != 0u && get_uptime_ms() < forced) {
-        sleep_ms(50);
-        reap_children();
-    }
-}
-
 static bool open_display(void);
 static void load_wallpaper(void);
 
 static void return_to_signin(const char *name)
 {
+    desks_take_screen();
     const uint32_t old_w = g_w, old_h = g_h;
     (void)settings_load_machine(&g_machine);
     wm_scale_set(g_machine.scale);
@@ -1056,45 +1000,40 @@ static void return_to_signin(const char *name)
     else show_create();
     g_shown = false;
     (void)layers_open(g_w, g_h);
-    set_status(TR("サインアウトしています…"), false);
-    refresh(g.mx, g.my);
-    end_session();
     input_keyboard_event_t key;
     while (input_read_keyboard(&key) > 0) { }
     input_mouse_event_t mouse;
     while (input_read_mouse(&mouse) > 0) { }
     forget_keys();
-    set_status("", false);
+    g.shutdown_warned = false;
 }
 
 static void start_session(const account_t *account)
 {
-    const account_t signed_in = *account;
-    accounts_begin_session(account, g_accounts, g_count);
+    const account_t wanted = *account;
     leave_gpu();
-    remember_running();
-    broker_server_open();
+    if (desks_find(wanted.uid) != NULL ? desks_resume(wanted.uid)
+                                       : desks_start(&wanted, g_accounts, g_count)) return;
+    return_to_signin(wanted.name);
+    set_status(TR("デスクトップを起動できませんでした。"), true);
+}
 
-    const int32_t wm = process_spawn(WM_PATH);
-    if (wm >= 0) {
-        process_set_priority(wm, 3);
-        process_yield();
-        bool ready = false;
-        int32_t status = 0;
-        while (process_waitpid(wm, &status, WAIT_NO_HANG) != wm) {
-            if (!ready && window_get_wm_pid() == wm) {
-                ready = true;
-                process_spawn(SYSNOTIF);
-            }
-            broker_server_poll(&signed_in);
-            sleep_ms(ready ? 100 : 20);
-        }
+static bool follow_desks(void)
+{
+    account_t who;
+    const desks_event_t event = desks_poll(&who);
+    if (event == DESKS_LEFT) {
+        return_to_signin(who.name);
+    } else if (event == DESKS_ENDED) {
+        return_to_signin(who.name);
+        set_status(TR("サインアウトしています…"), false);
+        refresh(g.mx, g.my);
+        desks_finish(who.uid);
+        set_status("", false);
     }
-    broker_server_close();
-    return_to_signin(signed_in.name);
-    accounts_end_session(&signed_in);
-    remote_login_keep();
-    if (wm < 0) set_status(TR("デスクトップを起動できませんでした。"), true);
+    if (!desks_any_shown()) return false;
+    sleep_ms(event == DESKS_STARTING ? DESK_START_POLL_MS : DESK_POLL_MS);
+    return true;
 }
 
 static const account_t *find_account(const char *name)
@@ -1273,6 +1212,14 @@ static void do_create(void)
     begin(a);
 }
 
+static bool may_shut_down(void)
+{
+    if (desks_count() == 0u || g.shutdown_warned) return true;
+    g.shutdown_warned = true;
+    set_status(TR("サインインしたままの人がいます。もう一度選ぶと終了します。"), true);
+    return false;
+}
+
 static void activate(int32_t id)
 {
     switch (id) {
@@ -1281,8 +1228,8 @@ static void activate(int32_t id)
         g_machine.keyboard = g_machine.keyboard == KEYMAP_JIS ? KEYMAP_US : KEYMAP_JIS;
         (void)settings_save_machine(&g_machine);
         break;
-    case C_RESTART:  system_reboot(); break;
-    case C_SHUTDOWN: system_shutdown(); break;
+    case C_RESTART:  if (may_shut_down()) system_reboot(); break;
+    case C_SHUTDOWN: if (may_shut_down()) system_shutdown(); break;
     case C_NEW:      show_create(); break;
     case C_SIGNIN:   do_signin(); break;
     case C_CREATE:   do_create(); break;
@@ -1606,6 +1553,10 @@ int _start(void);
 
 int _start(void)
 {
+    char argument[64] = {0};
+    if (process_get_launch_argument(argument, sizeof(argument)) >= 0 && desks_clean_as(argument)) {
+        process_exit(0);
+    }
     (void)settings_load_machine(&g_machine);
     wm_scale_set(g_machine.scale);
     language_set(g_machine.language);
@@ -1633,12 +1584,15 @@ int _start(void)
     g.sel = 0;
     try_autologin();
 
-    g.sel = g_count ? 0 : -1;
-    if (g_count) show_signin();
-    else show_create();
-    (void)layers_open(g_w, g_h);
+    if (!desks_any_shown()) {
+        g.sel = g_count ? 0 : -1;
+        if (g_count) show_signin();
+        else show_create();
+        (void)layers_open(g_w, g_h);
+    }
 
     for (;;) {
+        if (follow_desks()) continue;
         poll_display();
         int32_t old_x = g.mx, old_y = g.my;
 

@@ -177,6 +177,17 @@ void wm_sticky_keys_clicked(wm_state_t *state, wm_key_sink_t sink)
     let_go_all(state, false, sink);
 }
 
+void wm_sticky_keys_reset(wm_state_t *state)
+{
+    for (uint32_t i = 0u; i < KEY_COUNT; ++i) {
+        g_keys[i].kept = KEPT_NOT;
+        g_keys[i].down = false;
+        g_keys[i].combined = false;
+    }
+    g_used_by = 0u;
+    damage_pills(state);
+}
+
 void wm_sticky_keys_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
     const wm_rect_t place = pills_rect(state);

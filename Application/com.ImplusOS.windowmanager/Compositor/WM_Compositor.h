@@ -11,6 +11,9 @@ bool wm_compositor_zoomed(const wm_state_t *state);
 void wm_compositor_zoom(wm_state_t *state, int32_t steps);
 bool wm_compositor_resize(wm_state_t *state, uint32_t width, uint32_t height);
 void wm_compositor_destroy(wm_compositor_t *compositor);
+
+void wm_compositor_leave_screen(wm_state_t *state);
+void wm_compositor_take_screen(wm_state_t *state);
 void wm_compositor_generate_background(wm_state_t *state);
 void wm_compositor_damage_all(wm_state_t *state);
 bool wm_compositor_has_pending_frame(const wm_state_t *state);

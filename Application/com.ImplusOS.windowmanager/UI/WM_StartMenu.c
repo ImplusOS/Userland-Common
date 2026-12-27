@@ -10,6 +10,7 @@
 #include "../Linux/WM_DesktopEntry.h"
 #include "../../../../Userland/API/Source/Process.h"
 #include "../../../../Userland/API/Source/File.h"
+#include "../../../../Userland/API/Source/Session.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -21,15 +22,8 @@ static const char *sm_session_user(void)
     if (!loaded) {
         loaded = 1;
         name[0] = '\0';
-        int32_t fd = file_open("/run/session.user", 0);
-        if (fd >= 0) {
-            int64_t n = file_read(fd, name, sizeof(name) - 1);
-            file_close(fd);
-            if (n > 0) {
-                name[n] = '\0';
-                for (char *p = name; *p; ++p) if (*p == '\n' || *p == '\r') { *p = '\0'; break; }
-            }
-        }
+        session_t session;
+        if (session_get(&session)) snprintf(name, sizeof(name), "%s", session.user);
         if (!name[0]) { name[0] = 'U'; name[1] = 's'; name[2] = 'e'; name[3] = 'r'; name[4] = '\0'; }
     }
     return name;
@@ -269,6 +263,7 @@ static const struct {
     {WM_LAUNCHER_ACTION_REBOOT, WM_ICON_RESTART},
     {WM_LAUNCHER_ACTION_SLEEP, WM_ICON_SLEEP},
     {WM_LAUNCHER_ACTION_SIGN_OUT, WM_ICON_LOGOUT},
+    {WM_LAUNCHER_ACTION_SWITCH_USER, WM_ICON_PERSON},
     {WM_LAUNCHER_ACTION_LOCK, WM_ICON_LOCK},
 };
 #define SM_SESSION_BUTTON_COUNT \

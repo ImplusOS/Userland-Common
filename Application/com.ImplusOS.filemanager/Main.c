@@ -109,7 +109,7 @@ static void init_places(void)
     }
     fm_trash_init(g_home);
     fm_join(g_home, "Downloads", g_downloads, sizeof(g_downloads));
-    const char *wine_home = session_profile_env() == NULL ? g_home : "/tmp";
+    const char *wine_home = session_profile_env() == NULL ? g_home : session_tmp_home();
     snprintf(g_wine_c, sizeof(g_wine_c), "%s/.wine/drive_c", wine_home);
     uint32_t text = fm_theme()->text_dim;
     add_place(TR("ホーム"), UI_ICON_HOME, text, g_home, false);

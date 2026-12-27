@@ -1,6 +1,7 @@
 #include "../WindowManager.h"
 
 #include "WM_Assets.h"
+#include "WM_Away.h"
 #include "WM_Display.h"
 #include "WM_EventQueue.h"
 #include "WM_Settings.h"
@@ -39,6 +40,7 @@ wm_state_t g_wm_state;
 
 #define WM_IDLE_SLEEP_MS 1u
 #define WM_ACTIVE_SLEEP_MS 1u
+#define WM_AWAY_SLEEP_MS 20u
 #define WM_DEFERRED_START_DELAY_MS 500u
 #define WM_DEFERRED_STEP_DELAY_MS 50u
 #define WM_FRAME_INTERVAL_MS 16u
@@ -181,6 +183,7 @@ void wm_service_init(wm_state_t *state)
 void wm_service_main_loop(void)
 {
     session_t session;
+    wm_away_wait_for_screen();
     if (session_get(&session) && !session_become_user()) process_exit(1);
     wm_service_init(&g_wm_state);
     if (!g_wm_state.running) process_exit(1);
@@ -219,6 +222,14 @@ void wm_service_main_loop(void)
             did_work = true;
             ++events_processed;
             wm_ipc_handle_message(&g_wm_state, &event);
+        }
+        if (wm_away_poll(&g_wm_state, iter_ms)) {
+            if (iter_ms - last_owner_check_ms >= WM_OWNER_CHECK_MS) {
+                last_owner_check_ms = iter_ms;
+                wm_scene_reap_orphaned_windows(&g_wm_state);
+            }
+            sleep_ms(did_work ? WM_ACTIVE_SLEEP_MS : WM_AWAY_SLEEP_MS);
+            continue;
         }
         if (wm_input_poll_raw_keyboard(&g_wm_state)) {
             did_work = true;

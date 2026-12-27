@@ -22,6 +22,7 @@ bool wm_gpu_device_resize(uint32_t width, uint32_t height);
 
 bool wm_gpu_device_scanout(void);
 bool wm_gpu_device_scanout_lost(void);
+void wm_gpu_device_leave_screen(void);
 bool wm_gpu_device_present(wm_rect_t rect);
 
 bool wm_gpu_texture_create(wm_gpu_texture_t *t, uint32_t width, uint32_t height);

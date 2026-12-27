@@ -104,6 +104,20 @@ bool wm_compositor_resize(wm_state_t *state, uint32_t width, uint32_t height)
     return true;
 }
 
+void wm_compositor_leave_screen(wm_state_t *state)
+{
+    wm_gpu_leave_screen();
+    state->compositor.mapped_framebuffer = NULL;
+    display_release_framebuffer();
+}
+
+void wm_compositor_take_screen(wm_state_t *state)
+{
+    wm_compositor_t *c = &state->compositor;
+    c->framebuffer_stride = display_stride_or_width(c->framebuffer_width);
+    c->mapped_framebuffer = (uint32_t *)sys_get_display_framebuffer();
+}
+
 void wm_compositor_destroy(wm_compositor_t *compositor)
 {
     if (!compositor) return;

@@ -339,6 +339,18 @@ typedef struct {
     uint64_t last_kernel_pointer_sequence;
 } wm_input_state_t;
 
+typedef enum {
+    WM_AWAY_HERE = 0,
+    WM_AWAY_LEAVING,
+    WM_AWAY_GONE,
+} wm_away_phase_t;
+
+typedef struct {
+    wm_away_phase_t phase;
+    uint64_t        since_ms;
+    bool            shutdown_warned;
+} wm_away_t;
+
 typedef struct {
     time_t ntp_base_sec;
     uint64_t ntp_base_uptime_ms;
@@ -470,6 +482,7 @@ typedef struct {
     wm_assets_t assets;
     wm_event_queue_t event_queue;
     wm_input_state_t input;
+    wm_away_t away;
     wm_notification_t notifications[WM_MAX_NOTIFICATIONS];
     wm_notification_history_t notification_history[WM_MAX_NOTIFICATION_HISTORY];
     uint32_t notification_history_count;

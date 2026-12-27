@@ -6,6 +6,7 @@
 
 #include "Compositor.h"
 #include "Process.h"
+#include "Session.h"
 #include "Graphics.h"
 #include "Input.h"
 #include "Memory.h"
@@ -20,7 +21,7 @@ extern uint64_t syscall2(uint64_t, uint64_t, uint64_t);
 #define SYS_UNIX_LISTEN   222
 #define SYS_UNIX_ACCEPT   223
 
-#define WL_SOCK_PATH   "/tmp/wayland-0"
+#define WL_SOCK_NAME   "wayland-0"
 #define FRAME_MS       16u
 #define IDLE_NAP_MS    4u
 
@@ -671,7 +672,9 @@ void _start(void)
 
     int32_t ls = u_socket();
     if (ls < 0) process_exit(1);
-    if (u_bind(ls, WL_SOCK_PATH) < 0) process_exit(1);
+    char socket_path[SESSION_PATH_MAX];
+    if (!session_runtime_path(WL_SOCK_NAME, socket_path, sizeof(socket_path)) ||
+        u_bind(ls, socket_path) < 0) process_exit(1);
     if (u_listen(ls) < 0) process_exit(1);
 
     g_dirty = true;

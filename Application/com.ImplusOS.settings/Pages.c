@@ -430,6 +430,11 @@ static void remove_account(int32_t with_files)
         clear_field(&p.old_password);
         return;
     }
+    if (result == BROKER_BUSY) {
+        say_about_users(TR("このユーザーはサインインしたままです。先にサインアウトしてください。"), true);
+        clear_field(&p.old_password);
+        return;
+    }
     if (result != BROKER_DONE && result != BROKER_FILES_LEFT) {
         say_about_users(TR("ユーザーを削除できませんでした。"), true);
     } else if (result == BROKER_FILES_LEFT) {

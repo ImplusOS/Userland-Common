@@ -4,6 +4,7 @@
 #include "../Compositor/WM_Damage.h"
 #include "../Core/WM_Display.h"
 #include "../Core/WM_Assets.h"
+#include "../Core/WM_Away.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../Animation/WM_Animation.h"
 #include "../Lock/WM_Lock.h"
@@ -20,6 +21,8 @@
 #include "../IME/WM_Ime.h"
 #include "../Core/WM_Settings.h"
 #include "../../../../Userland/Source/Syscalls.h"
+#include "../../../../Userland/API/Source/Accounts.h"
+#include "../../../../Userland/API/Source/Language.h"
 #include "../../../../Userland/API/Source/Process.h"
 #include "../../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
@@ -772,6 +775,15 @@ static bool handle_tray_panel_click(wm_state_t *state)
     return false;
 }
 
+static bool may_shut_down(wm_state_t *state)
+{
+    if (state->away.shutdown_warned || accounts_signed_in() <= 1u) return true;
+    state->away.shutdown_warned = true;
+    wm_notification_add(state, TR("ほかの人がサインインしたままです"),
+                        TR("もう一度選ぶと、その人のアプリも終了します。"));
+    return false;
+}
+
 static bool handle_launcher_click(wm_state_t *state)
 {
     if (!state->launcher_open) return false;
@@ -786,8 +798,19 @@ static bool handle_launcher_click(wm_state_t *state)
         damage_ui(state);
         return true;
     }
-    if (action.kind == WM_LAUNCHER_ACTION_REBOOT)  { system_reboot();   return true; }
-    if (action.kind == WM_LAUNCHER_ACTION_SHUTDOWN) { system_shutdown(); return true; }
+    if (action.kind == WM_LAUNCHER_ACTION_REBOOT) {
+        if (may_shut_down(state)) system_reboot();
+        return true;
+    }
+    if (action.kind == WM_LAUNCHER_ACTION_SHUTDOWN) {
+        if (may_shut_down(state)) system_shutdown();
+        return true;
+    }
+    if (action.kind == WM_LAUNCHER_ACTION_SWITCH_USER) {
+        damage_ui(state);
+        wm_away_switch_user(state);
+        return true;
+    }
     if (action.kind == WM_LAUNCHER_ACTION_SIGN_OUT) { state->running = false; return true; }
     if (action.kind == WM_LAUNCHER_ACTION_SLEEP) {
         state->launcher_open = false;

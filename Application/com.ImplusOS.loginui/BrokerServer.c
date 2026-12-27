@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "Broker.h"
+#include "Desks.h"
 #include "Firewall.h"
 #include "Network.h"
 #include "Process.h"
@@ -23,13 +24,9 @@
 #define NOTHING_YET        (-11)
 
 static int32_t g_listener = -1;
-static uint32_t g_failures;
-static uint64_t g_wait_until_ms;
 
 void broker_server_open(void)
 {
-    g_failures = 0u;
-    g_wait_until_ms = 0u;
     g_listener = unix_socket_open();
     if (g_listener < 0) return;
     if (unix_socket_bind(g_listener, BROKER_SOCKET) < 0 ||
@@ -70,16 +67,18 @@ static bool receive(int32_t fd, broker_request_t *request)
 
 static broker_result_t check_password(const account_t *signed_in, const char *password)
 {
-    if (get_uptime_ms() < g_wait_until_ms) return BROKER_TRY_LATER;
+    desk_tries_t *tries = desks_tries(signed_in->uid);
+    if (tries == NULL) return BROKER_FAILED;
+    if (get_uptime_ms() < tries->wait_until_ms) return BROKER_TRY_LATER;
     if (accounts_verify(signed_in->name, password)) {
-        g_failures = 0u;
+        tries->failures = 0u;
         return BROKER_DONE;
     }
-    ++g_failures;
-    if (g_failures > FREE_TRIES) {
-        const uint32_t power = g_failures - FREE_TRIES;
-        g_wait_until_ms = get_uptime_ms() +
-                          (1000ull << (power < WAIT_POWER_MAX ? power : WAIT_POWER_MAX));
+    ++tries->failures;
+    if (tries->failures > FREE_TRIES) {
+        const uint32_t power = tries->failures - FREE_TRIES;
+        tries->wait_until_ms = get_uptime_ms() +
+                               (1000ull << (power < WAIT_POWER_MAX ? power : WAIT_POWER_MAX));
     }
     return BROKER_WRONG_PASSWORD;
 }
@@ -95,13 +94,17 @@ static broker_result_t add_account(const broker_request_t *request)
     return BROKER_DONE;
 }
 
-static broker_result_t remove_account(const account_t *signed_in, const char *name, bool with_files)
+static broker_result_t remove_account(const char *name, bool with_files)
 {
     account_t list[ACCOUNTS_MAX];
     const uint32_t count = accounts_load(list, ACCOUNTS_MAX);
     bool known = false;
-    for (uint32_t i = 0u; i < count; ++i) known = known || strcmp(list[i].name, name) == 0;
-    if (!known || strcmp(name, signed_in->name) == 0 || !accounts_remove(name)) {
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (strcmp(list[i].name, name) != 0) continue;
+        if (desks_find(list[i].uid) != NULL) return BROKER_BUSY;
+        known = true;
+    }
+    if (!known || !accounts_remove(name)) {
         return BROKER_FAILED;
     }
     const bool cleaned = !with_files || accounts_remove_files(name);
@@ -176,12 +179,14 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
     case BROKER_REMOVE_ACCOUNT_AND_FILES:
         allowed = check_password(signed_in, request->own_password);
         if (allowed != BROKER_DONE) return allowed;
-        return remove_account(signed_in, request->name,
+        return remove_account(request->name,
                               request->operation == BROKER_REMOVE_ACCOUNT_AND_FILES);
     case BROKER_REMOTE_LOGIN:
         allowed = check_password(signed_in, request->own_password);
         if (allowed != BROKER_DONE) return allowed;
         return remote_login_switch(request->target != 0u) ? BROKER_DONE : BROKER_FAILED;
+    case BROKER_SWITCH_USER:
+        return desks_ask_leave(signed_in->uid) ? BROKER_DONE : BROKER_FAILED;
     case BROKER_SAVE_MACHINE:
         return settings_store_machine_text(request->text) ? BROKER_DONE : BROKER_FAILED;
     case BROKER_SET_CLOCK:
@@ -209,14 +214,16 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
     }
 }
 
-void broker_server_poll(const account_t *signed_in)
+void broker_server_poll(uint32_t shown_uid)
 {
     if (g_listener < 0) return;
     int32_t fd;
     while ((fd = unix_socket_accept(g_listener)) >= 0) {
         broker_request_t request;
         memset(&request, 0, sizeof(request));
-        if (unix_socket_peer_uid(fd) == (int64_t)signed_in->uid && receive(fd, &request)) {
+        const int64_t peer = unix_socket_peer_uid(fd);
+        const account_t *signed_in = peer > 0 ? desks_find((uint32_t)peer) : NULL;
+        if (signed_in != NULL && receive(fd, &request)) {
             storage_begin(fd, signed_in->uid, request.new_password);
             const uint32_t answer = carry_out(signed_in, &request);
             if (answer == BROKER_WORKING) {
@@ -229,5 +236,5 @@ void broker_server_poll(const account_t *signed_in)
         (void)unix_socket_close(fd);
     }
     storage_poll();
-    storage_give_volumes(signed_in->uid);
+    if (shown_uid != 0u) storage_give_volumes(shown_uid);
 }

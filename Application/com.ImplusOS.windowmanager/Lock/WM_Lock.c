@@ -5,6 +5,7 @@
 #include "../Compositor/WM_Compositor.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
+#include "../Core/WM_Away.h"
 #include "../Font/WM_Font.h"
 #include "../IME/WM_Ime.h"
 #include "../Shot/WM_Screenshot.h"
@@ -106,16 +107,8 @@ bool wm_lock_possible(void)
     return session_get(&session) && has_password(&session);
 }
 
-bool wm_lock_engage(wm_state_t *state)
+void wm_lock_close_popups(wm_state_t *state)
 {
-    wm_lock_t *lock = &state->lock;
-    if (lock->active) return true;
-    session_t session;
-    if (!session_get(&session)) return false;
-    if (!has_password(&session)) {
-        wm_notification_add(state, TR("画面のロック"), TR("このユーザーにはパスワードがありません。"));
-        return false;
-    }
     wm_ime_finish(state);
     state->launcher_open = false;
     state->search_len = 0u;
@@ -127,10 +120,32 @@ bool wm_lock_engage(wm_state_t *state)
     wm_tray_panel_close(state);
     state->input.dragging = false;
     state->input.resizing = false;
+    wm_screenshot_cancel(state);
+}
+
+void wm_lock_open(wm_state_t *state)
+{
+    forget_password(&state->lock);
+    state->lock.active = false;
+    state->lock.failures = 0u;
+    state->lock.wait_until_ms = 0u;
+    state->lock.message[0] = '\0';
+}
+
+bool wm_lock_engage(wm_state_t *state)
+{
+    wm_lock_t *lock = &state->lock;
+    if (lock->active) return true;
+    session_t session;
+    if (!session_get(&session)) return false;
+    if (!has_password(&session)) {
+        wm_notification_add(state, TR("画面のロック"), TR("このユーザーにはパスワードがありません。"));
+        return false;
+    }
+    wm_lock_close_popups(state);
     forget_password(lock);
     snprintf(lock->user, sizeof(lock->user), "%s", session.user);
     lock->message[0] = '\0';
-    wm_screenshot_cancel(state);
     lock->active = true;
     wm_compositor_damage_all(state);
     return true;
@@ -200,7 +215,7 @@ static bool inside(wm_rect_t r, int32_t x, int32_t y)
 
 void wm_lock_press(wm_state_t *state, int32_t x, int32_t y)
 {
-    if (inside(switch_rect(state), x, y)) state->running = false;
+    if (inside(switch_rect(state), x, y)) wm_away_switch_user(state);
 }
 
 bool wm_lock_poll(wm_state_t *state, uint64_t now_ms)
@@ -278,7 +293,7 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
     }
 
     const wm_rect_t other = switch_rect(state);
-    const char *label = TR("サインアウトして切り替える");
+    const char *label = TR("ユーザーを切り替える");
     const uint32_t lw = wm_font_measure(&state->font, label, THEME_FONT_BODY);
     wm_canvas_fill_rounded(canvas, other, THEME_RADIUS, 0x40FFFFFFu);
     wm_font_draw(&state->font, canvas, other.x + ((int32_t)other.w - (int32_t)lw) / 2,

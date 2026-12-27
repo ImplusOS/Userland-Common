@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdio.h>
 #include <stddef.h>
 
 #include "File.h"
@@ -19,7 +20,7 @@
     "--window-position=0,0 --window-size=1024,680"
 
 #define CHROME_USER_PROFILE       ".config/chromium"
-#define CHROME_SESSION_PROFILE    "/tmp/chrome-profile"
+#define CHROME_SESSION_PROFILE    "chrome-profile"
 
 #define CHROME_LAUNCH_ARGS_FILE "/Userland/Chromium/Resource/launch.args"
 
@@ -91,8 +92,7 @@ void _start(void)
         env = session_tmp_env();
     }
     if (env != NULL) {
-        uint32_t n = cstrlen(CHROME_SESSION_PROFILE);
-        for (uint32_t i = 0; i <= n; ++i) profile[i] = CHROME_SESSION_PROFILE[i];
+        snprintf(profile, sizeof(profile), "%s/" CHROME_SESSION_PROFILE, session_tmp_home());
     }
 
     if (xsession_open(&session, "Chromium", CHROME_WINDOW_W,

@@ -1771,6 +1771,10 @@ int32_t volume_format(uint32_t id, const char *fs_type, const char *label)
 #define SYSCALL_FIREWALL_SET 293ULL
 #define SYSCALL_SYSTEM_SLEEP 294ULL
 #define SYSCALL_DISPLAY_POWER 295ULL
+#define SYSCALL_DESKTOP_SHOW 296ULL
+#define SYSCALL_DESKTOP_SHOWN 297ULL
+#define SYSCALL_PROCESS_GET_UID 298ULL
+#define SYSCALL_DISPLAY_RELEASE 299ULL
 
 int32_t system_sleep(void)
 {
@@ -1780,6 +1784,26 @@ int32_t system_sleep(void)
 int32_t display_set_power(bool on)
 {
     return (int32_t)syscall1(SYSCALL_DISPLAY_POWER, on ? 1u : 0u);
+}
+
+int32_t desktop_show(int32_t pid)
+{
+    return (int32_t)syscall1(SYSCALL_DESKTOP_SHOW, (uint64_t)(int64_t)pid);
+}
+
+int32_t desktop_shown(void)
+{
+    return (int32_t)syscall0(SYSCALL_DESKTOP_SHOWN);
+}
+
+uint32_t process_get_uid(int32_t pid)
+{
+    return (uint32_t)syscall1(SYSCALL_PROCESS_GET_UID, (uint64_t)(int64_t)pid);
+}
+
+void display_release_framebuffer(void)
+{
+    (void)syscall0(SYSCALL_DISPLAY_RELEASE);
 }
 
 int32_t firewall_get(firewall_state_t *out)

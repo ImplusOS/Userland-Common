@@ -3,12 +3,13 @@
 
 #include "LinuxEnv.h"
 #include "Process.h"
+#include "Session.h"
 #include "Socket.h"
 #include "Window.h"
 
 #define COMPOSITOR_PATH "/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.ELF"
 #define GTK3_DEMO_PATH  "/usr/bin/gtk3-demo"
-#define WL_SOCKET_PATH  "/tmp/wayland-0"
+#define WL_SOCKET_NAME  "wayland-0"
 
 #define COMPOSITOR_READY_TIMEOUT_MS 10000u
 #define COMPOSITOR_POLL_MS            25u
@@ -38,7 +39,9 @@ void _start(void)
     const char *compositor_arg = (strstr(arg, "panel") != NULL) ? "panel" : "";
 
     int32_t compositor = -1;
-    if (unix_socket_is_listening(WL_SOCKET_PATH) <= 0) {
+    char socket_path[SESSION_PATH_MAX];
+    if (!session_runtime_path(WL_SOCKET_NAME, socket_path, sizeof(socket_path))) process_exit(1);
+    if (unix_socket_is_listening(socket_path) <= 0) {
         compositor = process_spawn_with_arg(COMPOSITOR_PATH, compositor_arg);
         if (compositor < 0) {
             process_exit(1);
@@ -46,7 +49,7 @@ void _start(void)
 
         uint32_t waited = 0u;
         while (waited < COMPOSITOR_READY_TIMEOUT_MS) {
-            if (unix_socket_is_listening(WL_SOCKET_PATH) > 0) break;
+            if (unix_socket_is_listening(socket_path) > 0) break;
             sleep_ms(COMPOSITOR_POLL_MS);
             waited += COMPOSITOR_POLL_MS;
         }
