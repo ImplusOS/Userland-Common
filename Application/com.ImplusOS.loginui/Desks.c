@@ -6,6 +6,7 @@
 
 #include "BrokerServer.h"
 #include "Process.h"
+#include "FileShare.h"
 #include "RemoteLogin.h"
 #include "Window.h"
 
@@ -240,6 +241,7 @@ void desks_finish(uint32_t uid)
     desk->used = false;
     if (desks_count() == 0u) broker_server_close();
     remote_login_keep();
+    file_share_keep();
 }
 
 static bool has_ended(const desk_t *desk)

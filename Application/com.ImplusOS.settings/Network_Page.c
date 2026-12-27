@@ -24,8 +24,12 @@
 #define V6_LINE_FIELDS 32u
 #define OTHER_CARDS_MAX 7u
 #define SSH_SERVER     "/usr/bin/dropbear"
+#define SMB_SERVER     "/usr/bin/smbd"
+#define SHARE_PASSWORD_MIN 8u
 
-typedef enum { ASK_NOTHING = 0, ASK_SWITCH, ASK_ALLOW, ASK_FORGET, ASK_REMOTE, ASK_SHARE } question_t;
+typedef enum {
+    ASK_NOTHING = 0, ASK_SWITCH, ASK_ALLOW, ASK_FORGET, ASK_REMOTE, ASK_SHARE, ASK_FILES,
+} question_t;
 
 static struct {
     net_link_info_t link;
@@ -36,15 +40,21 @@ static struct {
     char dns[DNS_TEXT_MAX];
     firewall_state_t firewall;
     bool can_remote, remote;
+    bool can_share_files, shares_files;
+    session_t user;
     uint64_t read_at_ms;
 
     question_t asking;
     uint8_t protocol;
     uint16_t port;
-    text_field_t number, password;
+    text_field_t number, password, share_password, share_again;
     char message[MESSAGE_MAX];
     bool message_error;
-} n = {.password = {.secret = true}};
+} n = {
+    .password = {.secret = true},
+    .share_password = {.secret = true},
+    .share_again = {.secret = true},
+};
 
 static void tell(const char *text, bool error)
 {
@@ -130,6 +140,10 @@ static void refresh(void)
     if (firewall_get(&n.firewall) < 0) memset(&n.firewall, 0, sizeof(n.firewall));
     n.can_remote = access(SSH_SERVER, F_OK) == 0;
     n.remote = access(REMOTE_LOGIN_FLAG, F_OK) == 0;
+    char marker[sizeof(FILE_SHARE_USERS) + sizeof(n.user.user) + 1u];
+    n.can_share_files = access(SMB_SERVER, F_OK) == 0 && session_get(&n.user);
+    snprintf(marker, sizeof(marker), FILE_SHARE_USERS "/%s", n.user.user);
+    n.shares_files = n.can_share_files && access(marker, F_OK) == 0;
     read_v6();
     read_dns();
     n.read_at_ms = get_uptime_ms();
@@ -139,6 +153,8 @@ static void ask(question_t question)
 {
     n.asking = question;
     clear_field(&n.password);
+    clear_field(&n.share_password);
+    clear_field(&n.share_again);
     tell("", false);
     select_page_top();
     focus_field(&n.password);
@@ -160,6 +176,12 @@ static void ask_share(int32_t index)
 {
     (void)index;
     ask(ASK_SHARE);
+}
+
+static void ask_files(int32_t index)
+{
+    (void)index;
+    ask(ASK_FILES);
 }
 
 static void ask_forget(int32_t index)
@@ -189,16 +211,35 @@ static void cancel(int32_t index)
     (void)index;
     n.asking = ASK_NOTHING;
     clear_field(&n.password);
+    clear_field(&n.share_password);
+    clear_field(&n.share_again);
     tell("", false);
     select_page_top();
 }
 
+static bool share_password_is_good(void)
+{
+    const char *problem = NULL;
+    if (n.share_password.length < SHARE_PASSWORD_MIN) {
+        problem = TR("共有用のパスワードは 8 文字以上にしてください。");
+    } else if (strcmp(n.share_password.text, n.share_again.text) != 0) {
+        problem = TR("共有用のパスワードが一致しません。");
+    } else if (strcmp(n.share_password.text, n.password.text) == 0) {
+        problem = TR("ログインのパスワードとは別のものにしてください。");
+    }
+    if (problem != NULL) tell(problem, true);
+    return problem == NULL;
+}
+
 static void go_ahead(int32_t index)
 {
+    const bool files = n.asking == ASK_FILES;
+    if (files && !n.shares_files && !share_password_is_good()) return;
     const bool remote = n.asking == ASK_REMOTE;
     const bool share = n.asking == ASK_SHARE;
     const broker_result_t result =
-        share ? broker_switch_sharing(n.password.text, n.firewall.shared[0] == '\0')
+        files ? broker_switch_file_share(n.password.text, n.share_password.text)
+        : share ? broker_switch_sharing(n.password.text, n.firewall.shared[0] == '\0')
         : remote ? broker_switch_remote_login(n.password.text, !n.remote)
         : n.asking == ASK_SWITCH
             ? broker_switch_firewall(n.password.text, n.firewall.enabled == 0u)
@@ -212,10 +253,12 @@ static void go_ahead(int32_t index)
     }
     cancel(index);
     if (result == BROKER_DONE) clear_field(&n.number);
-    const char *done = share ? TR("インターネット共有を変更しました。")
+    const char *done = files ? TR("ファイル共有を変更しました。")
+                       : share ? TR("インターネット共有を変更しました。")
                        : remote ? TR("リモートログインを変更しました。")
                               : TR("ファイアウォールを変更しました。");
-    const char *failed = share ? TR("インターネット共有を変更できませんでした。")
+    const char *failed = files ? TR("ファイル共有を変更できませんでした。")
+                         : share ? TR("インターネット共有を変更できませんでした。")
                          : remote ? TR("リモートログインを変更できませんでした。")
                                 : TR("ファイアウォールを変更できませんでした。");
     tell(result == BROKER_DONE ? done : failed, result != BROKER_DONE);
@@ -229,6 +272,9 @@ static void draw_question(void)
         snprintf(heading, sizeof(heading), "%s",
                  n.remote ? TR("リモートログインを切りますか?")
                           : TR("リモートログインを入れますか?"));
+    } else if (n.asking == ASK_FILES) {
+        snprintf(heading, sizeof(heading), "%s",
+                 n.shares_files ? TR("ファイル共有を切りますか?") : TR("ファイル共有を入れますか?"));
     } else if (n.asking == ASK_SHARE) {
         snprintf(heading, sizeof(heading), "%s",
                  n.firewall.shared[0] != '\0' ? TR("インターネット共有を切りますか?")
@@ -246,6 +292,12 @@ static void draw_question(void)
     row_heading(heading);
     row_note(n.message, n.message_error);
     row_field(TR("あなたのパスワード"), &n.password);
+    if (n.asking == ASK_FILES && !n.shares_files) {
+        row_field(TR("共有用のパスワード (新しく決めます)"), &n.share_password);
+        row_field(TR("共有用のパスワード (もう一度)"), &n.share_again);
+        row_note(TR("ほかのコンピューターから入るときに使います。ログインのパスワードとは別のものにしてください。"),
+                 false);
+    }
     row_button("", TR("変更"), go_ahead, 0);
     row_button("", TR("キャンセル"), cancel, 0);
 }
@@ -297,6 +349,22 @@ static void draw_remote(void)
     }
 }
 
+static void draw_files(void)
+{
+    row_heading(TR("ファイル共有"));
+    row_switch(TR("自分のホームフォルダーを共有"),
+               TR("同じネットワークのほかのコンピューターから、共有用のパスワードで開けます (SMB)"),
+               n.shares_files, ask_files);
+    if (n.shares_files && n.link.ipv4 != 0u) {
+        const struct in_addr raw = {.s_addr = htonl(n.link.ipv4)};
+        char address[INET_ADDRSTRLEN], text[128];
+        snprintf(text, sizeof(text), "smb://%s/%s",
+                 inet_ntop(AF_INET, &raw, address, sizeof(address)), n.user.user);
+        row_text(TR("アドレス"), text);
+        row_text(TR("ユーザー名"), n.user.user);
+    }
+}
+
 static void draw_ports(void)
 {
     uint32_t plain = 0u;
@@ -331,6 +399,7 @@ void network_draw(void)
     row_note(n.message, n.message_error);
     draw_connection();
     if (n.can_remote) draw_remote();
+    if (n.can_share_files) draw_files();
     row_heading(TR("インターネット共有"));
     row_switch(TR("ほかの機器にインターネット接続を分ける"),
                TR("ほかのカードや仮想ネットワークの機器は、このコンピューターを通して外へ出られます"),
@@ -351,6 +420,8 @@ void network_opened(void)
     n.asking = ASK_NOTHING;
     clear_field(&n.number);
     clear_field(&n.password);
+    clear_field(&n.share_password);
+    clear_field(&n.share_again);
     tell("", false);
     refresh();
 }

@@ -7,6 +7,7 @@
 
 #include "Desks.h"
 #include "Snapshots.h"
+#include "FileShare.h"
 #include "RemoteLogin.h"
 #include "Language.h"
 #include "File.h"
@@ -1582,6 +1583,7 @@ int _start(void)
     accounts_protect_files();
     (void)firewall_apply_saved();
     remote_login_keep();
+    file_share_keep();
     g_count = accounts_load(g_accounts, ACCOUNTS_MAX);
     g.sel = 0;
     try_autologin();

@@ -10,6 +10,7 @@
 #include "Broker.h"
 #include "Desks.h"
 #include "DiskKeys.h"
+#include "FileShare.h"
 #include "Firewall.h"
 #include "Network.h"
 #include "Process.h"
@@ -109,6 +110,7 @@ static broker_result_t remove_account(const char *name, bool with_files)
     if (!known || !accounts_remove(name)) {
         return BROKER_FAILED;
     }
+    file_share_forget(name);
     const bool cleaned = !with_files || accounts_remove_files(name);
     accounts_publish();
     return cleaned ? BROKER_DONE : BROKER_FILES_LEFT;
@@ -191,6 +193,11 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
         allowed = check_password(signed_in, request->own_password);
         if (allowed != BROKER_DONE) return allowed;
         return remote_login_switch(request->target != 0u) ? BROKER_DONE : BROKER_FAILED;
+    case BROKER_FILE_SHARE:
+        allowed = check_password(signed_in, request->own_password);
+        if (allowed != BROKER_DONE) return allowed;
+        return file_share_switch(signed_in->name, request->new_password) ? BROKER_DONE
+                                                                         : BROKER_FAILED;
     case BROKER_SWITCH_USER:
         return desks_ask_leave(signed_in->uid) ? BROKER_DONE : BROKER_FAILED;
     case BROKER_SAVE_MACHINE:
