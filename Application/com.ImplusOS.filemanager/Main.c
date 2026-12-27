@@ -74,8 +74,8 @@ static bool read_volumes(void)
     const int32_t count = volume_list(volumes, VOLUME_LIST_MAX);
     for (int32_t i = 0; i < count && g_place_count < PLACES_MAX; ++i) {
         const volume_info_t *v = &volumes[i];
-        const bool locked = strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0 &&
-                            (v->flags & VOLUME_FLAG_UNLOCKED) == 0u;
+        const bool locked = (v->flags & (VOLUME_FLAG_NEEDS_KEY | VOLUME_FLAG_UNLOCKED)) ==
+                            VOLUME_FLAG_NEEDS_KEY;
         if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u ||
             ((v->flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_CAN_MOUNT)) == 0u && !locked)) continue;
         char path[FM_PATH_MAX];
@@ -517,6 +517,16 @@ static struct {
     uint32_t before_count;
 } g_unlock;
 
+static bool has_recovery_key(uint32_t id)
+{
+    static volume_info_t volumes[VOLUME_LIST_MAX];
+    const int32_t count = volume_list(volumes, VOLUME_LIST_MAX);
+    for (int32_t i = 0; i < count; ++i) {
+        if (volumes[i].id == id) return strcmp(volumes[i].fs_type, VOLUME_BITLOCKER) == 0;
+    }
+    return false;
+}
+
 static void ask_disk_key(uint32_t volume, const char *name, const char *problem)
 {
     char label[sizeof(g_unlock.name)];
@@ -532,6 +542,10 @@ static void ask_disk_key(uint32_t volume, const char *name, const char *problem)
     snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", label);
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
              problem != NULL ? problem : TR("このディスクを開くにはパスフレーズが必要です。"));
+    if (has_recovery_key(volume)) {
+        snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
+                 TR("BitLocker の回復キー (48 桁) でも開けます。"));
+    }
     g.dlg.field_secret[g.dlg.fields] = true;
     g.dlg.field_label[g.dlg.fields++] = TR("パスフレーズ");
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("開く"));

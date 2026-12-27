@@ -21,7 +21,7 @@
 #define TOOL_BUSY       4
 #define TOOL_WRONG_KEY  5
 #define TOOL_NOT_KNOWN  6
-#define ANSWER_MAX      256u
+#define ANSWER_MAX      512u
 #define LET_GO_MS       2000u
 #define GIVE_EVERY_MS   1000u
 #define MODE_KEPT       0u
@@ -293,7 +293,7 @@ broker_result_t storage_format(uint32_t id, const char *fs_type, const char *lab
 broker_result_t storage_unlock(uint32_t id)
 {
     volume_info_t volume;
-    if (!find(id, &volume) || strcmp(volume.fs_type, VOLUME_ENCRYPTED) != 0) return BROKER_FAILED;
+    if (!find(id, &volume) || (volume.flags & VOLUME_FLAG_NEEDS_KEY) == 0u) return BROKER_FAILED;
     if ((volume.flags & VOLUME_FLAG_UNLOCKED) != 0u) return BROKER_DONE;
     if (is_worked_on(id)) return BROKER_BUSY;
     return start_key_job("unlock", &volume, volume.label, AFTER_UNLOCK);
@@ -373,6 +373,14 @@ static bool parse_key(const char *text, volume_key_t *out)
     out->offset_bytes = strtoull(text, &rest, 10);
     out->length_bytes = strtoull(rest, &rest, 10);
     out->unit_bytes = (uint32_t)strtoul(rest, &rest, 10);
+    out->cipher = (uint32_t)strtoul(rest, &rest, 10);
+    out->flags = (uint32_t)strtoul(rest, &rest, 10);
+    out->start_offset = strtoull(rest, &rest, 10);
+    out->start_bytes = strtoull(rest, &rest, 10);
+    for (uint32_t i = 0; i < VOLUME_KEY_HIDDEN_MAX; ++i) {
+        out->hidden_offset[i] = strtoull(rest, &rest, 10);
+    }
+    out->hidden_bytes = strtoull(rest, &rest, 10);
     while (*rest == ' ') ++rest;
     while (digit_value(rest[0]) < 16u && digit_value(rest[1]) < 16u) {
         if (out->key_bytes == VOLUME_KEY_MAX) return false;

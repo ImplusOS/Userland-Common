@@ -397,6 +397,11 @@ static void draw_open_question(void)
     snprintf(heading, sizeof(heading), TR("%s を開く"), s.subject);
     row_heading(heading);
     row_note(s.message, s.message_error);
+    for (uint32_t i = 0u; i < s.volume_count; ++i) {
+        if (s.volumes[i].id == s.target && strcmp(s.volumes[i].fs_type, VOLUME_BITLOCKER) == 0) {
+            row_note(TR("BitLocker の回復キー (48 桁) でも開けます。"), false);
+        }
+    }
     row_field(TR("パスフレーズ"), &s.passphrase);
     row_button("", TR("開く"), go_ahead, 0);
     row_button("", TR("キャンセル"), cancel, 0);
@@ -495,7 +500,8 @@ static void draw_volume(uint32_t index)
     const volume_info_t *v = &s.volumes[index];
     const bool mounted = (v->flags & VOLUME_FLAG_MOUNTED) != 0u;
     const bool fixed = (v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u;
-    const bool encrypted = strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0;
+    const bool encrypted = (v->flags & VOLUME_FLAG_NEEDS_KEY) != 0u;
+    const bool ours = strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0;
     const bool unlocked = (v->flags & VOLUME_FLAG_UNLOCKED) != 0u;
     char total[32], left[32], detail[160];
     size_text(v->total_bytes, total, sizeof(total));
@@ -503,6 +509,8 @@ static void draw_volume(uint32_t index)
     const char *type = v->fs_type[0] == '\0'               ? TR("未フォーマット")
                        : strcmp(v->fs_type, "lvm2") == 0       ? TR("LVM の一部")
                        : strcmp(v->fs_type, "linux_raid") == 0 ? TR("RAID の一部")
+                       : encrypted && !ours && unlocked        ? TR("BitLocker・開いています")
+                       : encrypted && !ours                    ? "BitLocker"
                        : unlocked                              ? TR("暗号化 (LUKS)・開いています")
                        : encrypted                             ? TR("暗号化 (LUKS)") : v->fs_type;
     if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) == VOLUME_FLAG_EFI) {
@@ -523,7 +531,7 @@ static void draw_volume(uint32_t index)
     if (encrypted && !unlocked && s.has_tools) {
         actions[count++] = (row_action_t){TR("開く…"), ask_open};
     }
-    if (encrypted && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
+    if (ours && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
         actions[count++] = (row_action_t){TR("パスフレーズ…"), ask_change_key};
     }
     if (is_system_lock(v) && s.opens_itself != BROKER_UNSUPPORTED) {
