@@ -9,6 +9,7 @@
 
 #include "Broker.h"
 #include "Desks.h"
+#include "DiskKeys.h"
 #include "Firewall.h"
 #include "Network.h"
 #include "Process.h"
@@ -195,6 +196,8 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
         return storage_mount(request->target);
     case BROKER_VOLUME_UNLOCK:
         return storage_unlock(request->target);
+    case BROKER_VOLUME_CHANGE_KEY:
+        return disk_keys_change(request->target, request->text, request->new_password);
     case BROKER_VOLUME_CHECK:
         return storage_check(request->target);
     case BROKER_VOLUME_EJECT:

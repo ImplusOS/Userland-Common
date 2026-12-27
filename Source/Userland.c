@@ -17,6 +17,7 @@
 #include "Unicode/UTF8/UTF8.h"
 #include "Crypto/Crypto.h"
 #include <Identifier/Identifier.h>
+#include "DiskUnlock.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
@@ -664,12 +665,25 @@ static void key_state_set(uint64_t key_state[KEY_STATE_WORDS],
     }
 }
 
-static int prompt_user_input(const char *title, const char *prompt,
+#define KEY_SWITCH_LAYOUT 60u
+
+static keymap_layout_t *g_prompt_layout;
+static const char *g_prompt_status = "";
+
+static const char *prompt_text(const char *prompt, char *out, size_t out_size) {
+    if (g_prompt_layout == NULL) return prompt;
+    snprintf(out, out_size, "%s   [F2] %s", prompt, keymap_label(*g_prompt_layout));
+    return out;
+}
+
+static int prompt_user_input(const char *title, const char *prompt_plain,
                              char *out, size_t out_size, bool hidden) {
     size_t pos = 0;
     out[0] = '\0';
 
-    draw_login_screen(title, prompt, out, hidden, "");
+    char prompt_buffer[160];
+    const char *prompt = prompt_text(prompt_plain, prompt_buffer, sizeof(prompt_buffer));
+    draw_login_screen(title, prompt, out, hidden, g_prompt_status);
 
     uint64_t key_down[KEY_STATE_WORDS];
     memset(key_down, 0, sizeof(key_down));
@@ -692,6 +706,16 @@ static int prompt_user_input(const char *title, const char *prompt,
         }
 
         key_state_set(key_down, ev.keycode, true);
+
+        if (g_prompt_layout != NULL) {
+            if (ev.keycode == KEY_SWITCH_LAYOUT) {
+                *g_prompt_layout = (keymap_layout_t)((*g_prompt_layout + 1) % KEYMAP_COUNT);
+                prompt = prompt_text(prompt_plain, prompt_buffer, sizeof(prompt_buffer));
+                draw_login_screen(title, prompt, out, hidden, "");
+                continue;
+            }
+            keymap_apply(*g_prompt_layout, &ev);
+        }
 
         if (ev.ascii == '\r' || ev.ascii == '\n') {
             return 1;
@@ -1179,7 +1203,33 @@ static void serial_write_dec(uint32_t value)
 
 int Enable_Login = false;
 
+#define UNLOCK_TITLE  "ディスクのロック解除 / Unlock disk"
+#define UNLOCK_PROMPT "パスフレーズ / Passphrase"
+
+static void ask_disk_passphrase(char *out, size_t capacity, const char *status,
+                                keymap_layout_t *layout) {
+    g_prompt_layout = layout;
+    g_prompt_status = status;
+    (void)prompt_user_input(UNLOCK_TITLE, UNLOCK_PROMPT, out, capacity, true);
+    g_prompt_layout = NULL;
+    g_prompt_status = "";
+}
+
+static void tell_disk_state(const char *text) {
+    draw_login_screen(UNLOCK_TITLE, text, "", true, "");
+}
+
+static void unlock_system_disk(void) {
+    static const disk_unlock_screen_t screen = { ask_disk_passphrase, tell_disk_state };
+    if (!disk_unlock_is_needed()) return;
+    load_default_font();
+    disk_unlock_run(&screen);
+    free(g_bg_cache);
+    g_bg_cache = NULL;
+}
+
 void _start(void) {
+    unlock_system_disk();
 
     static const char *const dhcp_paths[] = {
         "/Userland/com.ImplusOS.dhcpclient/com.ImplusOS.dhcpclient.ELF",

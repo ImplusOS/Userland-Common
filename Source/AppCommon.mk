@@ -55,6 +55,9 @@ COMMON_OBJS := $(COMMON_LIBS_DIR)/Syscalls.o \
                $(COMMON_LIBS_DIR)/API/Png.o \
                $(COMMON_LIBS_DIR)/API/TimeZone.o \
                $(COMMON_LIBS_DIR)/API/Keymap.o \
+               $(COMMON_LIBS_DIR)/API/Luks.o \
+               $(COMMON_LIBS_DIR)/API/LuksDisk.o \
+               $(COMMON_LIBS_DIR)/API/LuksJson.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/math.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/stdio.o \
                $(COMMON_LIBRARY_OBJS)

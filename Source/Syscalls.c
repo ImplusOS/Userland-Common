@@ -1728,6 +1728,7 @@ int32_t file_set_owner(const char *path, uint32_t uid, uint32_t gid, uint32_t mo
 #define VOLUME_CONTROL_UNLOCK  5ULL
 #define VOLUME_CONTROL_LOCK    6ULL
 #define VOLUME_CONTROL_ENCLOSING 7ULL
+#define VOLUME_CONTROL_MAKE_ROOT 8ULL
 
 int32_t volume_list(volume_info_t *out, uint32_t max)
 {
@@ -1758,6 +1759,12 @@ int32_t volume_lock(uint32_t id)
 int32_t volume_enclosing(uint32_t id)
 {
     return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_ENCLOSING, (uint64_t)id, 0u,
+                             0u);
+}
+
+int32_t volume_make_root(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_MAKE_ROOT, (uint64_t)id, 0u,
                              0u);
 }
 

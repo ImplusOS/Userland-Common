@@ -19,6 +19,7 @@
 #define TABLE_RESERVE   34u
 #define KERNEL_TYPES    2u
 #define PROTOCOL_NONE   0u
+#define KEY_LENGTH_MIN  8u
 #define TOOL_PATH       "/usr/bin/volume-tool"
 
 typedef struct {
@@ -42,7 +43,7 @@ static struct {
     uint32_t target;
     char subject[96];
     int32_t type;
-    text_field_t label, size, password, passphrase, again;
+    text_field_t label, size, password, passphrase, again, old_passphrase;
     char message[MESSAGE_MAX];
     bool message_error;
     bool has_tools;
@@ -52,6 +53,7 @@ static struct {
 } s = {
     .password = {.secret = true},
     .passphrase = {.secret = true},
+    .old_passphrase = {.secret = true},
     .again = {.secret = true},
 };
 
@@ -182,6 +184,7 @@ static void clear_secrets(void)
     clear_field(&s.password);
     clear_field(&s.passphrase);
     clear_field(&s.again);
+    clear_field(&s.old_passphrase);
 }
 
 static void ask_about(broker_operation_t operation, uint32_t target, const char *subject)
@@ -207,6 +210,12 @@ static void ask_open(int32_t index)
 {
     const volume_info_t *v = volume_at(index);
     if (v != NULL) ask_about(BROKER_VOLUME_UNLOCK, v->id, v->name);
+}
+
+static void ask_change_key(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v != NULL) ask_about(BROKER_VOLUME_CHANGE_KEY, v->id, v->name);
 }
 
 static void ask_remove_partition(int32_t index)
@@ -285,13 +294,19 @@ static void check_volume(int32_t index)
 static bool makes_encrypted(void)
 {
     return s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
+           s.asking != BROKER_VOLUME_CHANGE_KEY &&
            strcmp(g_types[s.type].id, VOLUME_ENCRYPTED) == 0;
 }
 
 static const char *passphrase_problem(void)
 {
     const bool opens = s.asking == BROKER_VOLUME_UNLOCK;
-    if (!opens && !makes_encrypted()) return NULL;
+    const bool changes = s.asking == BROKER_VOLUME_CHANGE_KEY;
+    if (!opens && !changes && !makes_encrypted()) return NULL;
+    if (changes && s.old_passphrase.length == 0u) return TR("パスフレーズを入力してください。");
+    if (changes && s.passphrase.length < KEY_LENGTH_MIN) {
+        return TR("新しいパスフレーズは 8 文字以上にしてください。");
+    }
     if (s.passphrase.length == 0u) return TR("パスフレーズを入力してください。");
     return !opens && strcmp(s.passphrase.text, s.again.text) != 0
                ? TR("パスフレーズが一致しません。") : NULL;
@@ -303,6 +318,7 @@ static void go_ahead(int32_t index)
     broker_storage_t change = {
         .operation = s.asking, .target = s.target, .fs_type = g_types[s.type].id,
         .label = s.label.text, .passphrase = s.passphrase.text,
+        .old_passphrase = s.old_passphrase.text,
     };
     const char *problem = passphrase_problem();
     if (problem != NULL) {
@@ -315,8 +331,9 @@ static void go_ahead(int32_t index)
     }
     if (s.working) return;
     begin(s.password.text, &change,
-          s.asking == BROKER_VOLUME_UNLOCK ? TR("暗号化ディスクを開きました。")
-                                           : TR("ストレージを変更しました。"));
+          s.asking == BROKER_VOLUME_UNLOCK       ? TR("暗号化ディスクを開きました。")
+          : s.asking == BROKER_VOLUME_CHANGE_KEY ? TR("パスフレーズを変更しました。")
+                                                 : TR("ストレージを変更しました。"));
     clear_secrets();
 }
 
@@ -330,6 +347,8 @@ static void take_answer(void)
         focus_field(&s.password);
     } else if (s.asking == BROKER_VOLUME_UNLOCK && result == BROKER_WRONG_KEY) {
         focus_field(&s.passphrase);
+    } else if (s.asking == BROKER_VOLUME_CHANGE_KEY && result == BROKER_WRONG_KEY) {
+        focus_field(&s.old_passphrase);
     } else {
         stop_asking(0);
         refresh();
@@ -348,8 +367,26 @@ static void draw_open_question(void)
     row_button("", TR("キャンセル"), cancel, 0);
 }
 
+static void draw_key_question(void)
+{
+    char heading[160];
+    snprintf(heading, sizeof(heading), TR("%s のパスフレーズを変更"), s.subject);
+    row_heading(heading);
+    row_note(TR("パスフレーズを忘れると、二度と開けません。"), true);
+    row_note(s.message, s.message_error);
+    row_field(TR("今のパスフレーズ"), &s.old_passphrase);
+    row_field(TR("新しいパスフレーズ"), &s.passphrase);
+    row_field(TR("もう一度入力"), &s.again);
+    row_button("", TR("変更"), go_ahead, 0);
+    row_button("", TR("キャンセル"), cancel, 0);
+}
+
 static void draw_question(void)
 {
+    if (s.asking == BROKER_VOLUME_CHANGE_KEY) {
+        draw_key_question();
+        return;
+    }
     if (s.asking == BROKER_VOLUME_UNLOCK) {
         draw_open_question();
         return;
@@ -415,7 +452,7 @@ static void draw_volume(uint32_t index)
                        : encrypted                             ? TR("暗号化 (LUKS)") : v->fs_type;
     if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) == VOLUME_FLAG_EFI) {
         snprintf(detail, sizeof(detail), TR("%s・%s・起動用"), type, total);
-    } else if (mounted || fixed) {
+    } else if (mounted || (fixed && !encrypted)) {
         snprintf(detail, sizeof(detail), TR("%s・%s 中 %s 空き%s"), type, total, left,
                  (v->flags & VOLUME_FLAG_READ_ONLY) != 0u ? TR("・読み取り専用") : "");
     } else {
@@ -427,9 +464,12 @@ static void draw_volume(uint32_t index)
     if (!fixed && !mounted && (v->flags & VOLUME_FLAG_CAN_MOUNT) != 0u) {
         actions[count++] = (row_action_t){TR("接続"), connect_volume};
     }
-    if (unlocked) actions[count++] = (row_action_t){TR("閉じる"), eject_volume};
+    if (unlocked && !fixed) actions[count++] = (row_action_t){TR("閉じる"), eject_volume};
     if (encrypted && !unlocked && s.has_tools) {
         actions[count++] = (row_action_t){TR("開く…"), ask_open};
+    }
+    if (encrypted && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
+        actions[count++] = (row_action_t){TR("パスフレーズ…"), ask_change_key};
     }
     if (!fixed && can_check(v)) actions[count++] = (row_action_t){TR("検査"), check_volume};
     if (!fixed && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
@@ -439,7 +479,7 @@ static void draw_volume(uint32_t index)
         }
     }
     const bool root = (v->flags & VOLUME_FLAG_SYSTEM) != 0u;
-    row_actions(root ? "ImplusOS" : v->name, detail, actions, count, (int32_t)index);
+    row_actions(root && !encrypted ? "ImplusOS" : v->name, detail, actions, count, (int32_t)index);
 }
 
 void storage_draw(void)
