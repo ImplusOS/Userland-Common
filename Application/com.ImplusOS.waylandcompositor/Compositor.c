@@ -33,6 +33,32 @@ bool         g_dirty;
 
 uint32_t wlc_now_ms(void) { return (uint32_t)get_uptime_ms(); }
 
+#define SCALE_UNIT 100
+
+uint32_t wlc_output_client_scale(void)
+{
+    return (g_out.scale + (uint32_t)SCALE_UNIT - 1u) / (uint32_t)SCALE_UNIT;
+}
+
+static int32_t to_panel(int32_t length)
+{
+    return length * (int32_t)g_out.scale / SCALE_UNIT;
+}
+
+static int32_t from_panel(int32_t length)
+{
+    return length * SCALE_UNIT / (int32_t)g_out.scale;
+}
+
+static void output_set_panel(uint32_t w, uint32_t h)
+{
+    if (g_out.scale == 0u) g_out.scale = (uint32_t)SCALE_UNIT;
+    g_out.panel_w = w;
+    g_out.panel_h = h;
+    g_out.w = (uint32_t)from_panel((int32_t)w);
+    g_out.h = (uint32_t)from_panel((int32_t)h);
+}
+
 static void zorder_remove(int32_t index)
 {
     uint32_t out = 0;
@@ -239,36 +265,88 @@ static inline uint32_t blend(uint32_t src, uint32_t dst)
 static void paint_background(uint32_t *dst)
 {
 
-    for (uint32_t y = 0; y < g_out.h; y++) {
-        uint32_t t = (g_out.h > 1u) ? (y * 255u) / (g_out.h - 1u) : 0u;
+    for (uint32_t y = 0; y < g_out.panel_h; y++) {
+        uint32_t t = (g_out.panel_h > 1u) ? (y * 255u) / (g_out.panel_h - 1u) : 0u;
         uint32_t r = 0x14u + (0x08u * t) / 255u;
         uint32_t g = 0x18u + (0x0au * t) / 255u;
         uint32_t b = 0x1eu + (0x10u * t) / 255u;
         uint32_t c = 0xff000000u | (r << 16) | (g << 8) | b;
-        uint32_t *row = dst + (size_t)y * g_out.w;
-        for (uint32_t x = 0; x < g_out.w; x++) row[x] = c;
+        uint32_t *row = dst + (size_t)y * g_out.panel_w;
+        for (uint32_t x = 0; x < g_out.panel_w; x++) row[x] = c;
+    }
+}
+
+typedef struct {
+    int32_t x0, y0, x1, y1;
+} span_t;
+
+static uint32_t mix(uint32_t a, uint32_t b, uint32_t part)
+{
+    const uint32_t rest = 256u - part;
+    const uint32_t low = (((a & 0x00ff00ffu) * rest + (b & 0x00ff00ffu) * part) >> 8) & 0x00ff00ffu;
+    const uint32_t high = ((a >> 8) & 0x00ff00ffu) * rest + ((b >> 8) & 0x00ff00ffu) * part;
+    return low | (high & 0xff00ff00u);
+}
+
+static void paint_exact(uint32_t *dst, const wlc_window_t *w, int32_t left, int32_t top, span_t clip)
+{
+    for (int32_t y = clip.y0; y < clip.y1; y++) {
+        const uint32_t *s = w->pixels + (size_t)(y - top) * w->buffer_w + (size_t)(clip.x0 - left);
+        uint32_t *d = dst + (size_t)y * g_out.panel_w + (size_t)clip.x0;
+        for (int32_t x = clip.x0; x < clip.x1; x++) {
+            *d = blend(*s, *d);
+            ++s; ++d;
+        }
+    }
+}
+
+static uint32_t source_at(int32_t position, uint32_t source, uint32_t shown)
+{
+    const int64_t at = ((int64_t)(2 * position + 1) * source * 256) / (2 * (int64_t)shown) - 128;
+    const int64_t last = ((int64_t)source - 1) * 256;
+    return (uint32_t)(at < 0 ? 0 : at > last ? last : at);
+}
+
+static void paint_resampled(uint32_t *dst, const wlc_window_t *w, span_t whole, span_t clip)
+{
+    const uint32_t shown_w = (uint32_t)(whole.x1 - whole.x0);
+    const uint32_t shown_h = (uint32_t)(whole.y1 - whole.y0);
+    for (int32_t y = clip.y0; y < clip.y1; y++) {
+        const uint32_t sy = source_at(y - whole.y0, w->buffer_h, shown_h);
+        const uint32_t *upper = w->pixels + (size_t)(sy >> 8) * w->buffer_w;
+        const uint32_t *lower = (sy >> 8) + 1u < w->buffer_h ? upper + w->buffer_w : upper;
+        uint32_t *d = dst + (size_t)y * g_out.panel_w + (size_t)clip.x0;
+        for (int32_t x = clip.x0; x < clip.x1; x++) {
+            const uint32_t sx = source_at(x - whole.x0, w->buffer_w, shown_w);
+            const uint32_t left = sx >> 8;
+            const uint32_t right = left + 1u < w->buffer_w ? left + 1u : left;
+            const uint32_t pixel = mix(mix(upper[left], upper[right], sx & 255u),
+                                       mix(lower[left], lower[right], sx & 255u), sy & 255u);
+            *d = blend(pixel, *d);
+            ++d;
+        }
     }
 }
 
 static void paint_window(uint32_t *dst, const wlc_window_t *w)
 {
-    if (!w->pixels || !w->w || !w->h) return;
+    if (!w->pixels || !w->buffer_w || !w->buffer_h) return;
 
-    int32_t x0 = w->x < 0 ? 0 : w->x;
-    int32_t y0 = w->y < 0 ? 0 : w->y;
-    int32_t x1 = w->x + (int32_t)w->w;
-    int32_t y1 = w->y + (int32_t)w->h;
-    if (x1 > (int32_t)g_out.w) x1 = (int32_t)g_out.w;
-    if (y1 > (int32_t)g_out.h) y1 = (int32_t)g_out.h;
-    if (x1 <= x0 || y1 <= y0) return;
+    const span_t whole = {
+        to_panel(w->x), to_panel(w->y),
+        to_panel(w->x) + to_panel((int32_t)w->w), to_panel(w->y) + to_panel((int32_t)w->h),
+    };
+    span_t clip = whole;
+    if (clip.x0 < 0) clip.x0 = 0;
+    if (clip.y0 < 0) clip.y0 = 0;
+    if (clip.x1 > (int32_t)g_out.panel_w) clip.x1 = (int32_t)g_out.panel_w;
+    if (clip.y1 > (int32_t)g_out.panel_h) clip.y1 = (int32_t)g_out.panel_h;
+    if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0) return;
 
-    for (int32_t y = y0; y < y1; y++) {
-        const uint32_t *s = w->pixels + (size_t)(y - w->y) * w->w + (size_t)(x0 - w->x);
-        uint32_t *d = dst + (size_t)y * g_out.w + (size_t)x0;
-        for (int32_t x = x0; x < x1; x++) {
-            *d = blend(*s, *d);
-            ++s; ++d;
-        }
+    if (whole.x1 - whole.x0 == (int32_t)w->buffer_w && whole.y1 - whole.y0 == (int32_t)w->buffer_h) {
+        paint_exact(dst, w, whole.x0, whole.y0, clip);
+    } else {
+        paint_resampled(dst, w, whole, clip);
     }
 }
 
@@ -296,14 +374,14 @@ static const char *const k_cursor[] = {
 static void paint_cursor(uint32_t *dst)
 {
     for (int32_t row = 0; row < CURSOR_H; row++) {
-        int32_t y = g_ptr_y + row;
-        if (y < 0 || y >= (int32_t)g_out.h) continue;
+        int32_t y = to_panel(g_ptr_y) + row;
+        if (y < 0 || y >= (int32_t)g_out.panel_h) continue;
         const char *line = k_cursor[row];
         for (int32_t col = 0; line[col]; col++) {
-            int32_t x = g_ptr_x + col;
-            if (x < 0 || x >= (int32_t)g_out.w) continue;
-            if (line[col] == 'X')      dst[(size_t)y * g_out.w + (size_t)x] = 0xff000000u;
-            else if (line[col] == 'o') dst[(size_t)y * g_out.w + (size_t)x] = 0xffffffffu;
+            int32_t x = to_panel(g_ptr_x) + col;
+            if (x < 0 || x >= (int32_t)g_out.panel_w) continue;
+            if (line[col] == 'X')      dst[(size_t)y * g_out.panel_w + (size_t)x] = 0xff000000u;
+            else if (line[col] == 'o') dst[(size_t)y * g_out.panel_w + (size_t)x] = 0xffffffffu;
         }
     }
 }
@@ -314,7 +392,7 @@ static void compose(void)
     if (!dst) return;
 
     if (g_out.hosted)
-        memset(dst, 0, (size_t)g_out.w * g_out.h * sizeof(uint32_t));
+        memset(dst, 0, (size_t)g_out.panel_w * g_out.panel_h * sizeof(uint32_t));
     else
         paint_background(dst);
     for (uint32_t i = 0; i < g_zcount; i++) {
@@ -329,31 +407,31 @@ static void compose(void)
 static void output_flush(void)
 {
     if (g_out.hosted) {
-        window_damage(g_out.win, 0u, 0u, g_out.w, g_out.h);
+        window_damage(g_out.win, 0u, 0u, g_out.panel_w, g_out.panel_h);
         return;
     }
 
     if (g_out.fb) {
-        uint32_t stride = g_out.fb_stride < g_out.w ? g_out.w : g_out.fb_stride;
-        for (uint32_t y = 0; y < g_out.h; y++) {
+        uint32_t stride = g_out.fb_stride < g_out.panel_w ? g_out.panel_w : g_out.fb_stride;
+        for (uint32_t y = 0; y < g_out.panel_h; y++) {
             memcpy(&g_out.fb[(size_t)y * stride],
-                   &g_out.canvas[(size_t)y * g_out.w],
-                   (size_t)g_out.w * sizeof(uint32_t));
+                   &g_out.canvas[(size_t)y * g_out.panel_w],
+                   (size_t)g_out.panel_w * sizeof(uint32_t));
         }
     } else {
 
-        for (uint32_t y = 0; y < g_out.h; y++) {
-            const uint32_t *row = &g_out.canvas[(size_t)y * g_out.w];
+        for (uint32_t y = 0; y < g_out.panel_h; y++) {
+            const uint32_t *row = &g_out.canvas[(size_t)y * g_out.panel_w];
             uint32_t x = 0u;
-            while (x < g_out.w) {
+            while (x < g_out.panel_w) {
                 uint32_t run = 1u;
-                while (x + run < g_out.w && row[x + run] == row[x]) run++;
+                while (x + run < g_out.panel_w && row[x + run] == row[x]) run++;
                 draw_fill_rect(x, y, run, 1u, row[x]);
                 x += run;
             }
         }
     }
-    display_rect_t r = { 0, 0, g_out.w, g_out.h };
+    display_rect_t r = { 0, 0, g_out.panel_w, g_out.panel_h };
     draw_present_rects(&r, 1u);
 }
 
@@ -379,14 +457,13 @@ static bool output_open_panel(void)
 
     g_out.canvas = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
     if (!g_out.canvas) return false;
-    g_out.w = w;
-    g_out.h = h;
+    output_set_panel(w, h);
     g_out.hosted = false;
     g_out.win = 0u;
     g_out.fb = (uint32_t *)sys_get_display_framebuffer();
     g_out.fb_stride = panel_stride(w);
-    g_ptr_x = (int32_t)(w / 2u);
-    g_ptr_y = (int32_t)(h / 2u);
+    g_ptr_x = (int32_t)(g_out.w / 2u);
+    g_ptr_y = (int32_t)(g_out.h / 2u);
     return true;
 }
 
@@ -413,8 +490,7 @@ static bool output_open_hosted(void)
     }
 
     g_out.canvas = pixels;
-    g_out.w = bw;
-    g_out.h = bh;
+    output_set_panel(bw, bh);
     g_out.hosted = true;
     g_out.win = win;
     g_out.fb = NULL;
@@ -540,12 +616,7 @@ static bool input_poll_panel(void)
     return any;
 }
 
-static void follow_settings(void)
-{
-    desktop_settings_t settings;
-    (void)settings_load(&settings);
-    wlc_seat_layout(settings.keyboard);
-}
+static void follow_settings(void);
 
 static bool input_poll_hosted(void)
 {
@@ -554,8 +625,8 @@ static bool input_poll_hosted(void)
     input_mouse_event_t m;
     while (window_input_mouse_poll(&m) > 0) {
         any = true;
-        g_ptr_x = (int32_t)m.x;
-        g_ptr_y = (int32_t)m.y;
+        g_ptr_x = from_panel((int32_t)m.x);
+        g_ptr_y = from_panel((int32_t)m.y);
         wlc_seat_pointer_motion(g_ptr_x, g_ptr_y);
         deliver_buttons(m.buttons);
         if (m.wheel != 0) wlc_seat_pointer_axis(m.wheel > 0 ? -1 : 1);
@@ -610,6 +681,19 @@ static void reclamp_windows(void)
     }
 }
 
+static void follow_settings(void)
+{
+    desktop_settings_t settings;
+    (void)settings_load(&settings);
+    wlc_seat_layout(settings.keyboard);
+    if (settings.scale == g_out.scale) return;
+    g_out.scale = settings.scale;
+    output_set_panel(g_out.panel_w, g_out.panel_h);
+    reclamp_windows();
+    wlc_output_announce();
+    g_dirty = true;
+}
+
 static void output_follow_resize(void)
 {
     if (!g_out.hosted || g_out.win == 0u) return;
@@ -622,11 +706,10 @@ static void output_follow_resize(void)
     if (!pixels || bw == 0u || bh == 0u) {
         return;
     }
-    if (pixels == g_out.canvas && bw == g_out.w && bh == g_out.h) return;
+    if (pixels == g_out.canvas && bw == g_out.panel_w && bh == g_out.panel_h) return;
 
     g_out.canvas = pixels;
-    g_out.w = bw;
-    g_out.h = bh;
+    output_set_panel(bw, bh);
     (void)window_set_surface_opaque(g_out.win, false);
     reclamp_windows();
     g_dirty = true;

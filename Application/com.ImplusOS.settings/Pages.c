@@ -145,7 +145,7 @@ static void draw_scale(void)
 {
     static const int32_t steps[] = { 100, 125, 150, 175, 200, 250, 300 };
     row_heading(TR("文字と部品の大きさ"));
-    row_note(TR("Linux のアプリは、次に起動したときから変わります。"), false);
+    row_note(TR("一部の Linux のアプリは、次に起動したときから変わります。"), false);
     for (uint32_t i = 0u; i < sizeof(steps) / sizeof(steps[0]); ++i) {
         char label[16];
         snprintf(label, sizeof(label), "%d %%", (int)steps[i]);

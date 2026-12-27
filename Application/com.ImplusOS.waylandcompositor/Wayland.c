@@ -147,7 +147,8 @@ static void m_send_fd(wlc_msg_t *m, wlc_client_t *c, int32_t passfd)
 wlc_client_t g_clients[WLC_MAX_CLIENTS];
 
 static void copies_forget_client(wlc_client_t *c);
-static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win, uint32_t bufid);
+static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win, uint32_t bufid,
+                                  uint32_t scale);
 static void drag_forget_client(const wlc_client_t *c);
 static void drag_forget_source(const wlc_client_t *c, uint32_t source);
 static void drag_start(wlc_client_t *c, const uint8_t *a, uint32_t n);
@@ -808,9 +809,14 @@ static void drag_forget_source(const wlc_client_t *c, uint32_t source)
     }
 }
 
-static void drag_icon_commit(wlc_client_t *c, uint32_t buffer)
+static uint32_t surface_scale(const wlc_obj_t *surface)
 {
-    if (copy_buffer_to_window(c, &g_drag.picture, buffer)) g_dirty = true;
+    return surface->s_scale != 0u ? surface->s_scale : 1u;
+}
+
+static void drag_icon_commit(wlc_client_t *c, uint32_t buffer, uint32_t scale)
+{
+    if (copy_buffer_to_window(c, &g_drag.picture, buffer, scale)) g_dirty = true;
 }
 
 const wlc_window_t *wlc_drag_picture(void)
@@ -841,7 +847,7 @@ static void drag_start(wlc_client_t *c, const uint8_t *a, uint32_t n)
     g_drag.source = source;
     if (icon != NULL && icon->type == O_SURFACE) {
         g_drag.icon = r_u32(a + 8);
-        if (icon->s_current_buf != 0u) drag_icon_commit(c, icon->s_current_buf);
+        if (icon->s_current_buf != 0u) drag_icon_commit(c, icon->s_current_buf, surface_scale(icon));
     }
     (void)drag_motion(g_pointer_x, g_pointer_y);
 }
@@ -940,8 +946,8 @@ static void send_output_info(wlc_client_t *c, uint32_t out)
 
     m_begin(&m, out, 0u);
     m_i32(&m, 0); m_i32(&m, 0);
-    m_i32(&m, (int32_t)(g_out.w / 4u));
-    m_i32(&m, (int32_t)(g_out.h / 4u));
+    m_i32(&m, (int32_t)(g_out.panel_w / 4u));
+    m_i32(&m, (int32_t)(g_out.panel_h / 4u));
     m_i32(&m, 0);
     m_str(&m, "ImplusOS");
     m_str(&m, "Wayland");
@@ -950,13 +956,21 @@ static void send_output_info(wlc_client_t *c, uint32_t out)
 
     m_begin(&m, out, 1u);
     m_u32(&m, 0x3u);
-    m_i32(&m, (int32_t)g_out.w);
-    m_i32(&m, (int32_t)g_out.h);
+    m_i32(&m, (int32_t)g_out.panel_w);
+    m_i32(&m, (int32_t)g_out.panel_h);
     m_i32(&m, 60000);
     m_send(&m, c);
 
-    m_begin(&m, out, 3u); m_i32(&m, 1); m_send(&m, c);
+    m_begin(&m, out, 3u); m_i32(&m, (int32_t)wlc_output_client_scale()); m_send(&m, c);
     m_begin(&m, out, 2u); m_send(&m, c);
+}
+
+void wlc_output_announce(void)
+{
+    for (uint32_t i = 0u; i < WLC_MAX_CLIENTS; ++i) {
+        wlc_client_t *c = &g_clients[i];
+        if (c->fd >= 0 && c->output != 0u) send_output_info(c, c->output);
+    }
 }
 
 #define TEXT_KEYS           48u
@@ -1270,7 +1284,7 @@ void wlc_seat_key(uint16_t evdev_code, bool pressed, uint32_t modifiers)
 }
 
 static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win,
-                                  uint32_t bufid)
+                                  uint32_t bufid, uint32_t scale)
 {
     wlc_obj_t *b = obj(c, bufid);
     if (!b || b->type != O_BUFFER || b->b_w == 0u || b->b_h == 0u) return false;
@@ -1301,8 +1315,10 @@ static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win,
             memcpy(d, s, (size_t)b->b_w * sizeof(uint32_t));
         }
     }
-    win->w = b->b_w;
-    win->h = b->b_h;
+    win->buffer_w = b->b_w;
+    win->buffer_h = b->b_h;
+    win->w = (b->b_w + scale - 1u) / scale;
+    win->h = (b->b_h + scale - 1u) / scale;
     return true;
 }
 
@@ -1475,17 +1491,23 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
         break;
     }
 
+    case 8:
+        if (n >= 4u && (int32_t)r_u32(a) > 0) s->s_pending_scale = r_u32(a);
+        break;
+
     case 6: {
         int32_t index = s->s_window;
+        if (s->s_pending_scale != 0u) s->s_scale = s->s_pending_scale;
         if (s->s_pending_buf) {
             s->s_current_buf = s->s_pending_buf;
             s->s_pending_buf = 0u;
             if (g_drag.active && g_drag.from == c && g_drag.icon == id) {
-                drag_icon_commit(c, s->s_current_buf);
+                drag_icon_commit(c, s->s_current_buf, surface_scale(s));
             }
 
             if (index >= 0 && g_windows[index].used &&
-                copy_buffer_to_window(c, &g_windows[index], s->s_current_buf)) {
+                copy_buffer_to_window(c, &g_windows[index], s->s_current_buf,
+                                      surface_scale(s))) {
                 if (!g_windows[index].mapped) {
                     g_windows[index].mapped = true;
                     wlc_window_place(index);

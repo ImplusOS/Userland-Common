@@ -36,6 +36,7 @@ typedef struct {
     uint32_t s_pending_buf, s_current_buf, s_frame_cb, s_xdg;
     int32_t  s_window;
     int32_t  s_dx, s_dy;
+    uint32_t s_pending_scale, s_scale;
 
     uint32_t x_surface, x_role;
 
@@ -89,6 +90,7 @@ typedef struct {
     uint32_t      parent_surface;
     int32_t       x, y;
     uint32_t      w, h;
+    uint32_t      buffer_w, buffer_h;
     char          title[96];
 
     uint32_t     *pixels;
@@ -109,6 +111,8 @@ typedef enum {
 typedef struct {
     uint32_t   *canvas;
     uint32_t    w, h;
+    uint32_t    panel_w, panel_h;
+    uint32_t    scale;
     bool        hosted;
     window_id_t win;
     uint32_t   *fb;
@@ -138,6 +142,9 @@ bool    wlc_grab_active(void);
 bool    wlc_grab_motion(int32_t x, int32_t y);
 int32_t wlc_window_focus_candidate(void);
 void    wlc_damage_all(void);
+
+uint32_t wlc_output_client_scale(void);
+void wlc_output_announce(void);
 
 void wlc_client_init_slots(void);
 bool wlc_client_accept(int32_t fd);

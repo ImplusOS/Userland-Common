@@ -46,6 +46,7 @@ COMMON_OBJS := $(COMMON_LIBS_DIR)/Syscalls.o \
                $(COMMON_LIBS_DIR)/API/Accounts.o \
                $(COMMON_LIBS_DIR)/API/Clipboard.o \
                $(COMMON_LIBS_DIR)/API/XClipboard.o \
+               $(COMMON_LIBS_DIR)/API/XSettings.o \
                $(COMMON_LIBS_DIR)/API/Deflate.o \
                $(COMMON_LIBS_DIR)/API/Language.o \
                $(COMMON_LIBS_DIR)/API/Broker.o \
