@@ -85,6 +85,7 @@ enum {
     G_pselect6 = 72, G_ppoll = 73, G_signalfd4 = 74, G_readlinkat = 78,
     G_newfstatat = 79, G_fstat = 80, G_utimensat = 88, G_setitimer = 103,
     G_clock_gettime = 113, G_getpgid = 155, G_clone = 220,
+    G_fanotify_init = 262, G_open_by_handle_at = 265,
     G_openat2 = 437, G_epoll_pwait2 = 441,
 };
 
@@ -245,6 +246,10 @@ static long translate(gthread_t *t, long nr, uint64_t a[6])
                      a[1], 0, 0);
     case 257:
         return hcall(t, G_openat, a[0], a[1], oflags_to_host(a[2]), a[3], 0, 0);
+    case 300:
+        return hcall(t, G_fanotify_init, a[0], oflags_to_host(a[1]), 0, 0, 0, 0);
+    case 304:
+        return hcall(t, G_open_by_handle_at, a[0], a[1], oflags_to_host(a[2]), 0, 0, 0);
     case 437: {
         uint64_t how[3] = { 0, 0, 0 };
         size_t n = a[3] < sizeof(how) ? (size_t)a[3] : sizeof(how);
