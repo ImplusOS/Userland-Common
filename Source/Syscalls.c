@@ -1725,6 +1725,9 @@ int32_t file_set_owner(const char *path, uint32_t uid, uint32_t gid, uint32_t mo
 #define VOLUME_CONTROL_UNMOUNT 2ULL
 #define VOLUME_CONTROL_FORMAT  3ULL
 #define VOLUME_CONTROL_RESCAN  4ULL
+#define VOLUME_CONTROL_UNLOCK  5ULL
+#define VOLUME_CONTROL_LOCK    6ULL
+#define VOLUME_CONTROL_ENCLOSING 7ULL
 
 int32_t volume_list(volume_info_t *out, uint32_t max)
 {
@@ -1739,6 +1742,23 @@ int32_t volume_mount(uint32_t id)
 int32_t volume_unmount(uint32_t id)
 {
     return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_UNMOUNT, (uint64_t)id, 0u, 0u);
+}
+
+int32_t volume_unlock(uint32_t id, const volume_key_t *key)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_UNLOCK, (uint64_t)id,
+                             (uint64_t)(uintptr_t)key, 0u);
+}
+
+int32_t volume_lock(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_LOCK, (uint64_t)id, 0u, 0u);
+}
+
+int32_t volume_enclosing(uint32_t id)
+{
+    return (int32_t)syscall4(SYSCALL_VOLUME_CONTROL, VOLUME_CONTROL_ENCLOSING, (uint64_t)id, 0u,
+                             0u);
 }
 
 int32_t volume_format(uint32_t id, const char *fs_type, const char *label)

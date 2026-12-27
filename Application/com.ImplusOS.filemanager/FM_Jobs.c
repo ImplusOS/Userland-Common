@@ -722,6 +722,27 @@ static bool delete_one(const char *path, bool is_dir)
     return add_item(path, "", is_dir);
 }
 
+static bool trash_would_leak(const char *path)
+{
+    return fm_remote_holds(path) || fm_on_encrypted_volume(path);
+}
+
+static bool g_selection_leaks;
+
+static bool look_for_leak(const char *path, bool is_dir)
+{
+    (void)is_dir;
+    g_selection_leaks = g_selection_leaks || trash_would_leak(path);
+    return true;
+}
+
+static bool selection_would_leak(void)
+{
+    g_selection_leaks = trash_would_leak(g.cwd);
+    each_selected(look_for_leak);
+    return g_selection_leaks;
+}
+
 static bool trash_one(const char *path, bool is_dir)
 {
     char trashed[FM_PATH_MAX];
@@ -733,7 +754,7 @@ static bool trash_one(const char *path, bool is_dir)
 bool fm_delete_selection(bool forever)
 {
     if (!can_start()) return true;
-    if (!forever && (fm_remote_holds(g.cwd) || !fm_trash_prepare())) return false;
+    if (!forever && (selection_would_leak() || !fm_trash_prepare())) return false;
     job_begin(forever ? JOB_DELETE : JOB_MOVE, forever ? TR("削除") : TR("ごみ箱への移動"), g.cwd);
     each_selected(forever ? delete_one : trash_one);
     start_items(forever ? W_DELETE : W_MOVE);
@@ -802,7 +823,9 @@ static void undo_one(const item_t *it)
     }
     if (!it->src[0]) {
         if (fm_is_trashed(it->dst)) return;
-        if (!fm_trash_prepare() || !fm_trash_reserve(it->dst, target, sizeof(target)))
+        if (trash_would_leak(it->dst))
+            job_error(TR("暗号化した場所やサーバーの項目はごみ箱に入れられません"), it->dst);
+        else if (!fm_trash_prepare() || !fm_trash_reserve(it->dst, target, sizeof(target)))
             job_error(TR("ごみ箱に入れられません"), it->dst);
         else
             (void)add_item(it->dst, target, is_dir);

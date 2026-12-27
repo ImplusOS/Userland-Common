@@ -42,14 +42,18 @@ static struct {
     uint32_t target;
     char subject[96];
     int32_t type;
-    text_field_t label, size, password;
+    text_field_t label, size, password, passphrase, again;
     char message[MESSAGE_MAX];
     bool message_error;
     bool has_tools;
     bool working;
     int32_t request;
     const char *done;
-} s = {.password = {.secret = true}};
+} s = {
+    .password = {.secret = true},
+    .passphrase = {.secret = true},
+    .again = {.secret = true},
+};
 
 static const struct {
     const char *id;
@@ -60,6 +64,7 @@ static const struct {
     {"fat32", "FAT32", "古い機器でも使えます。1 つのファイルは 4 GB までです"},
     {"ntfs", "NTFS", "Windows 用の形式です"},
     {"ext4", "ext4", "Linux 用の形式です。ファイルの持ち主と権限を保存できます"},
+    {VOLUME_ENCRYPTED, "暗号化した ext4", "中身を暗号化します (LUKS)。Linux でも開けます"},
 };
 
 static void tell(const char *text, bool error)
@@ -147,6 +152,8 @@ static void report(broker_result_t result, const char *done)
     case BROKER_REPAIRED:       tell(TR("壊れていた箇所を直しました。"), false); break;
     case BROKER_WRONG_PASSWORD: tell(TR("あなたのパスワードが違います。"), true); break;
     case BROKER_TRY_LATER:      tell(TR("しばらく待ってからやり直してください。"), true); break;
+    case BROKER_WRONG_KEY:      tell(TR("パスフレーズが違います。"), true); break;
+    case BROKER_UNSUPPORTED:    tell(TR("この暗号化方式には対応していません。"), true); break;
     case BROKER_BUSY:
         tell(TR("使用中のファイルがあります。アプリを閉じてからやり直してください。"), true);
         break;
@@ -170,6 +177,13 @@ static void eject_volume(int32_t index)
     refresh();
 }
 
+static void clear_secrets(void)
+{
+    clear_field(&s.password);
+    clear_field(&s.passphrase);
+    clear_field(&s.again);
+}
+
 static void ask_about(broker_operation_t operation, uint32_t target, const char *subject)
 {
     s.asking = operation;
@@ -178,7 +192,7 @@ static void ask_about(broker_operation_t operation, uint32_t target, const char 
     snprintf(s.subject, sizeof(s.subject), "%s", subject);
     clear_field(&s.label);
     clear_field(&s.size);
-    clear_field(&s.password);
+    clear_secrets();
     tell("", false);
     select_page_top();
 }
@@ -187,6 +201,12 @@ static void ask_format(int32_t index)
 {
     const volume_info_t *v = volume_at(index);
     if (v != NULL) ask_about(BROKER_VOLUME_FORMAT, v->id, v->name);
+}
+
+static void ask_open(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v != NULL) ask_about(BROKER_VOLUME_UNLOCK, v->id, v->name);
 }
 
 static void ask_remove_partition(int32_t index)
@@ -216,7 +236,7 @@ static void stop_asking(int32_t index)
 {
     (void)index;
     s.asking = (broker_operation_t)0;
-    clear_field(&s.password);
+    clear_secrets();
     select_page_top();
 }
 
@@ -262,20 +282,42 @@ static void check_volume(int32_t index)
     select_page_top();
 }
 
+static bool makes_encrypted(void)
+{
+    return s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
+           strcmp(g_types[s.type].id, VOLUME_ENCRYPTED) == 0;
+}
+
+static const char *passphrase_problem(void)
+{
+    const bool opens = s.asking == BROKER_VOLUME_UNLOCK;
+    if (!opens && !makes_encrypted()) return NULL;
+    if (s.passphrase.length == 0u) return TR("パスフレーズを入力してください。");
+    return !opens && strcmp(s.passphrase.text, s.again.text) != 0
+               ? TR("パスフレーズが一致しません。") : NULL;
+}
+
 static void go_ahead(int32_t index)
 {
     (void)index;
     broker_storage_t change = {
         .operation = s.asking, .target = s.target, .fs_type = g_types[s.type].id,
-        .label = s.label.text,
+        .label = s.label.text, .passphrase = s.passphrase.text,
     };
+    const char *problem = passphrase_problem();
+    if (problem != NULL) {
+        tell(problem, true);
+        return;
+    }
     if (s.asking == BROKER_PARTITION_ADD && !read_size(&change.megabytes)) {
         tell(TR("大きさは MB 単位の数字で入力してください。"), true);
         return;
     }
     if (s.working) return;
-    begin(s.password.text, &change, TR("ストレージを変更しました。"));
-    clear_field(&s.password);
+    begin(s.password.text, &change,
+          s.asking == BROKER_VOLUME_UNLOCK ? TR("暗号化ディスクを開きました。")
+                                           : TR("ストレージを変更しました。"));
+    clear_secrets();
 }
 
 static void take_answer(void)
@@ -286,6 +328,8 @@ static void take_answer(void)
     report(result, s.done);
     if (s.asking != 0 && (result == BROKER_WRONG_PASSWORD || result == BROKER_TRY_LATER)) {
         focus_field(&s.password);
+    } else if (s.asking == BROKER_VOLUME_UNLOCK && result == BROKER_WRONG_KEY) {
+        focus_field(&s.passphrase);
     } else {
         stop_asking(0);
         refresh();
@@ -293,8 +337,23 @@ static void take_answer(void)
     ui_redraw();
 }
 
+static void draw_open_question(void)
+{
+    char heading[160];
+    snprintf(heading, sizeof(heading), TR("%s を開く"), s.subject);
+    row_heading(heading);
+    row_note(s.message, s.message_error);
+    row_field(TR("パスフレーズ"), &s.passphrase);
+    row_button("", TR("開く"), go_ahead, 0);
+    row_button("", TR("キャンセル"), cancel, 0);
+}
+
 static void draw_question(void)
 {
+    if (s.asking == BROKER_VOLUME_UNLOCK) {
+        draw_open_question();
+        return;
+    }
     const bool removes = s.asking == BROKER_PARTITION_REMOVE;
     const bool adds = s.asking == BROKER_PARTITION_ADD;
     const char *format = removes ? TR("%s の区画を削除しますか?")
@@ -310,10 +369,15 @@ static void draw_question(void)
         const uint32_t types = s.has_tools ? (uint32_t)(sizeof(g_types) / sizeof(g_types[0]))
                                            : KERNEL_TYPES;
         for (uint32_t i = 0u; i < types; ++i) {
-            row_choice(g_types[i].label, TR(g_types[i].detail), s.type == (int32_t)i,
+            row_choice(TR(g_types[i].label), TR(g_types[i].detail), s.type == (int32_t)i,
                        choose_type, (int32_t)i);
         }
         row_field(TR("名前"), &s.label);
+    }
+    if (makes_encrypted()) {
+        row_note(TR("パスフレーズを忘れると、二度と開けません。"), true);
+        row_field(TR("新しいパスフレーズ"), &s.passphrase);
+        row_field(TR("もう一度入力"), &s.again);
     }
     if (adds) row_field(TR("大きさ (MB)。空なら残り全部"), &s.size);
     row_field(TR("あなたのパスワード"), &s.password);
@@ -339,12 +403,16 @@ static void draw_volume(uint32_t index)
     const volume_info_t *v = &s.volumes[index];
     const bool mounted = (v->flags & VOLUME_FLAG_MOUNTED) != 0u;
     const bool fixed = (v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u;
+    const bool encrypted = strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0;
+    const bool unlocked = (v->flags & VOLUME_FLAG_UNLOCKED) != 0u;
     char total[32], left[32], detail[160];
     size_text(v->total_bytes, total, sizeof(total));
     size_text(v->free_bytes, left, sizeof(left));
     const char *type = v->fs_type[0] == '\0'               ? TR("未フォーマット")
                        : strcmp(v->fs_type, "lvm2") == 0       ? TR("LVM の一部")
-                       : strcmp(v->fs_type, "linux_raid") == 0 ? TR("RAID の一部") : v->fs_type;
+                       : strcmp(v->fs_type, "linux_raid") == 0 ? TR("RAID の一部")
+                       : unlocked                              ? TR("暗号化 (LUKS)・開いています")
+                       : encrypted                             ? TR("暗号化 (LUKS)") : v->fs_type;
     if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) == VOLUME_FLAG_EFI) {
         snprintf(detail, sizeof(detail), TR("%s・%s・起動用"), type, total);
     } else if (mounted || fixed) {
@@ -358,6 +426,10 @@ static void draw_volume(uint32_t index)
     if (!fixed && mounted) actions[count++] = (row_action_t){TR("取り出す"), eject_volume};
     if (!fixed && !mounted && (v->flags & VOLUME_FLAG_CAN_MOUNT) != 0u) {
         actions[count++] = (row_action_t){TR("接続"), connect_volume};
+    }
+    if (unlocked) actions[count++] = (row_action_t){TR("閉じる"), eject_volume};
+    if (encrypted && !unlocked && s.has_tools) {
+        actions[count++] = (row_action_t){TR("開く…"), ask_open};
     }
     if (!fixed && can_check(v)) actions[count++] = (row_action_t){TR("検査"), check_volume};
     if (!fixed && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {

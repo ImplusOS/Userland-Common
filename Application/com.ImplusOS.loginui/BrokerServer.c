@@ -179,6 +179,8 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
         return set_clock(request->text);
     case BROKER_VOLUME_MOUNT:
         return storage_mount(request->target);
+    case BROKER_VOLUME_UNLOCK:
+        return storage_unlock(request->target);
     case BROKER_VOLUME_CHECK:
         return storage_check(request->target);
     case BROKER_VOLUME_EJECT:
@@ -205,7 +207,7 @@ void broker_server_poll(const account_t *signed_in)
         broker_request_t request;
         memset(&request, 0, sizeof(request));
         if (unix_socket_peer_uid(fd) == (int64_t)signed_in->uid && receive(fd, &request)) {
-            storage_begin(fd, signed_in->uid);
+            storage_begin(fd, signed_in->uid, request.new_password);
             const uint32_t answer = carry_out(signed_in, &request);
             if (answer == BROKER_WORKING) {
                 memset(&request, 0, sizeof(request));
@@ -217,4 +219,5 @@ void broker_server_poll(const account_t *signed_in)
         (void)unix_socket_close(fd);
     }
     storage_poll();
+    storage_give_volumes(signed_in->uid);
 }

@@ -74,8 +74,10 @@ static bool read_volumes(void)
     const int32_t count = volume_list(volumes, VOLUME_LIST_MAX);
     for (int32_t i = 0; i < count && g_place_count < PLACES_MAX; ++i) {
         const volume_info_t *v = &volumes[i];
+        const bool locked = strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0 &&
+                            (v->flags & VOLUME_FLAG_UNLOCKED) == 0u;
         if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) != 0u ||
-            (v->flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_CAN_MOUNT)) == 0u) continue;
+            ((v->flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_CAN_MOUNT)) == 0u && !locked)) continue;
         char path[FM_PATH_MAX];
         snprintf(path, sizeof(path), VOLUME_ROOT "%s", v->name);
         add_place(v->name, UI_ICON_DRIVE, 0xFF6B7A8Cu, path, g_place_count == g_fixed_places);
@@ -83,9 +85,19 @@ static bool read_volumes(void)
         p->removable = true;
         p->connected = (v->flags & VOLUME_FLAG_MOUNTED) != 0u;
         p->volume = v->id;
+        p->locked = locked;
+        p->encrypted = (v->flags & VOLUME_FLAG_ENCRYPTED) != 0u;
     }
     fm_remote_each(add_server);
     return count_before != g_place_count || memcmp(before, g_places, sizeof(before)) != 0;
+}
+
+bool fm_on_encrypted_volume(const char *path)
+{
+    for (uint32_t i = g_fixed_places; i < g_place_count; ++i) {
+        if (g_places[i].encrypted && fm_is_inside(path, g_places[i].path)) return true;
+    }
+    return false;
 }
 
 static void init_places(void)
@@ -159,9 +171,15 @@ static void eject_place(uint32_t index)
     (void)read_volumes();
 }
 
+static void ask_disk_key(uint32_t volume, const char *name, const char *problem);
+
 static bool connect_place(const fm_place_t *place)
 {
     const uint32_t volume = place->volume;
+    if (place->locked) {
+        ask_disk_key(volume, place->label, NULL);
+        return false;
+    }
     if (place->connected || broker_mount_volume(volume) == BROKER_DONE) {
         (void)read_volumes();
         for (uint32_t i = g_fixed_places; i < g_place_count; ++i) {
@@ -488,6 +506,95 @@ static bool enter_vault(const char *path)
     }
     ask_vault(path, false, NULL);
     return true;
+}
+
+static struct {
+    bool     running;
+    int32_t  request;
+    uint32_t volume;
+    char     name[64];
+    uint32_t before[PLACES_MAX];
+    uint32_t before_count;
+} g_unlock;
+
+static void ask_disk_key(uint32_t volume, const char *name, const char *problem)
+{
+    char label[sizeof(g_unlock.name)];
+    snprintf(label, sizeof(label), "%s", name);
+    if (g_unlock.running) {
+        fm_status(TR("%s を開いています…"), g_unlock.name);
+        return;
+    }
+    dialog_begin(DLG_DISK_OPEN);
+    g_unlock.volume = volume;
+    snprintf(g_unlock.name, sizeof(g_unlock.name), "%s", label);
+    snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", TR("暗号化ディスクを開く"));
+    snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", label);
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
+             problem != NULL ? problem : TR("このディスクを開くにはパスフレーズが必要です。"));
+    g.dlg.field_secret[g.dlg.fields] = true;
+    g.dlg.field_label[g.dlg.fields++] = TR("パスフレーズ");
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("開く"));
+    snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
+    g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_DRIVE;
+    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    dialog_present();
+}
+
+static void open_disk(const char *passphrase)
+{
+    const broker_storage_t change = {
+        .operation = BROKER_VOLUME_UNLOCK, .target = g_unlock.volume, .fs_type = "", .label = "",
+        .passphrase = passphrase,
+    };
+    if (passphrase[0] == '\0') {
+        ask_disk_key(g_unlock.volume, g_unlock.name, TR("パスフレーズを入力してください。"));
+        return;
+    }
+    (void)read_volumes();
+    g_unlock.before_count = 0u;
+    for (uint32_t i = g_fixed_places; i < g_place_count; ++i) {
+        if (g_places[i].connected && !g_places[i].remote) {
+            g_unlock.before[g_unlock.before_count++] = g_places[i].volume;
+        }
+    }
+    g_unlock.request = broker_begin_storage("", &change);
+    g_unlock.running = true;
+    fm_status(TR("%s を開いています…"), g_unlock.name);
+}
+
+static void enter_opened_disk(void)
+{
+    (void)read_volumes();
+    for (uint32_t i = g_fixed_places; i < g_place_count; ++i) {
+        bool known = !g_places[i].connected || g_places[i].remote;
+        for (uint32_t k = 0u; k < g_unlock.before_count && !known; ++k) {
+            known = g_unlock.before[k] == g_places[i].volume;
+        }
+        if (!known) {
+            (void)navigate(g_places[i].path, true);
+            return;
+        }
+    }
+    fm_status(TR("%s を開きましたが、読めるボリュームがありません。"), g_unlock.name);
+}
+
+static void watch_disk(void)
+{
+    if (!g_unlock.running) return;
+    const broker_result_t result = broker_poll_storage(&g_unlock.request);
+    if (result == BROKER_WORKING) return;
+    g_unlock.running = false;
+    if (result == BROKER_DONE) {
+        enter_opened_disk();
+    } else if (result == BROKER_WRONG_KEY && g.dlg.kind == DLG_NONE) {
+        ask_disk_key(g_unlock.volume, g_unlock.name, TR("パスフレーズが違います。"));
+    } else {
+        (void)read_volumes();
+        fm_status(result == BROKER_WRONG_KEY     ? TR("パスフレーズが違います。")
+                  : result == BROKER_UNSUPPORTED ? TR("%s の暗号化方式には対応していません。")
+                                                 : TR("%s を開けませんでした。"), g_unlock.name);
+    }
 }
 
 static void watch_server(void)
@@ -867,6 +974,7 @@ static void dialog_answer(bool confirm)
     ui_redraw();
     if (confirm && kind == DLG_CONNECT) connect_server(field[0].buf, field[1].buf);
     else if (confirm && kind == DLG_VAULT_OPEN) open_vault(path, field[0].buf);
+    else if (confirm && kind == DLG_DISK_OPEN) open_disk(field[0].buf);
     else if (confirm && kind == DLG_VAULT_CREATE) {
         create_vault(path, field[0].buf, field[1].buf, field[2].buf);
     }
@@ -1487,6 +1595,7 @@ static void on_tick(void)
     uint64_t now = get_uptime_ms();
     fm_job_tick();
     watch_server();
+    watch_disk();
     fm_search_tick();
     if (!fm_job_active() && g.cwd_writable && g.focus != FOCUS_RENAME &&
         now - g.relist_ms >= RELIST_MS) {

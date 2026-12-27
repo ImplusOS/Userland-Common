@@ -139,6 +139,7 @@ typedef enum {
     DLG_CONNECT,
     DLG_VAULT_CREATE,
     DLG_VAULT_OPEN,
+    DLG_DISK_OPEN,
     DLG_DOWNLOAD,
 } fm_dialog_t;
 
@@ -343,6 +344,7 @@ bool        fm_move_one(const char *src, const char *dst, bool is_dir);
 const char *fm_trash_folder(void);
 void        fm_trash_init(const char *home);
 bool        fm_in_trash(void);
+bool        fm_on_encrypted_volume(const char *path);
 bool        fm_is_trashed(const char *path);
 bool        fm_trash_prepare(void);
 bool        fm_trash_reserve(const char *path, char *out, size_t cap);
@@ -386,6 +388,8 @@ typedef struct {
     bool      removable;
     bool      connected;
     bool      remote;
+    bool      locked;
+    bool      encrypted;
     char      vault[FM_PATH_MAX];
     uint32_t  volume;
 } fm_place_t;
