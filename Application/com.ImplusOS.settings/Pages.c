@@ -332,6 +332,13 @@ static void toggle_motion(int32_t index)
     settings_changed();
 }
 
+static void toggle_sticky_keys(int32_t index)
+{
+    (void)index;
+    g_settings.sticky_keys = !g_settings.sticky_keys;
+    settings_changed();
+}
+
 static void draw_access(void)
 {
     row_heading(TR("画面の拡大"));
@@ -339,6 +346,10 @@ static void draw_access(void)
     row_heading(TR("表示"));
     row_switch(TR("動きを減らす"), TR("窓の開閉と壁紙の動きを止めます"), g_settings.reduce_motion,
                toggle_motion);
+    row_heading(TR("キーボード"));
+    row_switch(TR("固定キー"), TR("Ctrl や Shift を、次のキーと同時に押さなくても使えます"),
+               g_settings.sticky_keys, toggle_sticky_keys);
+    row_note(TR("1回押すと次のキーにだけ、2回押すともう一度押すまで効きます。"), false);
 }
 
 static void read_accounts(void)

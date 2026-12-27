@@ -231,7 +231,8 @@ static inline uint32_t blend(uint32_t src, uint32_t dst)
     uint32_t ia = 255u - a;
     uint32_t rb = ((((dst & 0x00ff00ffu) * ia) >> 8) & 0x00ff00ffu);
     uint32_t g  = ((((dst & 0x0000ff00u) * ia) >> 8) & 0x0000ff00u);
-    return src + rb + g;
+    uint32_t da = (((dst >> 24) * ia + 127u) / 255u) << 24;
+    return src + rb + g + da;
 }
 
 static void paint_background(uint32_t *dst)
@@ -319,6 +320,8 @@ static void compose(void)
         const wlc_window_t *w = &g_windows[g_zorder[i]];
         if (w->used && w->mapped) paint_window(dst, w);
     }
+    const wlc_window_t *picture = wlc_drag_picture();
+    if (picture != NULL) paint_window(dst, picture);
     if (!g_out.hosted) paint_cursor(dst);
 }
 

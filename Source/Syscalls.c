@@ -1525,29 +1525,31 @@ uint32_t net_get_dhcp_dns_server(void)
     return 0u;
 }
 
-bool udp_send_from(uint32_t src_ipv4_addr,
+bool udp_send_from(uint32_t interface,
+                   uint32_t src_ipv4_addr,
                    uint32_t dst_ipv4_addr,
                    uint16_t src_port,
                    uint16_t dst_port,
                    const void *payload,
                    uint16_t payload_len)
 {
-    uint64_t ports = ((uint64_t)src_port << 16) | dst_port;
+    uint64_t ports = ((uint64_t)interface << 32) | ((uint64_t)src_port << 16) | dst_port;
     return syscall5(SYSCALL_UDP_SEND_FROM, (uint64_t)src_ipv4_addr,
                     (uint64_t)dst_ipv4_addr, ports,
                     (uint64_t)(uintptr_t)payload,
                     (uint64_t)payload_len) != 0u;
 }
 
-int32_t net_get_link(net_link_info_t *out)
+int32_t net_get_link(uint32_t card, net_link_info_t *out)
 {
-    return (int32_t)syscall1(SYSCALL_NET_GET_LINK, (uint64_t)(uintptr_t)out);
+    return (int32_t)syscall2(SYSCALL_NET_GET_LINK, (uint64_t)(uintptr_t)out, (uint64_t)card);
 }
 
-int32_t net_set_ipv4(uint32_t address, uint32_t netmask, uint32_t gateway)
+int32_t net_set_ipv4(uint32_t interface, uint32_t address, uint32_t netmask,
+                     uint32_t gateway)
 {
-    return (int32_t)syscall3(SYSCALL_NET_SET_IPV4, (uint64_t)address,
-                             (uint64_t)netmask, (uint64_t)gateway);
+    return (int32_t)syscall4(SYSCALL_NET_SET_IPV4, (uint64_t)address,
+                             (uint64_t)netmask, (uint64_t)gateway, (uint64_t)interface);
 }
 
 int32_t tcp_connect(uint32_t remote_ip, uint16_t remote_port, uint16_t local_port)

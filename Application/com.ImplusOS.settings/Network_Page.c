@@ -22,12 +22,15 @@
 #define DNS_TEXT_MAX   160u
 #define FILE_TEXT_MAX  1024u
 #define V6_LINE_FIELDS 32u
+#define OTHER_CARDS_MAX 7u
 #define SSH_SERVER     "/usr/bin/dropbear"
 
 typedef enum { ASK_NOTHING = 0, ASK_SWITCH, ASK_ALLOW, ASK_FORGET, ASK_REMOTE } question_t;
 
 static struct {
     net_link_info_t link;
+    net_link_info_t others[OTHER_CARDS_MAX];
+    uint32_t other_count;
     char v6[V6_SHOWN_MAX][INET6_ADDRSTRLEN];
     uint32_t v6_count;
     char dns[DNS_TEXT_MAX];
@@ -82,7 +85,8 @@ static void read_v6(void)
     char *at = text;
     for (char *line = next_line(&at); line != NULL; line = next_line(&at)) {
         uint8_t address[16];
-        const bool shown = strlen(line) > V6_LINE_FIELDS && strstr(line, "eth0") != NULL;
+        const bool shown = strlen(line) > V6_LINE_FIELDS && n.link.name[0] != '\0' &&
+                           strstr(line, n.link.name) != NULL;
         for (uint32_t i = 0u; shown && i < sizeof(address); ++i) {
             const char pair[3] = {line[2u * i], line[2u * i + 1u], '\0'};
             address[i] = (uint8_t)strtoul(pair, NULL, 16);
@@ -117,7 +121,12 @@ static void read_dns(void)
 
 static void refresh(void)
 {
-    if (net_get_link(&n.link) < 0) memset(&n.link, 0, sizeof(n.link));
+    if (net_get_link(0u, &n.link) < 0) memset(&n.link, 0, sizeof(n.link));
+    n.other_count = 0u;
+    while (n.other_count < OTHER_CARDS_MAX &&
+           net_get_link(n.other_count + 1u, &n.others[n.other_count]) >= 0) {
+        ++n.other_count;
+    }
     if (firewall_get(&n.firewall) < 0) memset(&n.firewall, 0, sizeof(n.firewall));
     n.can_remote = access(SSH_SERVER, F_OK) == 0;
     n.remote = access(REMOTE_LOGIN_FLAG, F_OK) == 0;
@@ -247,6 +256,15 @@ static void draw_connection(void)
     snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", (unsigned)m[0], (unsigned)m[1],
              (unsigned)m[2], (unsigned)m[3], (unsigned)m[4], (unsigned)m[5]);
     row_text(TR("MAC アドレス"), mac);
+    if (n.other_count != 0u) row_heading(TR("ほかのネットワークカード"));
+    for (uint32_t i = 0u; i < n.other_count; ++i) {
+        const net_link_info_t *card = &n.others[i];
+        if (card->up != 0u) {
+            draw_v4(card->name, card->ipv4);
+        } else {
+            row_text(card->name, TR("接続していません"));
+        }
+    }
 }
 
 static void draw_remote(void)

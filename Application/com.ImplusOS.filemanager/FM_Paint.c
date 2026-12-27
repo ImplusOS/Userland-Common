@@ -851,7 +851,7 @@ static void dlg_field(ui_canvas_t *c, int32_t y, uint32_t index)
     text_mid(c, 24, y, h, d->field_label[index], THEME_FONT_BODY, TH->text_dim, x - 32);
     ui_draw_round(c, x, y, w, h, 6, focused ? TH->accent : TH->border);
     ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 5, TH->bg);
-    if (index == 0u) {
+    if (!d->field_secret[index]) {
         paint_edit_text(c, &d->field[index], x + 10, y, w - 20, h, THEME_FONT_BODY, focused);
     } else {
         fm_edit_t hidden = {.len = d->field[index].len, .caret = d->field[index].caret,

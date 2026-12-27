@@ -8,6 +8,7 @@
 #include "../Animation/WM_Animation.h"
 #include "../Lock/WM_Lock.h"
 #include "../Shot/WM_Screenshot.h"
+#include "WM_StickyKeys.h"
 #include "../SceneGraph/WM_Workspace.h"
 #include "../UI/WM_StartMenu.h"
 #include "../UI/WM_Taskbar.h"
@@ -900,6 +901,7 @@ static void handle_mouse_event(wm_state_t *state,
     bool left_held   = (buttons & 1u) != 0u;
     bool left_up     = (buttons & 1u) == 0u && (previous & 1u) != 0u;
     state->input.previous_buttons = buttons;
+    if (buttons == 0u && previous != 0u) state->input.sticky_click = true;
 
     wm_lock_input_seen(state);
     if (wm_lock_active(state)) {
@@ -1041,29 +1043,37 @@ bool wm_input_poll_raw_mouse(wm_state_t *state)
     return true;
 }
 
+static void key_arrived(wm_state_t *state, const input_keyboard_event_t *event)
+{
+    struct {
+        wm_msg_header_t header;
+        input_keyboard_event_t event;
+    } payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.header.type = WM_KEYBOARD_EVENT;
+    payload.event = *event;
+
+    ipc_message_t message;
+    message.sender_pid = -1;
+    message.size = (uint32_t)sizeof(payload);
+    memcpy(message.data, &payload, sizeof(payload));
+
+    wm_input_handle_keyboard(state, &message);
+}
+
 bool wm_input_poll_raw_keyboard(wm_state_t *state)
 {
     if (!state) return false;
 
     bool consumed_any = false;
+    if (state->input.sticky_click) {
+        state->input.sticky_click = false;
+        wm_sticky_keys_clicked(state, key_arrived);
+    }
     input_keyboard_event_t event;
     while (input_read_keyboard(&event) > 0) {
         consumed_any = true;
-        struct {
-            wm_msg_header_t header;
-            input_keyboard_event_t event;
-        } payload;
-        memset(&payload, 0, sizeof(payload));
-        payload.header.type = WM_KEYBOARD_EVENT;
-        keymap_apply(state->settings.keyboard, &event);
-        payload.event = event;
-
-        ipc_message_t message;
-        message.sender_pid = -1;
-        message.size = (uint32_t)sizeof(payload);
-        memcpy(message.data, &payload, sizeof(payload));
-
-        wm_input_handle_keyboard(state, &message);
+        wm_sticky_keys_filter(state, &event, key_arrived);
     }
     return consumed_any;
 }

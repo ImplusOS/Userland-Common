@@ -146,7 +146,11 @@ static void m_send_fd(wlc_msg_t *m, wlc_client_t *c, int32_t passfd)
 
 wlc_client_t g_clients[WLC_MAX_CLIENTS];
 
-static void copies_forget_client(const wlc_client_t *c);
+static void copies_forget_client(wlc_client_t *c);
+static bool copy_buffer_to_window(wlc_client_t *c, wlc_window_t *win, uint32_t bufid);
+static void drag_forget_client(const wlc_client_t *c);
+static void drag_forget_source(const wlc_client_t *c, uint32_t source);
+static void drag_start(wlc_client_t *c, const uint8_t *a, uint32_t n);
 static void offer_clipboard(wlc_client_t *c, uint64_t serial);
 
 static uint32_t g_serial = 1u;
@@ -165,6 +169,7 @@ static wlc_obj_t *obj_set(wlc_client_t *c, uint32_t id, uint8_t type)
 {
     wlc_obj_t *o = obj(c, id);
     if (!o) return NULL;
+    free(o->d_list);
     memset(o, 0, sizeof(*o));
     o->type = type;
     o->s_window = -1;
@@ -185,6 +190,7 @@ static void obj_destroy(wlc_client_t *c, uint32_t id)
 {
     wlc_obj_t *o = obj(c, id);
     if (!o || o->type == O_NONE) return;
+    free(o->d_list);
     memset(o, 0, sizeof(*o));
     wl_delete_id(c, id);
 }
@@ -286,6 +292,7 @@ bool wlc_client_accept(int32_t fd)
         c->pointer = c->keyboard = c->output = 0;
         c->data_device = c->offer = c->source = 0u;
         c->offer_serial = 0u;
+        c->offers_made = 0u;
         c->keymap_sent = false;
         c->broken = false;
         c->obj[1].type = O_DISPLAY;
@@ -306,6 +313,8 @@ void wlc_client_drop(wlc_client_t *c)
         }
     }
     pool_drop_client(c);
+    drag_forget_client(c);
+    for (uint32_t id = 0u; c->obj && id < WLC_MAX_ID; ++id) free(c->obj[id].d_list);
     if (c->obj) memset(c->obj, 0, sizeof(wlc_obj_t) * WLC_MAX_ID);
     (void)syscall1(SYS_UNIX_CLOSE, (uint64_t)c->fd);
     c->fd = -1;
@@ -325,10 +334,12 @@ void wlc_client_drop(wlc_client_t *c)
 #define WLC_CLIPBOARD_MS    200u
 #define WLC_FIONBIO         0x5421u
 #define WLC_AGAIN           (-11)
+#define WLC_PNG_MIME        "image/png"
 
 typedef struct {
     int32_t       fd;
     bool          to_client;
+    bool          png;
     wlc_client_t *client;
     char         *text;
     size_t        size;
@@ -337,14 +348,13 @@ typedef struct {
 } wlc_copy_t;
 
 static wlc_copy_t g_copies[WLC_COPIES_MAX];
-static uint32_t g_next_offer = WLC_FIRST_SERVER_ID;
 
 static const char *const k_text_mimes[] = {
     "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING",
 };
 #define WLC_TEXT_MIMES (sizeof(k_text_mimes) / sizeof(k_text_mimes[0]))
 
-static wlc_copy_t *copy_begin(int32_t fd, bool to_client, wlc_client_t *c)
+static wlc_copy_t *copy_begin(int32_t fd, bool to_client, bool png, wlc_client_t *c)
 {
     int32_t on = 1;
     for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
@@ -354,6 +364,7 @@ static wlc_copy_t *copy_begin(int32_t fd, bool to_client, wlc_client_t *c)
         memset(copy, 0, sizeof(*copy));
         copy->fd = fd;
         copy->to_client = to_client;
+        copy->png = png;
         copy->client = c;
         copy->started_ms = wlc_now_ms();
         return copy;
@@ -368,11 +379,52 @@ static void copy_end(wlc_copy_t *copy)
     memset(copy, 0, sizeof(*copy));
 }
 
-static void copies_forget_client(const wlc_client_t *c)
+static void forget_taken(wlc_client_t *c)
+{
+    free(c->taken_text);
+    free(c->taken_png);
+    c->taken_text = c->taken_png = NULL;
+    c->taken_text_size = c->taken_png_size = 0u;
+}
+
+static void copies_forget_client(wlc_client_t *c)
 {
     for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
         if (g_copies[i].client == c) copy_end(&g_copies[i]);
     }
+    forget_taken(c);
+}
+
+static void incoming_restart(wlc_client_t *c)
+{
+    for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
+        if (g_copies[i].client == c && !g_copies[i].to_client) copy_end(&g_copies[i]);
+    }
+    forget_taken(c);
+}
+
+static void incoming_finished(wlc_client_t *c)
+{
+    for (uint32_t i = 0u; i < WLC_COPIES_MAX; ++i) {
+        if (g_copies[i].client == c && !g_copies[i].to_client) return;
+    }
+    const clipboard_content_t content = {
+        .text = c->taken_text, .text_length = c->taken_text_size,
+        .png = c->taken_png, .png_length = c->taken_png_size,
+    };
+    const uint64_t serial = clipboard_set(&content);
+    if (serial != 0u) c->offer_serial = serial;
+    forget_taken(c);
+}
+
+static void keep_copy(wlc_copy_t *copy)
+{
+    char **to = copy->png ? &copy->client->taken_png : &copy->client->taken_text;
+    size_t *size = copy->png ? &copy->client->taken_png_size : &copy->client->taken_text_size;
+    free(*to);
+    *to = copy->text;
+    *size = copy->at;
+    copy->text = NULL;
 }
 
 static bool copy_out(wlc_copy_t *copy)
@@ -402,10 +454,7 @@ static bool copy_in(wlc_copy_t *copy)
             copy->at += (size_t)n;
             continue;
         }
-        if (n == 0) {
-            const uint64_t serial = clipboard_set_text(copy->text, copy->at);
-            if (serial != 0u) copy->client->offer_serial = serial;
-        }
+        if (n == 0) keep_copy(copy);
         return true;
     }
 }
@@ -426,14 +475,21 @@ static void offer_clipboard(wlc_client_t *c, uint64_t serial)
     if (c == NULL || c->data_device == 0u || serial == 0u || serial == c->offer_serial) return;
     cancel_source(c);
     c->offer_serial = serial;
-    c->offer = g_next_offer++;
+    c->offer = WLC_FIRST_SERVER_ID + c->offers_made++;
     wlc_msg_t m;
     m_begin(&m, c->data_device, 0u);
     m_u32(&m, c->offer);
     m_send(&m, c);
-    for (uint32_t i = 0u; i < WLC_TEXT_MIMES; ++i) {
+    bool text, png;
+    (void)clipboard_offers(&text, &png);
+    for (uint32_t i = 0u; text && i < WLC_TEXT_MIMES; ++i) {
         m_begin(&m, c->offer, 0u);
         m_str(&m, k_text_mimes[i]);
+        m_send(&m, c);
+    }
+    if (png) {
+        m_begin(&m, c->offer, 0u);
+        m_str(&m, WLC_PNG_MIME);
         m_send(&m, c);
     }
     m_begin(&m, c->data_device, 5u);
@@ -451,7 +507,11 @@ bool wlc_clipboard_poll(void)
         if (copy->client == NULL) continue;
         any = true;
         if ((copy->to_client ? copy_out(copy) : copy_in(copy)) ||
-            now - copy->started_ms > WLC_COPY_WAIT_MS) copy_end(copy);
+            now - copy->started_ms > WLC_COPY_WAIT_MS) {
+            wlc_client_t *from = copy->to_client ? NULL : copy->client;
+            copy_end(copy);
+            if (from != NULL) incoming_finished(from);
+        }
     }
     if (now - polled_ms >= WLC_CLIPBOARD_MS) {
         polled_ms = now;
@@ -479,17 +539,33 @@ static int32_t mime_rank(const char *mime)
     return -1;
 }
 
+static void remember_type(wlc_obj_t *o, const char *mime)
+{
+    const size_t length = strlen(mime) + 1u;
+    if (o->d_list_size + length > WLC_DRAG_LIST_MAX) return;
+    char *list = realloc(o->d_list, o->d_list_size + length + 1u);
+    if (list == NULL) return;
+    memcpy(list + o->d_list_size, mime, length);
+    o->d_list = list;
+    o->d_list_size += (uint32_t)length;
+    list[o->d_list_size] = '\0';
+}
+
 static void req_data_source(wlc_client_t *c, uint32_t id, uint16_t op,
                             const uint8_t *a, uint32_t n)
 {
-    char mime[WLC_MIME_MAX];
+    char mime[WLC_DRAG_MIME_MAX];
     if (op == 1u) {
         if (c->source == id) c->source = 0u;
+        drag_forget_source(c, id);
         obj_destroy(c, id);
         return;
     }
-    if (op != 0u || !read_string(a, n, mime, sizeof(mime))) return;
     wlc_obj_t *o = obj(c, id);
+    if (op == 2u && n >= 4u) o->d_actions = r_u32(a);
+    if (op != 0u || !read_string(a, n, mime, sizeof(mime))) return;
+    remember_type(o, mime);
+    if (strcmp(mime, WLC_PNG_MIME) == 0) o->d_png = true;
     const int32_t rank = mime_rank(mime);
     const int32_t before = mime_rank(o->d_mime);
     if (rank >= 0 && (before < 0 || rank < before)) {
@@ -497,19 +573,27 @@ static void req_data_source(wlc_client_t *c, uint32_t id, uint16_t op,
     }
 }
 
+static void ask_source(wlc_client_t *c, uint32_t source, const char *mime, bool png)
+{
+    int32_t ends[2] = {-1, -1};
+    if (file_pipe(ends) != 0) return;
+    wlc_msg_t m;
+    m_begin(&m, source, 1u);
+    m_str(&m, mime);
+    m_send_fd(&m, c, ends[1]);
+    (void)file_close(ends[1]);
+    if (copy_begin(ends[0], false, png, c) == NULL) (void)file_close(ends[0]);
+}
+
 static void take_selection(wlc_client_t *c, uint32_t source)
 {
     const wlc_obj_t *o = obj(c, source);
-    int32_t ends[2] = {-1, -1};
-    if (!o || o->type != O_DATA_SOURCE || o->d_mime[0] == '\0' || file_pipe(ends) != 0) return;
+    if (!o || o->type != O_DATA_SOURCE || (o->d_mime[0] == '\0' && !o->d_png)) return;
     if (c->source != source) cancel_source(c);
     c->source = source;
-    wlc_msg_t m;
-    m_begin(&m, source, 1u);
-    m_str(&m, o->d_mime);
-    m_send_fd(&m, c, ends[1]);
-    (void)file_close(ends[1]);
-    if (copy_begin(ends[0], false, c) == NULL) (void)file_close(ends[0]);
+    incoming_restart(c);
+    if (o->d_mime[0] != '\0') ask_source(c, source, o->d_mime, false);
+    if (o->d_png) ask_source(c, source, WLC_PNG_MIME, true);
 }
 
 static void req_data_device(wlc_client_t *c, uint32_t id, uint16_t op,
@@ -518,6 +602,8 @@ static void req_data_device(wlc_client_t *c, uint32_t id, uint16_t op,
     if (op == 2u) {
         if (c->data_device == id) c->data_device = 0u;
         obj_destroy(c, id);
+    } else if (op == 0u) {
+        drag_start(c, a, n);
     } else if (op == 1u && n >= 4u && r_u32(a) != 0u) {
         take_selection(c, r_u32(a));
     }
@@ -531,17 +617,300 @@ static int32_t take_passed_fd(wlc_client_t *c)
     return fd;
 }
 
-static void req_offer(wlc_client_t *c, uint16_t op)
+#define DRAG_COPY 1u
+#define DRAG_NONE_SENT 0xFFFFFFFFu
+
+typedef struct {
+    bool          active;
+    wlc_client_t *from;
+    wlc_client_t *to;
+    uint32_t      source;
+    uint32_t      offer;
+    uint32_t      icon;
+    int32_t       window;
+    bool          accepted;
+    uint32_t      wanted;
+    uint32_t      preferred;
+    uint32_t      action;
+    wlc_window_t  picture;
+} wlc_drag_t;
+
+static wlc_drag_t g_drag;
+static wlc_drag_t g_dropped;
+static int32_t g_pointer_x, g_pointer_y;
+static uint32_t g_buttons_down;
+
+static bool drag_has_actions(const wlc_client_t *c)
 {
+    return c != NULL && c->ddm_version >= 3u;
+}
+
+static void drag_tell(wlc_client_t *c, uint32_t id, uint16_t event)
+{
+    wlc_msg_t m;
+    if (c == NULL || id == 0u) return;
+    m_begin(&m, id, event);
+    m_send(&m, c);
+}
+
+static void drag_tell_u32(wlc_client_t *c, uint32_t id, uint16_t event, uint32_t value)
+{
+    wlc_msg_t m;
+    if (c == NULL || id == 0u) return;
+    m_begin(&m, id, event);
+    m_u32(&m, value);
+    m_send(&m, c);
+}
+
+static void drag_target(const wlc_drag_t *d, const char *mime)
+{
+    wlc_msg_t m;
+    if (d->source == 0u) return;
+    m_begin(&m, d->source, 0u);
+    if (mime != NULL) m_str(&m, mime);
+    else m_u32(&m, 0u);
+    m_send(&m, d->from);
+}
+
+static void drag_choose_action(wlc_drag_t *d)
+{
+    const wlc_obj_t *o = obj(d->from, d->source);
+    if (o == NULL || o->type != O_DATA_SOURCE) return;
+    const uint32_t have = drag_has_actions(d->from) ? o->d_actions : DRAG_COPY;
+    const uint32_t both = have & (drag_has_actions(d->to) ? d->wanted : DRAG_COPY);
+    const uint32_t chosen = (both & d->preferred) != 0u ? d->preferred : both & (0u - both);
+    if (chosen == d->action) return;
+    d->action = chosen;
+    if (drag_has_actions(d->to)) drag_tell_u32(d->to, d->offer, 2u, chosen);
+    if (drag_has_actions(d->from)) drag_tell_u32(d->from, d->source, 5u, chosen);
+}
+
+static void drag_leave(void)
+{
+    if (g_drag.to != NULL) {
+        drag_tell(g_drag.to, g_drag.to->data_device, 2u);
+        drag_target(&g_drag, NULL);
+    }
+    g_drag.to = NULL;
+    g_drag.offer = 0u;
+    g_drag.window = -1;
+    g_drag.accepted = false;
+}
+
+static void drag_enter(int32_t index, int32_t x, int32_t y)
+{
+    wlc_client_t *to = g_windows[index].client;
+    const wlc_obj_t *o = obj(g_drag.from, g_drag.source);
+    wlc_msg_t m;
+    if (to == NULL || to->data_device == 0u || (g_drag.source == 0u && to != g_drag.from)) return;
+    g_drag.to = to;
+    g_drag.window = index;
+    g_drag.wanted = g_drag.preferred = 0u;
+    g_drag.action = DRAG_NONE_SENT;
+    if (g_drag.source != 0u) {
+        g_drag.offer = WLC_FIRST_SERVER_ID + to->offers_made++;
+        drag_tell_u32(to, to->data_device, 0u, g_drag.offer);
+        for (const char *p = o->d_list; p != NULL && *p != '\0'; p += strlen(p) + 1u) {
+            m_begin(&m, g_drag.offer, 0u);
+            m_str(&m, p);
+            m_send(&m, to);
+        }
+        if (drag_has_actions(to)) {
+            drag_tell_u32(to, g_drag.offer, 1u,
+                          drag_has_actions(g_drag.from) ? o->d_actions : DRAG_COPY);
+        }
+    }
+    m_begin(&m, to->data_device, 1u);
+    m_u32(&m, next_serial());
+    m_u32(&m, g_windows[index].surface);
+    m_fixed(&m, x);
+    m_fixed(&m, y);
+    m_u32(&m, g_drag.offer);
+    m_send(&m, to);
+    if (!drag_has_actions(to)) drag_choose_action(&g_drag);
+}
+
+static bool drag_motion(int32_t x, int32_t y)
+{
+    int32_t at_x = 0, at_y = 0;
+    if (!g_drag.active) return false;
+    const int32_t index = wlc_window_at(x, y, &at_x, &at_y);
+    if (g_drag.icon != 0u) g_dirty = true;
+    if (index != g_drag.window) {
+        drag_leave();
+        if (index >= 0) drag_enter(index, at_x, at_y);
+    } else if (g_drag.to != NULL) {
+        wlc_msg_t m;
+        m_begin(&m, g_drag.to->data_device, 3u);
+        m_u32(&m, wlc_now_ms());
+        m_fixed(&m, at_x);
+        m_fixed(&m, at_y);
+        m_send(&m, g_drag.to);
+    }
+    return true;
+}
+
+static void drag_forget(void)
+{
+    free(g_drag.picture.pixels);
+    memset(&g_drag, 0, sizeof(g_drag));
+    g_drag.window = -1;
+    g_dirty = true;
+}
+
+static void drag_cancel(void)
+{
+    if (!g_drag.active) return;
+    drag_leave();
+    drag_tell(g_drag.from, g_drag.source, 2u);
+    drag_forget();
+}
+
+static void drag_drop(void)
+{
+    const bool takes = g_drag.to != NULL &&
+                       (g_drag.source == 0u ||
+                        (g_drag.accepted && g_drag.action != 0u &&
+                         (g_drag.action != DRAG_NONE_SENT || !drag_has_actions(g_drag.to))));
+    if (!takes) {
+        drag_cancel();
+        return;
+    }
+    drag_tell(g_drag.to, g_drag.to->data_device, 4u);
+    if (drag_has_actions(g_drag.from)) drag_tell(g_drag.from, g_drag.source, 3u);
+    g_dropped = g_drag;
+    memset(&g_dropped.picture, 0, sizeof(g_dropped.picture));
+    drag_forget();
+}
+
+static void drag_forget_client(const wlc_client_t *c)
+{
+    if (g_drag.active && g_drag.from == c) {
+        g_drag.source = 0u;
+        drag_leave();
+        drag_forget();
+    } else if (g_drag.active && g_drag.to == c) {
+        g_drag.to = NULL;
+        drag_leave();
+    }
+    if (g_dropped.from == c || g_dropped.to == c) memset(&g_dropped, 0, sizeof(g_dropped));
+}
+
+static void drag_forget_source(const wlc_client_t *c, uint32_t source)
+{
+    if (g_drag.active && g_drag.from == c && g_drag.source == source) {
+        g_drag.source = 0u;
+        drag_leave();
+        drag_forget();
+    }
+    if (g_dropped.from == c && g_dropped.source == source) {
+        memset(&g_dropped, 0, sizeof(g_dropped));
+    }
+}
+
+static void drag_icon_commit(wlc_client_t *c, uint32_t buffer)
+{
+    if (copy_buffer_to_window(c, &g_drag.picture, buffer)) g_dirty = true;
+}
+
+const wlc_window_t *wlc_drag_picture(void)
+{
+    if (!g_drag.active || g_drag.icon == 0u || g_drag.picture.pixels == NULL) return NULL;
+    const wlc_obj_t *icon = obj(g_drag.from, g_drag.icon);
+    if (icon == NULL || icon->type != O_SURFACE) return NULL;
+    g_drag.picture.x = g_pointer_x + icon->s_dx;
+    g_drag.picture.y = g_pointer_y + icon->s_dy;
+    return &g_drag.picture;
+}
+
+static void drag_start(wlc_client_t *c, const uint8_t *a, uint32_t n)
+{
+    if (n < 16u) return;
+    const uint32_t source = r_u32(a);
+    const wlc_obj_t *o = obj(c, source);
+    const wlc_obj_t *icon = obj(c, r_u32(a + 8));
+    if (source != 0u && (o == NULL || o->type != O_DATA_SOURCE)) return;
+    if (g_drag.active || g_buttons_down == 0u || wlc_grab_active()) {
+        drag_tell(c, source, 2u);
+        return;
+    }
+    wlc_seat_pointer_leave_all();
+    drag_forget();
+    g_drag.active = true;
+    g_drag.from = c;
+    g_drag.source = source;
+    if (icon != NULL && icon->type == O_SURFACE) {
+        g_drag.icon = r_u32(a + 8);
+        if (icon->s_current_buf != 0u) drag_icon_commit(c, icon->s_current_buf);
+    }
+    (void)drag_motion(g_pointer_x, g_pointer_y);
+}
+
+static bool drag_offer_request(wlc_client_t *c, uint32_t id, uint16_t op,
+                               const uint8_t *a, uint32_t n)
+{
+    wlc_drag_t *d = g_drag.offer == id && g_drag.to == c        ? &g_drag
+                    : g_dropped.offer == id && g_dropped.to == c ? &g_dropped
+                                                                 : NULL;
+    char mime[WLC_DRAG_MIME_MAX] = "";
+    if (d == NULL) return false;
+    switch (op) {
+    case 0:
+        d->accepted = n > 4u && read_string(a + 4, n - 4u, mime, sizeof(mime));
+        drag_target(d, d->accepted ? mime : NULL);
+        break;
+    case 1: {
+        const int32_t fd = take_passed_fd(c);
+        if (fd < 0) break;
+        if (read_string(a, n, mime, sizeof(mime))) {
+            wlc_msg_t m;
+            m_begin(&m, d->source, 1u);
+            m_str(&m, mime);
+            m_send_fd(&m, d->from, fd);
+        }
+        (void)file_close(fd);
+        break;
+    }
+    case 2:
+        if (d == &g_dropped) {
+            if (drag_has_actions(d->to)) drag_tell(d->from, d->source, 2u);
+            memset(d, 0, sizeof(*d));
+        } else {
+            d->offer = 0u;
+        }
+        break;
+    case 3:
+        if (d != &g_dropped) break;
+        if (drag_has_actions(d->from)) drag_tell(d->from, d->source, 4u);
+        memset(d, 0, sizeof(*d));
+        break;
+    case 4:
+        if (n < 8u) break;
+        d->wanted = r_u32(a);
+        d->preferred = r_u32(a + 4);
+        drag_choose_action(d);
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+static void req_offer(wlc_client_t *c, uint32_t id, uint16_t op, const uint8_t *a, uint32_t n)
+{
+    char mime[WLC_MIME_MAX] = "";
+    if (drag_offer_request(c, id, op, a, n)) return;
     if (op != 1u) return;
+    (void)read_string(a, n, mime, sizeof(mime));
     const int32_t fd = take_passed_fd(c);
     if (fd < 0) return;
-    wlc_copy_t *copy = copy_begin(fd, true, c);
+    const bool png = strcmp(mime, WLC_PNG_MIME) == 0;
+    wlc_copy_t *copy = copy_begin(fd, true, png, c);
     if (copy == NULL) {
         (void)file_close(fd);
         return;
     }
-    copy->text = clipboard_get_text(&copy->size);
+    copy->text = png ? clipboard_get_png(&copy->size) : clipboard_get_text(&copy->size);
     if (copy->text == NULL) copy->size = 0u;
 }
 
@@ -753,7 +1122,9 @@ void wlc_seat_pointer_leave_all(void)
 void wlc_seat_pointer_motion(int32_t x, int32_t y)
 {
 
-    if (wlc_grab_motion(x, y)) return;
+    g_pointer_x = x;
+    g_pointer_y = y;
+    if (wlc_grab_motion(x, y) || drag_motion(x, y)) return;
 
     int32_t lx = 0, ly = 0;
     int32_t index = wlc_window_at(x, y, &lx, &ly);
@@ -779,6 +1150,15 @@ void wlc_seat_pointer_motion(int32_t x, int32_t y)
 
 void wlc_seat_pointer_button(uint32_t button, bool pressed)
 {
+    if (pressed) ++g_buttons_down;
+    else if (g_buttons_down != 0u) --g_buttons_down;
+    if (g_drag.active) {
+        if (g_buttons_down == 0u) {
+            drag_drop();
+            wlc_seat_pointer_motion(g_pointer_x, g_pointer_y);
+        }
+        return;
+    }
 
     if (!pressed && wlc_grab_active()) {
         wlc_grab_end();
@@ -987,6 +1367,7 @@ static void req_registry(wlc_client_t *c, uint16_t op, const uint8_t *a, uint32_
         send_output_info(c, newid);
     } else if (!strcmp(iface, "wl_data_device_manager")) {
         obj_set(c, newid, O_DDM);
+        c->ddm_version = version;
     } else {
         return;
     }
@@ -1073,6 +1454,10 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
 
     case 1:
         if (n >= 4u) s->s_pending_buf = r_u32(a);
+        if (n >= 12u) {
+            s->s_dx += (int32_t)r_u32(a + 4);
+            s->s_dy += (int32_t)r_u32(a + 8);
+        }
         break;
 
     case 3: {
@@ -1095,6 +1480,9 @@ static void req_surface(wlc_client_t *c, uint32_t id, uint16_t op,
         if (s->s_pending_buf) {
             s->s_current_buf = s->s_pending_buf;
             s->s_pending_buf = 0u;
+            if (g_drag.active && g_drag.from == c && g_drag.icon == id) {
+                drag_icon_commit(c, s->s_current_buf);
+            }
 
             if (index >= 0 && g_windows[index].used &&
                 copy_buffer_to_window(c, &g_windows[index], s->s_current_buf)) {
@@ -1480,7 +1868,7 @@ static void dispatch(wlc_client_t *c, uint32_t id, uint16_t op,
     }
 
     if (id >= WLC_FIRST_SERVER_ID) {
-        req_offer(c, op);
+        req_offer(c, id, op, args, alen);
         return;
     }
 

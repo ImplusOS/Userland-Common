@@ -18,6 +18,7 @@
 #define GAP_MIN_SECTORS (64u * 2048u)
 #define TABLE_RESERVE   34u
 #define KERNEL_TYPES    2u
+#define PROTOCOL_NONE   0u
 #define TOOL_PATH       "/usr/bin/volume-tool"
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
     bool     whole;
     uint32_t volumes;
     uint64_t gap;
+    char     combined[80];
 } disk_view_t;
 
 static struct {
@@ -124,8 +126,11 @@ static void refresh(void)
             disk->writable = disk->writable || (flags & VOLUME_FLAG_DISK_WRITABLE) != 0u;
             disk->whole = disk->whole || (flags & VOLUME_FLAG_WHOLE_DISK) != 0u;
         }
+        if (info.protocol == PROTOCOL_NONE) {
+            snprintf(disk->combined, sizeof(disk->combined), "%s (%s", info.disk_name, info.model);
+        }
         disk->writable = disk->writable || disk->volumes == 0u;
-        disk->gap = disk->whole ? 0u : largest_gap(d, disk->sectors);
+        disk->gap = disk->whole || disk->combined[0] != '\0' ? 0u : largest_gap(d, disk->sectors);
     }
     s.read_at_ms = get_uptime_ms();
 }
@@ -337,7 +342,9 @@ static void draw_volume(uint32_t index)
     char total[32], left[32], detail[160];
     size_text(v->total_bytes, total, sizeof(total));
     size_text(v->free_bytes, left, sizeof(left));
-    const char *type = v->fs_type[0] != '\0' ? v->fs_type : TR("未フォーマット");
+    const char *type = v->fs_type[0] == '\0'               ? TR("未フォーマット")
+                       : strcmp(v->fs_type, "lvm2") == 0       ? TR("LVM の一部")
+                       : strcmp(v->fs_type, "linux_raid") == 0 ? TR("RAID の一部") : v->fs_type;
     if ((v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_EFI)) == VOLUME_FLAG_EFI) {
         snprintf(detail, sizeof(detail), TR("%s・%s・起動用"), type, total);
     } else if (mounted || fixed) {
@@ -372,9 +379,14 @@ void storage_draw(void)
     row_note(s.message, s.message_error);
     for (uint32_t d = 0u; d < s.disk_count; ++d) {
         const disk_view_t *disk = &s.disks[d];
-        char size[32], text[96];
+        char size[32], text[128];
+        if (disk->sectors == 0u) continue;
         size_text(disk->sectors * VOLUME_SECTOR, size, sizeof(size));
-        snprintf(text, sizeof(text), TR("ディスク %u (%s)"), (unsigned)d + 1u, size);
+        if (disk->combined[0] != '\0') {
+            snprintf(text, sizeof(text), "%s・%s)", disk->combined, size);
+        } else {
+            snprintf(text, sizeof(text), TR("ディスク %u (%s)"), (unsigned)d + 1u, size);
+        }
         row_heading(text);
         for (uint32_t i = 0u; i < s.volume_count; ++i) {
             if (s.volumes[i].disk == d) draw_volume(i);
@@ -384,7 +396,7 @@ void storage_draw(void)
             size_text(disk->gap * VOLUME_SECTOR, size, sizeof(size));
             row_actions(TR("空き領域"), size, &add, 1u, (int32_t)d);
         }
-        if (disk->writable && !disk->holds_system) {
+        if (disk->writable && !disk->holds_system && disk->combined[0] == '\0') {
             row_button(TR("区画をすべて消して 1 つにまとめます"), TR("ディスク全体を消去…"),
                        ask_erase, (int32_t)d);
         }

@@ -108,7 +108,7 @@ typedef enum {
     CMD_CUT, CMD_COPY, CMD_PASTE, CMD_RENAME, CMD_DELETE,
     CMD_DELETE_FOREVER, CMD_UNDO, CMD_RESTORE, CMD_EMPTY_TRASH,
     CMD_COMPRESS, CMD_EXTRACT, CMD_OPEN_LOCATION,
-    CMD_NEW_MENU, CMD_NEW_FOLDER, CMD_NEW_TEXT,
+    CMD_NEW_MENU, CMD_NEW_FOLDER, CMD_NEW_TEXT, CMD_NEW_VAULT, CMD_DOWNLOAD,
     CMD_SORT_MENU, CMD_SORT_NAME, CMD_SORT_MTIME, CMD_SORT_KIND, CMD_SORT_SIZE,
     CMD_SORT_ASC, CMD_SORT_DESC,
     CMD_VIEW_MENU, CMD_VIEW_DETAILS, CMD_VIEW_ICONS, CMD_TOGGLE_PREVIEW,
@@ -137,10 +137,13 @@ typedef enum {
     DLG_PROPERTIES,
     DLG_MESSAGE,
     DLG_CONNECT,
+    DLG_VAULT_CREATE,
+    DLG_VAULT_OPEN,
+    DLG_DOWNLOAD,
 } fm_dialog_t;
 
 #define FM_DLG_LINES 12
-#define FM_DLG_FIELDS 2
+#define FM_DLG_FIELDS 3
 #define FM_DLG_FIELD_BASE 10
 
 typedef struct {
@@ -160,6 +163,7 @@ typedef struct {
 
     fm_edit_t   field[FM_DLG_FIELDS];
     const char *field_label[FM_DLG_FIELDS];
+    bool        field_secret[FM_DLG_FIELDS];
     uint32_t    fields, active;
 
     int32_t     px, py;
@@ -204,7 +208,7 @@ typedef struct {
     char      error[128];
 } fm_preview_t;
 
-typedef enum { JOB_NONE = 0, JOB_COPY, JOB_MOVE, JOB_DELETE, JOB_ZIP, JOB_UNZIP } fm_job_op_t;
+typedef enum { JOB_NONE = 0, JOB_COPY, JOB_MOVE, JOB_DELETE, JOB_ZIP, JOB_UNZIP, JOB_DOWNLOAD } fm_job_op_t;
 
 typedef struct {
     fm_job_op_t op;
@@ -274,6 +278,7 @@ typedef struct {
 
     bool        clip_cut;
     uint32_t    clip_count;
+    bool        clip_picture;
     uint64_t    clip_checked_ms;
 
     uint64_t    relist_ms;
@@ -326,6 +331,7 @@ bool        fm_can_undo(void);
 void        fm_remember_created(const char *path);
 void        fm_compress_selection(void);
 void        fm_extract(const char *archive);
+bool        fm_download(const char *url);
 bool        fm_job_active(void);
 const fm_job_status_t *fm_job_status(void);
 void        fm_job_cancel(void);
@@ -380,6 +386,7 @@ typedef struct {
     bool      removable;
     bool      connected;
     bool      remote;
+    char      vault[FM_PATH_MAX];
     uint32_t  volume;
 } fm_place_t;
 
@@ -401,9 +408,14 @@ bool        fm_remote_available(void);
 bool        fm_remote_is_connecting(void);
 fm_remote_result_t fm_remote_connect(const char *text, const char *password);
 fm_remote_result_t fm_remote_poll(char *target, size_t cap);
-fm_remote_result_t fm_remote_disconnect(const char *target);
+fm_remote_result_t fm_remote_disconnect(const char *path);
 const char *fm_remote_address(void);
-void        fm_remote_each(void (*found)(const char *target));
+void        fm_remote_each(void (*found)(const char *name, const char *path, const char *vault));
+bool        fm_remote_holds(const char *path);
+bool        fm_vault_available(void);
+bool        fm_vault_is(const char *path);
+bool        fm_remote_is_vault(void);
+fm_remote_result_t fm_vault_open(const char *path, const char *password, bool create);
 
 uint32_t    fm_place_count(void);
 const fm_place_t *fm_place(uint32_t i);

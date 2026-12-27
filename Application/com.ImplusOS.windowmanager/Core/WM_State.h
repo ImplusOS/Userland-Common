@@ -329,6 +329,7 @@ typedef struct {
     int32_t pointer_start_y;
     wm_rect_t frame_start;
     uint8_t previous_buttons;
+    bool sticky_click;
     uint64_t last_title_click_ms;
     uint32_t last_title_click_window;
     uint32_t last_hover_window_id;

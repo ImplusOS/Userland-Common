@@ -50,15 +50,17 @@ static void add_place(const char *label, ui_icon_t icon, uint32_t color, const c
     p->removable = false;
 }
 
-static void add_server(const char *target)
+static void add_server(const char *name, const char *path, const char *vault)
 {
     if (g_place_count >= PLACES_MAX) return;
-    add_place(fm_basename(target), UI_ICON_COMPUTER, 0xFF3A7BD5u, target,
+    add_place(vault != NULL ? fm_basename(vault) : name,
+              vault != NULL ? UI_ICON_FOLDER_OPEN : UI_ICON_COMPUTER, 0xFF3A7BD5u, path,
               g_place_count == g_fixed_places);
     fm_place_t *p = &g_places[g_place_count - 1u];
     p->removable = true;
     p->connected = true;
     p->remote = true;
+    if (vault != NULL) snprintf(p->vault, sizeof(p->vault), "%s", vault);
 }
 
 static bool read_volumes(void)
@@ -139,7 +141,9 @@ static void eject_place(uint32_t index)
         (g.cwd[length] == '/' || g.cwd[length] == '\0')) (void)navigate(g_home, true);
     if (place->remote) {
         const fm_remote_result_t left = fm_remote_disconnect(place->path);
-        fm_status(left == REMOTE_IDLE ? TR("%s との接続を切りました。")
+        const bool vault = place->vault[0] != '\0';
+        fm_status(left == REMOTE_IDLE ? (vault ? TR("%s を閉じました。")
+                                               : TR("%s との接続を切りました。"))
                   : left == REMOTE_BUSY ? TR("%s のファイルをほかのアプリが使用中です。")
                                         : TR("%s との接続を切れませんでした。"), place->label);
         (void)read_volumes();
@@ -363,17 +367,35 @@ static void ask_server(const char *address, const char *problem)
     snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", TR("サーバーへ接続"));
     snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", TR("サーバーへ接続"));
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
-             problem != NULL ? problem : TR("SSH で入れるコンピューターのフォルダーを開きます。"));
+             problem != NULL ? problem : TR("ほかのコンピューターのフォルダーを開きます (SMB か SSH)。"));
     snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
-             TR("例: sftp://user@example.com/folder。鍵で入るときはパスワードを空にします。"));
+             TR("例: smb://user@nas/share、sftp://user@example.com/folder"));
     g.dlg.field_label[0] = TR("アドレス");
     g.dlg.field_label[1] = TR("パスワード");
-    g.dlg.fields = FM_DLG_FIELDS;
+    g.dlg.field_secret[1] = true;
+    g.dlg.fields = 2u;
     g.dlg.active = address[0] != '\0' ? 1u : 0u;
     fm_edit_set(&g.dlg.field[0], address);
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("接続"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
     g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_COMPUTER;
+    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    dialog_present();
+}
+
+static void ask_download(const char *address, const char *problem)
+{
+    dialog_begin(DLG_DOWNLOAD);
+    snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", TR("アドレスからダウンロード"));
+    snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", TR("アドレスからダウンロード"));
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
+             problem != NULL ? problem : TR("ファイルをこのフォルダーに保存します。"));
+    g.dlg.field_label[0] = TR("アドレス");
+    g.dlg.fields = 1u;
+    fm_edit_set(&g.dlg.field[0], address);
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("ダウンロードする"));
+    snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
+    g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_FILE;
     g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
     dialog_present();
 }
@@ -399,6 +421,75 @@ static void connect_server(const char *address, const char *password)
     else ask_server(address, server_problem(result));
 }
 
+static void ask_vault(const char *path, bool create, const char *problem)
+{
+    const char *title = create ? TR("新しい暗号化フォルダー") : TR("暗号化フォルダーを開く");
+    dialog_begin(create ? DLG_VAULT_CREATE : DLG_VAULT_OPEN);
+    snprintf(g.dlg.path, sizeof(g.dlg.path), "%s", path);
+    snprintf(g.dlg.window_title, sizeof(g.dlg.window_title), "%s", title);
+    snprintf(g.dlg.title, sizeof(g.dlg.title), "%s", create ? title : fm_basename(path));
+    snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
+             problem != NULL ? problem
+             : create ? TR("中のファイルと名前を暗号化して保存します。")
+                      : TR("このフォルダーを開くにはパスワードが必要です。"));
+    if (create) {
+        snprintf(g.dlg.line[g.dlg.lines++], sizeof(g.dlg.line[0]), "%s",
+                 TR("パスワードを忘れると、二度と開けません。"));
+        g.dlg.field_label[g.dlg.fields++] = TR("名前");
+        fm_edit_set(&g.dlg.field[0], TR("暗号化フォルダー"));
+    }
+    g.dlg.field_secret[g.dlg.fields] = true;
+    g.dlg.field_label[g.dlg.fields++] = TR("パスワード");
+    if (create) {
+        g.dlg.field_secret[g.dlg.fields] = true;
+        g.dlg.field_label[g.dlg.fields++] = TR("もう一度入力");
+    }
+    snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", create ? TR("作成") : TR("開く"));
+    snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
+    g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_FOLDER;
+    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    dialog_present();
+}
+
+static void create_vault(const char *parent, const char *name, const char *password,
+                         const char *again)
+{
+    char full[FM_PATH_MAX];
+    fm_join(parent, name, full, sizeof(full));
+    const char *problem = name[0] == '\0' || name[0] == '.' || strchr(name, '/') != NULL
+                              ? TR("この名前は使えません。")
+                          : fm_path_exists(full, NULL) ? TR("同じ名前の項目があります。")
+                          : password[0] == '\0'        ? TR("パスワードを入力してください。")
+                          : strcmp(password, again) != 0 ? TR("パスワードが一致しません。")
+                                                         : NULL;
+    if (problem == NULL && fm_vault_open(full, password, true) != REMOTE_CONNECTING) {
+        problem = TR("暗号化フォルダーを作成できませんでした。");
+    }
+    if (problem != NULL) {
+        ask_vault(parent, true, problem);
+        fm_edit_set(&g.dlg.field[0], name);
+    } else fm_status(TR("%s を作成しています…"), name);
+}
+
+static void open_vault(const char *path, const char *password)
+{
+    if (password[0] == '\0') ask_vault(path, false, TR("パスワードを入力してください。"));
+    else if (fm_vault_open(path, password, false) != REMOTE_CONNECTING) {
+        fm_status("%s", TR("暗号化フォルダーを開けませんでした。"));
+    }
+}
+
+static bool enter_vault(const char *path)
+{
+    if (!fm_vault_is(path)) return false;
+    (void)read_volumes();
+    for (uint32_t i = 0; i < g_place_count; ++i) {
+        if (strcmp(g_places[i].vault, path) == 0) return navigate(g_places[i].path, true);
+    }
+    ask_vault(path, false, NULL);
+    return true;
+}
+
 static void watch_server(void)
 {
     char target[FM_PATH_MAX];
@@ -408,6 +499,13 @@ static void watch_server(void)
     if (result == REMOTE_CONNECTED) {
         (void)read_volumes();
         (void)navigate(target, true);
+    } else if (fm_remote_is_vault()) {
+        const char *path = fm_remote_address();
+        if (result == REMOTE_REFUSED && g.dlg.kind == DLG_NONE) {
+            ask_vault(path, false, TR("パスワードが違います。"));
+        } else {
+            fm_status("%s", TR("暗号化フォルダーを開けませんでした。"));
+        }
     } else if (g.dlg.kind == DLG_NONE) {
         ask_server(fm_remote_address(), server_problem(result));
     } else {
@@ -438,7 +536,10 @@ static void open_entry(fm_entry_t *e, bool force_wine)
 {
     char full[FM_PATH_MAX];
     fm_join(g.cwd, e->name, full, sizeof(full));
-    if (e->is_dir) { (void)navigate(full, true); return; }
+    if (e->is_dir) {
+        if (!enter_vault(full)) (void)navigate(full, true);
+        return;
+    }
     switch ((fm_kind_t)e->kind) {
     case KIND_WIN_EXE: {
         fm_pe_info_t pe;
@@ -755,19 +856,24 @@ static void dialog_answer(bool confirm)
     if (kind == DLG_NONE) return;
     char path[FM_PATH_MAX];
     snprintf(path, sizeof(path), "%s", g.dlg.path);
-    fm_edit_t password = g.dlg.field[1];
-    if (kind == DLG_CONNECT) {
-        snprintf(path, sizeof(path), "%s", g.dlg.field[0].buf);
-        memset(&g.dlg.field[1], 0, sizeof(g.dlg.field[1]));
-    }
+    static fm_edit_t field[FM_DLG_FIELDS];
+    memcpy(field, g.dlg.field, sizeof(field));
+    memset(g.dlg.field, 0, sizeof(g.dlg.field));
     g.dlg.kind = DLG_NONE;
     if (g.dlg.window) {
         ui_dialog_close(g.dlg.window);
         g.dlg.window = NULL;
     }
     ui_redraw();
-    if (confirm && kind == DLG_CONNECT) connect_server(path, password.buf);
-    memset(&password, 0, sizeof(password));
+    if (confirm && kind == DLG_CONNECT) connect_server(field[0].buf, field[1].buf);
+    else if (confirm && kind == DLG_VAULT_OPEN) open_vault(path, field[0].buf);
+    else if (confirm && kind == DLG_VAULT_CREATE) {
+        create_vault(path, field[0].buf, field[1].buf, field[2].buf);
+    }
+    else if (confirm && kind == DLG_DOWNLOAD && !fm_download(field[0].buf)) {
+        ask_download(field[0].buf, TR("アドレスの書き方が正しくありません。"));
+    }
+    memset(field, 0, sizeof(field));
     if (!confirm) return;
     if (kind == DLG_DELETE) (void)fm_delete_selection(true);
     else if (kind == DLG_EMPTY_TRASH) fm_empty_trash();
@@ -790,11 +896,13 @@ bool fm_command_enabled(fm_cmd_t cmd)
     case CMD_DELETE_FOREVER:
     case CMD_DELETE:      return n > 0 && g.cwd_writable && !busy;
     case CMD_COPY:        return n > 0;
-    case CMD_PASTE:       return g.clip_count > 0 && g.cwd_writable && !busy && !fm_in_trash();
+    case CMD_PASTE:       return (g.clip_count > 0 || g.clip_picture) && g.cwd_writable && !busy && !fm_in_trash();
     case CMD_RENAME:      return n == 1 && g.cwd_writable && !busy && !fm_in_trash();
     case CMD_NEW_MENU:
     case CMD_NEW_FOLDER:
     case CMD_NEW_TEXT:    return g.cwd_writable && !fm_in_trash();
+    case CMD_DOWNLOAD:    return g.cwd_writable && !busy && !fm_in_trash();
+    case CMD_NEW_VAULT:   return g.cwd_writable && !fm_in_trash() && fm_vault_available();
     case CMD_OPEN:
     case CMD_PROPERTIES:  return n > 0;
     case CMD_OPEN_WITH_WINE: return n == 1;
@@ -823,6 +931,8 @@ void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
     case CMD_NEW_MENU:
         menu_add(TR("フォルダー"), UI_ICON_FOLDER, CMD_NEW_FOLDER, false, false);
         menu_add(TR("テキスト ドキュメント"), UI_ICON_FILE, CMD_NEW_TEXT, false, false);
+        menu_add(TR("暗号化フォルダー…"), UI_ICON_FOLDER, CMD_NEW_VAULT, false, false);
+        menu_add(TR("アドレスからダウンロード…"), UI_ICON_FILE, CMD_DOWNLOAD, false, true);
         break;
     case CMD_SORT_MENU:
         menu_add(TR("名前"), UI_ICON_NONE, CMD_SORT_NAME, g.sort == SORT_NAME, false);
@@ -947,6 +1057,8 @@ void fm_run_command(fm_cmd_t cmd)
     case CMD_CONNECT:         ask_server("", NULL); break;
     case CMD_NEW_FOLDER:      new_item(true); break;
     case CMD_NEW_TEXT:        new_item(false); break;
+    case CMD_DOWNLOAD:        ask_download("", NULL); break;
+    case CMD_NEW_VAULT:       ask_vault(g.cwd, true, NULL); break;
     case CMD_SORT_NAME:       set_sort(SORT_NAME, g.sort_desc); break;
     case CMD_SORT_MTIME:      set_sort(SORT_MTIME, g.sort_desc); break;
     case CMD_SORT_KIND:       set_sort(SORT_KIND, g.sort_desc); break;
@@ -1388,8 +1500,10 @@ static void on_tick(void)
     }
     uint32_t clip_before = g.clip_count;
     bool cut_before = g.clip_cut;
+    bool picture_before = g.clip_picture;
     fm_clipboard_refresh(false);
-    if (clip_before != g.clip_count || cut_before != g.clip_cut) ui_redraw();
+    if (clip_before != g.clip_count || cut_before != g.clip_cut ||
+        picture_before != g.clip_picture) ui_redraw();
 
     char preview_before[FM_PATH_MAX];
     snprintf(preview_before, sizeof(preview_before), "%s", g.preview.path);

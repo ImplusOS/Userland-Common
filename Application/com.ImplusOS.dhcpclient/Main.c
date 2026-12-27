@@ -51,6 +51,7 @@
 #define HOSTS_BYTES_MAX 4096u
 #define HOSTNAME "implusos"
 #define LEASE_DIR "/run/dhcp"
+#define CARDS_MAX 8u
 #define ROUTER_DNS_PATH "/proc/net/ipv6_dns"
 #define ROUTER_DNS_POLL_MS 2000u
 
@@ -79,15 +80,22 @@ typedef struct {
     char     domain[64];
 } dhcp_lease_t;
 
-static dhcp_state_t g_state = DHCP_IDLE;
-static uint32_t g_xid;
-static uint8_t g_mac[6];
-static uint32_t g_offered;
-static uint32_t g_offer_server;
-static dhcp_lease_t g_lease;
-static uint64_t g_next_send_ms;
-static uint64_t g_renew_at_ms;
-static uint64_t g_expire_at_ms;
+typedef struct {
+    dhcp_state_t state;
+    uint32_t     interface;
+    uint32_t     generation;
+    char         name[16];
+    uint32_t     xid;
+    uint8_t      mac[6];
+    uint32_t     offered;
+    uint32_t     offer_server;
+    dhcp_lease_t lease;
+    uint64_t     next_send_ms;
+    uint64_t     renew_at_ms;
+    uint64_t     expire_at_ms;
+} card_t;
+
+static card_t g_cards[CARDS_MAX];
 static char g_router_dns[160];
 static uint64_t g_router_dns_at_ms;
 
@@ -112,13 +120,13 @@ static void format_ip(uint32_t ip, char *out, size_t cap)
              (unsigned)(ip & 0xFFu));
 }
 
-static void new_xid(void)
+static void new_xid(card_t *c)
 {
 
     uint32_t x = (uint32_t)get_uptime_ms() * 2654435761u;
-    for (int i = 0; i < 6; ++i) x = (x ^ g_mac[i]) * 16777619u;
-    g_xid ^= x + 0x9E3779B9u + (g_xid << 6) + (g_xid >> 2);
-    if (g_xid == 0u) g_xid = 1u;
+    for (int i = 0; i < 6; ++i) x = (x ^ c->mac[i]) * 16777619u;
+    c->xid ^= x + 0x9E3779B9u + (c->xid << 6) + (c->xid >> 2);
+    if (c->xid == 0u) c->xid = 1u;
 }
 
 static void write_file_atomic(const char *path, const char *text)
@@ -138,31 +146,47 @@ static void write_file_atomic(const char *path, const char *text)
     }
 }
 
-static void publish_resolver(const dhcp_lease_t *lease)
+static size_t add_line(char *text, size_t used, size_t room, const char *line)
 {
-    char text[640];
+    if (strstr(text, line) == NULL && used + strlen(line) < room) {
+        used += (size_t)snprintf(text + used, room - used, "%s", line);
+    }
+    return used;
+}
+
+static void publish_resolver(void)
+{
+    char text[1024];
+    char line[96];
     size_t used = (size_t)snprintf(text, sizeof(text),
                                    "# Written by com.ImplusOS.dhcpclient from the DHCP lease"
                                    " and router advertisements.\n");
-    if (lease->dns != 0u) {
-        char dns[16];
-        format_ip(lease->dns, dns, sizeof(dns));
-        used += (size_t)snprintf(text + used, sizeof(text) - used, "nameserver %s\n", dns);
+    for (uint32_t i = 0; i < CARDS_MAX; ++i) {
+        if (g_cards[i].lease.dns != 0u) {
+            char dns[16];
+            format_ip(g_cards[i].lease.dns, dns, sizeof(dns));
+            snprintf(line, sizeof(line), "nameserver %s\n", dns);
+            used = add_line(text, used, sizeof(text), line);
+        }
     }
-    for (const char *line = g_router_dns; *line != '\0';) {
-        const char *end = strchr(line, '\n');
+    for (const char *from = g_router_dns; *from != '\0';) {
+        const char *end = strchr(from, '\n');
         if (end == NULL) {
             break;
         }
-        used += (size_t)snprintf(text + used, sizeof(text) - used, "nameserver %.*s\n",
-                                 (int)(end - line), line);
-        line = end + 1;
+        snprintf(line, sizeof(line), "nameserver %.*s\n", (int)(end - from), from);
+        used = add_line(text, used, sizeof(text), line);
+        from = end + 1;
     }
-    if (lease->domain[0] != '\0') {
-        used += (size_t)snprintf(text + used, sizeof(text) - used, "search %s\n",
-                                 lease->domain);
+    bool searched = false;
+    for (uint32_t i = 0; i < CARDS_MAX; ++i) {
+        if (g_cards[i].lease.domain[0] != '\0') {
+            used += (size_t)snprintf(text + used, sizeof(text) - used, "%s%s",
+                                     searched ? " " : "search ", g_cards[i].lease.domain);
+            searched = true;
+        }
     }
-    (void)snprintf(text + used, sizeof(text) - used, "options edns0\n");
+    (void)snprintf(text + used, sizeof(text) - used, "%soptions edns0\n", searched ? "\n" : "");
     write_file_atomic("/etc/resolv.conf", text);
 }
 
@@ -183,7 +207,7 @@ static void follow_router_dns(uint64_t now)
         return;
     }
     memcpy(g_router_dns, text, sizeof(g_router_dns));
-    publish_resolver(&g_lease);
+    publish_resolver();
 }
 
 static bool names_this_host(const char *line, size_t length)
@@ -227,8 +251,11 @@ static void publish_hosts(const char *address)
     }
 }
 
-static void publish_lease(const dhcp_lease_t *lease)
+static void publish_lease(const card_t *c)
 {
+    const dhcp_lease_t *lease = &c->lease;
+    const bool first = c == &g_cards[0];
+    char path[64];
     char ip[16], mask[16], gw[16], dns[16], server[16];
     format_ip(lease->address, ip, sizeof(ip));
     format_ip(lease->netmask, mask, sizeof(mask));
@@ -237,37 +264,39 @@ static void publish_lease(const dhcp_lease_t *lease)
     format_ip(lease->server, server, sizeof(server));
 
     char text[512];
-    publish_resolver(lease);
-
-    publish_hosts(ip);
+    publish_resolver();
+    if (first) {
+        publish_hosts(ip);
+    }
 
     (void)file_mkdir(LEASE_DIR);
     snprintf(text, sizeof(text),
              "address=%s\nnetmask=%s\ngateway=%s\ndns=%s\nserver=%s\n"
              "lease=%u\n", ip, mask, gw, dns, server, (unsigned)lease->lease_s);
-    write_file_atomic(NET_DHCP_LEASE_PATH, text);
+    snprintf(path, sizeof(path), LEASE_DIR "/%s", c->name);
+    write_file_atomic(first ? NET_DHCP_LEASE_PATH : path, text);
 
     snprintf(text, sizeof(text),
-             "[DHCP] lease %s mask %s gw %s dns %s server %s\n",
-             ip, mask, gw, dns, server);
+             "[DHCP] lease %s mask %s gw %s dns %s server %s on %s\n",
+             ip, mask, gw, dns, server, c->name);
     serial_write_string(text);
 }
 
-static uint16_t dhcp_build(uint8_t *buf, uint8_t msg_type, uint32_t ciaddr,
+static uint16_t dhcp_build(const card_t *c, uint8_t *buf, uint8_t msg_type, uint32_t ciaddr,
                            uint32_t requested_ip, uint32_t server_id)
 {
     memset(buf, 0, DHCP_MIN_MESSAGE + 64u);
     buf[0] = 1u;
     buf[1] = 1u;
     buf[2] = 6u;
-    put_be32(&buf[4], g_xid);
+    put_be32(&buf[4], c->xid);
 
     if (ciaddr == 0u) {
         buf[10] = 0x80u;
     }
     put_be32(&buf[12], ciaddr);
 
-    memcpy(&buf[28], g_mac, sizeof(g_mac));
+    memcpy(&buf[28], c->mac, sizeof(c->mac));
     put_be32(&buf[236], DHCP_MAGIC_COOKIE);
 
     uint8_t *opt = buf + DHCP_HEADER_BYTES;
@@ -294,32 +323,32 @@ static uint16_t dhcp_build(uint8_t *buf, uint8_t msg_type, uint32_t ciaddr,
     return len < DHCP_MIN_MESSAGE ? (uint16_t)DHCP_MIN_MESSAGE : len;
 }
 
-static void send_broadcast(uint8_t msg_type, uint32_t requested_ip,
+static void send_broadcast(const card_t *c, uint8_t msg_type, uint32_t requested_ip,
                            uint32_t server_id)
 {
     uint8_t buf[DHCP_MIN_MESSAGE + 64u];
-    uint16_t len = dhcp_build(buf, msg_type, 0u, requested_ip, server_id);
-    (void)udp_send_from(0u, IPV4_BROADCAST, DHCP_CLIENT_PORT,
+    uint16_t len = dhcp_build(c, buf, msg_type, 0u, requested_ip, server_id);
+    (void)udp_send_from(c->interface, 0u, IPV4_BROADCAST, DHCP_CLIENT_PORT,
                         DHCP_SERVER_PORT, buf, len);
 }
 
-static void start_discover(uint64_t now)
+static void start_discover(card_t *c, uint64_t now)
 {
-    new_xid();
-    g_offered = 0u;
-    g_offer_server = 0u;
-    send_broadcast(DHCP_MSG_DISCOVER, 0u, 0u);
-    g_state = DHCP_SELECTING;
-    g_next_send_ms = now + DHCP_RETRY_MS;
+    new_xid(c);
+    c->offered = 0u;
+    c->offer_server = 0u;
+    send_broadcast(c, DHCP_MSG_DISCOVER, 0u, 0u);
+    c->state = DHCP_SELECTING;
+    c->next_send_ms = now + DHCP_RETRY_MS;
 }
 
-static void send_renew(uint64_t now)
+static void send_renew(card_t *c, uint64_t now)
 {
     uint8_t buf[DHCP_MIN_MESSAGE + 64u];
-    uint16_t len = dhcp_build(buf, DHCP_MSG_REQUEST, g_lease.address, 0u, 0u);
-    (void)udp_send_from(g_lease.address, g_lease.server, DHCP_CLIENT_PORT,
+    uint16_t len = dhcp_build(c, buf, DHCP_MSG_REQUEST, c->lease.address, 0u, 0u);
+    (void)udp_send_from(c->interface, c->lease.address, c->lease.server, DHCP_CLIENT_PORT,
                         DHCP_SERVER_PORT, buf, len);
-    g_next_send_ms = now + DHCP_RENEW_RETRY_MS;
+    c->next_send_ms = now + DHCP_RENEW_RETRY_MS;
 }
 
 typedef struct {
@@ -327,13 +356,13 @@ typedef struct {
     dhcp_lease_t lease;
 } dhcp_reply_t;
 
-static bool parse_reply(const uint8_t *msg, uint32_t len, dhcp_reply_t *out)
+static bool parse_reply(const card_t *c, const uint8_t *msg, uint32_t len, dhcp_reply_t *out)
 {
     memset(out, 0, sizeof(*out));
     if (len < DHCP_HEADER_BYTES || msg[0] != 2u   ||
-        get_be32(&msg[4]) != g_xid ||
+        get_be32(&msg[4]) != c->xid ||
         get_be32(&msg[236]) != DHCP_MAGIC_COOKIE ||
-        memcmp(&msg[28], g_mac, sizeof(g_mac)) != 0) {
+        memcmp(&msg[28], c->mac, sizeof(c->mac)) != 0) {
         return false;
     }
     out->lease.address = get_be32(&msg[16]);
@@ -389,7 +418,7 @@ static bool parse_reply(const uint8_t *msg, uint32_t len, dhcp_reply_t *out)
     return out->msg_type != 0u;
 }
 
-static void bind_lease(const dhcp_lease_t *acked, uint64_t now)
+static void bind_lease(card_t *c, const dhcp_lease_t *acked, uint64_t now)
 {
     dhcp_lease_t lease = *acked;
     if (lease.netmask == 0u) {
@@ -403,7 +432,7 @@ static void bind_lease(const dhcp_lease_t *acked, uint64_t now)
         lease.dns = lease.router;
     }
     if (lease.server == 0u) {
-        lease.server = g_offer_server;
+        lease.server = c->offer_server;
     }
     if (lease.lease_s == 0u) {
         lease.lease_s = DHCP_DEFAULT_LEASE_S;
@@ -412,45 +441,45 @@ static void bind_lease(const dhcp_lease_t *acked, uint64_t now)
         lease.renew_s = lease.lease_s / 2u;
     }
 
-    bool changed = lease.address != g_lease.address ||
-                   lease.netmask != g_lease.netmask ||
-                   lease.router != g_lease.router ||
-                   lease.dns != g_lease.dns ||
-                   strcmp(lease.domain, g_lease.domain) != 0 ||
-                   g_state != DHCP_RENEWING;
-    g_lease = lease;
+    bool changed = lease.address != c->lease.address ||
+                   lease.netmask != c->lease.netmask ||
+                   lease.router != c->lease.router ||
+                   lease.dns != c->lease.dns ||
+                   strcmp(lease.domain, c->lease.domain) != 0 ||
+                   c->state != DHCP_RENEWING;
+    c->lease = lease;
     if (changed) {
-        (void)net_set_ipv4(lease.address, lease.netmask, lease.router);
-        publish_lease(&lease);
+        (void)net_set_ipv4(c->interface, lease.address, lease.netmask, lease.router);
+        publish_lease(c);
     }
-    g_state = DHCP_BOUND;
-    g_renew_at_ms = now + (uint64_t)lease.renew_s * 1000u;
-    g_expire_at_ms = now + (uint64_t)lease.lease_s * 1000u;
+    c->state = DHCP_BOUND;
+    c->renew_at_ms = now + (uint64_t)lease.renew_s * 1000u;
+    c->expire_at_ms = now + (uint64_t)lease.lease_s * 1000u;
 }
 
-static void on_reply(const uint8_t *msg, uint32_t len, uint64_t now)
+static void on_reply(card_t *c, const uint8_t *msg, uint32_t len, uint64_t now)
 {
     dhcp_reply_t reply;
-    if (!parse_reply(msg, len, &reply)) {
+    if (!parse_reply(c, msg, len, &reply)) {
         return;
     }
-    switch (g_state) {
+    switch (c->state) {
     case DHCP_SELECTING:
         if (reply.msg_type == DHCP_MSG_OFFER && reply.lease.address != 0u) {
-            g_offered = reply.lease.address;
-            g_offer_server = reply.lease.server;
-            send_broadcast(DHCP_MSG_REQUEST, g_offered, g_offer_server);
-            g_state = DHCP_REQUESTING;
-            g_next_send_ms = now + DHCP_RETRY_MS;
+            c->offered = reply.lease.address;
+            c->offer_server = reply.lease.server;
+            send_broadcast(c, DHCP_MSG_REQUEST, c->offered, c->offer_server);
+            c->state = DHCP_REQUESTING;
+            c->next_send_ms = now + DHCP_RETRY_MS;
         }
         break;
     case DHCP_REQUESTING:
     case DHCP_RENEWING:
         if (reply.msg_type == DHCP_MSG_ACK && reply.lease.address != 0u) {
-            bind_lease(&reply.lease, now);
+            bind_lease(c, &reply.lease, now);
         } else if (reply.msg_type == DHCP_MSG_NAK) {
             serial_write_string("[DHCP] NAK\n");
-            start_discover(now);
+            start_discover(c, now);
         }
         break;
     default:
@@ -472,75 +501,101 @@ static void drain_socket(uint64_t now)
             len = (uint32_t)n - UDP_RECV_HEADER_BYTES;
         }
         if (src_port == DHCP_SERVER_PORT) {
-            on_reply(buf + UDP_RECV_HEADER_BYTES, len, now);
+            for (uint32_t k = 0; k < CARDS_MAX; ++k) {
+                if (g_cards[k].state != DHCP_IDLE) {
+                    on_reply(&g_cards[k], buf + UDP_RECV_HEADER_BYTES, len, now);
+                }
+            }
         }
+    }
+}
+
+static void give_up(card_t *c)
+{
+    const bool had = c->lease.address != 0u;
+    c->state = DHCP_IDLE;
+    memset(&c->lease, 0, sizeof(c->lease));
+    if (had) {
+        publish_resolver();
+    }
+}
+
+static void follow_card(uint32_t position, uint64_t now)
+{
+    card_t *c = &g_cards[position];
+    net_link_info_t link;
+    if (net_get_link(position, &link) < 0) {
+        return;
+    }
+    const bool bound = c->state == DHCP_BOUND || c->state == DHCP_RENEWING;
+    if (!link.up) {
+        c->state = DHCP_IDLE;
+        return;
+    }
+    if (position != 0u && link.ipv4 != 0u && (!bound || link.ipv4 != c->lease.address)) {
+        give_up(c);
+        return;
+    }
+    if (link.generation != c->generation || c->state == DHCP_IDLE ||
+        (position != 0u && bound && link.ipv4 == 0u)) {
+        c->generation = link.generation;
+        c->interface = link.interface;
+        memcpy(c->name, link.name, sizeof(c->name));
+        memcpy(c->mac, link.mac, sizeof(c->mac));
+        memset(&c->lease, 0, sizeof(c->lease));
+        start_discover(c, now);
+    }
+
+    switch (c->state) {
+    case DHCP_SELECTING:
+    case DHCP_REQUESTING:
+        if (now >= c->next_send_ms) {
+            start_discover(c, now);
+        }
+        break;
+    case DHCP_BOUND:
+        if (now >= c->renew_at_ms && c->lease.server != 0u) {
+            c->state = DHCP_RENEWING;
+            new_xid(c);
+            send_renew(c, now);
+        }
+        break;
+    case DHCP_RENEWING:
+        if (now >= c->expire_at_ms) {
+            serial_write_string("[DHCP] lease expired\n");
+            memset(&c->lease, 0, sizeof(c->lease));
+            if (position != 0u) {
+                (void)net_set_ipv4(c->interface, 0u, 0u, 0u);
+            }
+            start_discover(c, now);
+        } else if (now >= c->next_send_ms) {
+            send_renew(c, now);
+        }
+        break;
+    default:
+        break;
     }
 }
 
 void _start(void)
 {
-    uint32_t seen_generation = 0u;
     bool bound_port = false;
 
     for (;;) {
         net_link_info_t link;
-        if (net_get_link(&link) < 0) {
-            sleep_ms(DHCP_NO_STACK_MS);
-            continue;
-        }
-        uint64_t now = get_uptime_ms();
-
         if (!bound_port) {
-            bound_port = udp_bind_port(DHCP_CLIENT_PORT) == 0;
+            bound_port = net_get_link(0u, &link) >= 0 && udp_bind_port(DHCP_CLIENT_PORT) == 0;
             if (!bound_port) {
                 sleep_ms(DHCP_NO_STACK_MS);
                 continue;
             }
         }
-
-        if (!link.up) {
-            if (g_state != DHCP_IDLE) {
-                g_state = DHCP_IDLE;
-            }
-        } else if (link.generation != seen_generation ||
-                   g_state == DHCP_IDLE) {
-
-            seen_generation = link.generation;
-            memcpy(g_mac, link.mac, sizeof(g_mac));
-            memset(&g_lease, 0, sizeof(g_lease));
-            start_discover(now);
-        }
-
+        const uint64_t now = get_uptime_ms();
         drain_socket(now);
-        follow_router_dns(now);
-
-        switch (g_state) {
-        case DHCP_SELECTING:
-        case DHCP_REQUESTING:
-            if (now >= g_next_send_ms) {
-                start_discover(now);
-            }
-            break;
-        case DHCP_BOUND:
-            if (now >= g_renew_at_ms && g_lease.server != 0u) {
-                g_state = DHCP_RENEWING;
-                new_xid();
-                send_renew(now);
-            }
-            break;
-        case DHCP_RENEWING:
-            if (now >= g_expire_at_ms) {
-                serial_write_string("[DHCP] lease expired\n");
-                memset(&g_lease, 0, sizeof(g_lease));
-                start_discover(now);
-            } else if (now >= g_next_send_ms) {
-                send_renew(now);
-            }
-            break;
-        default:
-            break;
+        for (uint32_t i = 0; i < CARDS_MAX; ++i) {
+            follow_card(i, now);
         }
-
+        follow_router_dns(now);
         sleep_ms(DHCP_POLL_MS);
     }
 }

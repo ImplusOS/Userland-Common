@@ -61,4 +61,7 @@ ifeq ($(ARCH),arm64)
 COMMON_OBJS += $(shell $(CROSS_COMPILE)gcc -print-libgcc-file-name)
 endif
 
+TLS_OBJS := $(COMMON_LIBS_DIR)/API/Tls.o $(COMMON_LIBS_DIR)/API/Http.o
+TLS_LIBS := -L$(TOP_BUILD_DIR)/Vendor/Library -lmbedtls
+
 COMMON_DEPS :=

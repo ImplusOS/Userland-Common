@@ -14,6 +14,7 @@
 #include "../UI/WM_WifiPanel.h"
 #include "../IME/WM_Ime.h"
 #include "../Lock/WM_Lock.h"
+#include "../Input/WM_StickyKeys.h"
 #include "../Shot/WM_Screenshot.h"
 #include "../UI/WM_TrayPanel.h"
 #include "../../../../Userland/Source/Syscalls.h"
@@ -504,6 +505,7 @@ void wm_compositor_draw_shell(wm_state_t *state, wm_canvas_t *canvas, uint64_t n
     wm_wifi_panel_draw(state, canvas);
     wm_tray_panel_draw(state, canvas);
     wm_ime_draw(state, canvas);
+    wm_sticky_keys_draw(state, canvas);
 }
 
 void wm_compositor_capture(wm_state_t *state, uint32_t *pixels)

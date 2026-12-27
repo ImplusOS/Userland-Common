@@ -1,5 +1,6 @@
 #include "Language.h"
 #include "FM_Archive.h"
+#include "FM_Download.h"
 
 #include "Deflate.h"
 #include "File.h"
@@ -578,6 +579,7 @@ int archive_helper(const char *request_path)
         const char *folder = next_line(&rest);
         good = strcmp(op, "zip") == 0 ? zip(archive, folder, rest)
              : strcmp(op, "unzip") == 0 ? unzip(archive, folder)
+             : strcmp(op, "download") == 0 ? download(archive, folder, &a.progress, tell_progress)
                                         : fail(TR("要求が正しくありません"), NULL);
     } else {
         (void)fail(TR("要求を読めません"), NULL);

@@ -6,6 +6,7 @@
 #include "../Compositor/WM_Raster.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../UI/WM_Notification.h"
+#include "../../../API/Source/Clipboard.h"
 #include "../../../API/Source/File.h"
 #include "../../../API/Source/Png.h"
 #include "../../../API/Source/Session.h"
@@ -201,6 +202,27 @@ void wm_screenshot_draw(wm_state_t *state, wm_canvas_t *canvas)
     }
 }
 
+static void copy_to_clipboard(const char *path)
+{
+    file_stat_t st;
+    memset(&st, 0, sizeof(st));
+    if (file_stat(path, &st) < 0 || st.size == 0u || st.size > CLIPBOARD_MAX) return;
+    uint8_t *png = malloc((size_t)st.size);
+    const int32_t fd = png != NULL ? file_open(path, 0u) : -1;
+    size_t got = 0u;
+    while (fd >= 0 && got < st.size) {
+        const int64_t n = file_read(fd, png + got, (size_t)st.size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    if (fd >= 0) (void)file_close(fd);
+    if (got == st.size) {
+        const clipboard_content_t content = {.png = png, .png_length = got};
+        (void)clipboard_set(&content);
+    }
+    free(png);
+}
+
 bool wm_screenshot_poll(wm_state_t *state)
 {
     if (g.writer == NULL) return false;
@@ -212,6 +234,7 @@ bool wm_screenshot_poll(wm_state_t *state)
     if (good && g.row < g.area.h) return true;
     good = png_finish(g.writer) && good;
     if (good) {
+        copy_to_clipboard(g.path);
         wm_notification_add(state, TITLE_TEXT, TR("ピクチャに保存しました"));
     } else {
         (void)file_unlink(g.path);

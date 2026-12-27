@@ -6,11 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Clipboard.h"
+#include "Http.h"
 #include "Process.h"
 #include "Session.h"
 
-#define CLIPBOARD_NAME   "files.clipboard"
-#define CLIPBOARD_MAX    (64u * 1024u)
+#define FILE_LIST_MAX    (64u * 1024u)
 #define CHUNK            (256u * 1024u)
 #define TICK_BUDGET_MS   24u
 #define SELECT_AFTER_MAX 64u
@@ -30,7 +31,7 @@ typedef struct {
 static const char *clipboard_path(void)
 {
     static char path[SESSION_PATH_MAX];
-    if (path[0] == '\0') (void)session_runtime_path(CLIPBOARD_NAME, path, sizeof(path));
+    if (path[0] == '\0') (void)session_runtime_path(CLIPBOARD_FILES_NAME, path, sizeof(path));
     return path;
 }
 
@@ -99,7 +100,7 @@ static bool write_small_file(const char *path, const char *data, uint32_t len)
 
 void fm_clipboard_set(bool cut)
 {
-    size_t cap = CLIPBOARD_MAX, o = 0;
+    size_t cap = FILE_LIST_MAX, o = 0;
     char *buf = malloc(cap);
     if (!buf) return;
     o += (size_t)snprintf(buf, cap, "%s\n", cut ? "cut" : "copy");
@@ -115,8 +116,12 @@ void fm_clipboard_set(bool cut)
         ++n;
     }
     if (n > 0 && write_small_file(clipboard_path(), buf, (uint32_t)o)) {
+        bool text, png;
+        (void)clipboard_offers(&text, &png);
+        if (png) clipboard_clear();
         g.clip_cut = cut;
         g.clip_count = n;
+        g.clip_picture = false;
         fm_status(cut ? TR("%u 個の項目を切り取りました") : TR("%u 個の項目をコピーしました"), n);
     }
     free(buf);
@@ -128,7 +133,7 @@ typedef void (*clip_each_t)(const char *path, void *user);
 static int clipboard_read(clip_each_t each, void *user)
 {
     uint32_t len = 0;
-    char *buf = read_small_file(clipboard_path(), CLIPBOARD_MAX, &len);
+    char *buf = read_small_file(clipboard_path(), FILE_LIST_MAX, &len);
     if (!buf) return -1;
     int mode = -1;
     char *line = buf;
@@ -160,6 +165,9 @@ void fm_clipboard_refresh(bool force)
     int mode = clipboard_read(count_each, &n);
     g.clip_cut = mode == 1;
     g.clip_count = mode >= 0 ? n : 0;
+    bool text;
+    (void)clipboard_offers(&text, &g.clip_picture);
+    g.clip_picture = g.clip_picture && mode < 0;
 }
 
 static char    *g_cut_cache;
@@ -171,7 +179,7 @@ bool fm_clipboard_has_cut(const char *path)
     uint64_t now = get_uptime_ms();
     if (!g_cut_cache || now - g_cut_cache_ms > 1000u) {
         free(g_cut_cache);
-        g_cut_cache = read_small_file(clipboard_path(), CLIPBOARD_MAX, NULL);
+        g_cut_cache = read_small_file(clipboard_path(), FILE_LIST_MAX, NULL);
         g_cut_cache_ms = now;
     }
     if (!g_cut_cache) return false;
@@ -183,7 +191,7 @@ bool fm_clipboard_has_cut(const char *path)
     return false;
 }
 
-static void clipboard_clear(void)
+static void file_list_clear(void)
 {
     (void)file_unlink(clipboard_path());
     g.clip_count = 0;
@@ -456,7 +464,7 @@ static void job_finish(void)
         fm_status(TR("%sを完了できませんでした (%u 件のエラー) — %s"), verb, g_job.errors,
                   g_job.first_error);
     else fm_status(TR("%sが完了しました"), verb);
-    if (g_clear_clipboard_after && !cancelled && !g_job.errors) clipboard_clear();
+    if (g_clear_clipboard_after && !cancelled && !g_job.errors) file_list_clear();
     g_clear_clipboard_after = false;
     bool same_folder = strcmp(g_job.dest_dir, g.cwd) == 0;
     g_job.op = JOB_NONE;
@@ -636,6 +644,36 @@ static void paste_each(const char *src, void *user)
     ++ctx->pushed;
 }
 
+static bool paste_picture(void)
+{
+    size_t size = 0u;
+    char name[FM_NAME_MAX], full[FM_PATH_MAX];
+    uint8_t *png = clipboard_get_png(&size);
+    if (!png) return false;
+    if (fm_unique_name(g.cwd, TR("画像.png"), false, name, sizeof(name))) {
+        fm_join(g.cwd, name, full, sizeof(full));
+        const int32_t fd = file_creat(full);
+        size_t done = 0u;
+        while (fd >= 0 && done < size) {
+            const int64_t n = file_write(fd, png + done, size - done);
+            if (n <= 0) break;
+            done += (size_t)n;
+        }
+        if (fd >= 0) file_close(fd);
+        if (done == size) {
+            fm_remember_created(full);
+        } else {
+            if (fd >= 0) (void)file_unlink(full);
+            fm_status(TR("ファイルを作成できませんでした"));
+        }
+        (void)fm_relist(true);
+        const int32_t v = fm_find_view_index(name);
+        if (v >= 0) fm_select_only(v);
+    }
+    free(png);
+    return true;
+}
+
 void fm_paste(void)
 {
     if (!can_start()) return;
@@ -646,6 +684,7 @@ void fm_paste(void)
     g_select_count = 0;
 
     int mode = clipboard_read(NULL, NULL);
+    if (mode < 0 && paste_picture()) return;
     if (mode < 0) { fm_status(TR("クリップボードは空です")); return; }
     ctx.cut = mode == 1;
     job_begin(ctx.cut ? JOB_MOVE : JOB_COPY, ctx.cut ? TR("移動") : TR("コピー"), g.cwd);
@@ -694,7 +733,7 @@ static bool trash_one(const char *path, bool is_dir)
 bool fm_delete_selection(bool forever)
 {
     if (!can_start()) return true;
-    if (!forever && !fm_trash_prepare()) return false;
+    if (!forever && (fm_remote_holds(g.cwd) || !fm_trash_prepare())) return false;
     job_begin(forever ? JOB_DELETE : JOB_MOVE, forever ? TR("削除") : TR("ごみ箱への移動"), g.cwd);
     each_selected(forever ? delete_one : trash_one);
     start_items(forever ? W_DELETE : W_MOVE);
@@ -835,7 +874,8 @@ static void helper_job(fm_job_op_t op, const char *verb, const char *archive, co
 {
     job_begin(op, verb, g.cwd);
     if (!add_item("", target, op == JOB_UNZIP) ||
-        !helper_start(op == JOB_ZIP ? "zip" : "unzip", archive, folder, names, target)) {
+        !helper_start(op == JOB_ZIP ? "zip" : op == JOB_UNZIP ? "unzip" : "download",
+                      archive, folder, names, target)) {
         g_job.op = JOB_NONE;
         g_item_count = 0;
         fm_status(TR("%sを開始できませんでした"), verb);
@@ -890,4 +930,16 @@ void fm_extract(const char *archive)
     if (!fm_unique_name(g.cwd, stem, false, name, sizeof(name))) return;
     fm_join(g.cwd, name, folder, sizeof(folder));
     helper_job(JOB_UNZIP, TR("展開"), archive, folder, "", folder);
+}
+
+bool fm_download(const char *url)
+{
+    char wanted[FM_NAME_MAX], name[FM_NAME_MAX], path[FM_PATH_MAX];
+    if (!http_url_valid(url)) return false;
+    if (!can_start()) return true;
+    http_file_name(url, wanted, sizeof(wanted));
+    if (!fm_unique_name(g.cwd, wanted, false, name, sizeof(name))) return true;
+    fm_join(g.cwd, name, path, sizeof(path));
+    helper_job(JOB_DOWNLOAD, TR("受信"), url, path, "", path);
+    return true;
 }

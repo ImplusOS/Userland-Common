@@ -14,6 +14,8 @@
 #define WLC_TX_CAP        (16u * 1024u)
 #define WLC_MAX_RX_FDS    16u
 #define WLC_MIME_MAX      32u
+#define WLC_DRAG_MIME_MAX 128u
+#define WLC_DRAG_LIST_MAX 4096u
 
 enum {
     O_NONE = 0, O_DISPLAY, O_REGISTRY, O_CALLBACK, O_COMPOSITOR, O_SHM,
@@ -33,6 +35,7 @@ typedef struct {
 
     uint32_t s_pending_buf, s_current_buf, s_frame_cb, s_xdg;
     int32_t  s_window;
+    int32_t  s_dx, s_dy;
 
     uint32_t x_surface, x_role;
 
@@ -43,6 +46,9 @@ typedef struct {
     uint32_t p_anchor, p_gravity;
 
     char     d_mime[WLC_MIME_MAX];
+    bool     d_png;
+    char    *d_list;
+    uint32_t d_list_size, d_actions;
 } wlc_obj_t;
 
 typedef struct wlc_client {
@@ -58,9 +64,15 @@ typedef struct wlc_client {
     uint32_t   keyboard;
     uint32_t   output;
     uint32_t   data_device;
+    uint32_t   ddm_version;
     uint32_t   offer;
     uint32_t   source;
     uint64_t   offer_serial;
+    uint32_t   offers_made;
+    char      *taken_text;
+    size_t     taken_text_size;
+    char      *taken_png;
+    size_t     taken_png_size;
     bool       keymap_sent;
     uint32_t   keymap_generation;
     bool       broken;
@@ -133,6 +145,8 @@ void wlc_client_drop(wlc_client_t *c);
 bool wlc_client_pump(wlc_client_t *c);
 bool wlc_frames_done(void);
 bool wlc_clipboard_poll(void);
+
+const wlc_window_t *wlc_drag_picture(void);
 
 void wlc_seat_pointer_motion(int32_t x, int32_t y);
 void wlc_seat_pointer_button(uint32_t button, bool pressed);

@@ -10,6 +10,10 @@
 #include "Process.h"
 
 #define TOOL_PATH     "/usr/bin/remote-tool"
+#define VAULT_PROGRAM "/usr/bin/gocryptfs"
+#define VAULT_FILE    "gocryptfs.conf"
+#define VAULT_NOTES   ".vault"
+#define VAULT_NAME    64u
 #define TOOL_SHELL    "/bin/busybox"
 #define WAIT_NO_HANG  1
 #define TOOL_BUSY     4
@@ -17,6 +21,9 @@
 #define USER_MAX      64u
 #define HOST_MAX      128u
 #define PORT_DEFAULT  22u
+#define SMB_PORT      445u
+#define SMB_SETTINGS  ".smb"
+#define SMB_GUEST     "guest"
 #define NAME_TRIES    10u
 #define LEAVE_WAIT_MS 5000u
 
@@ -25,12 +32,15 @@ typedef struct {
     char     host[HOST_MAX];
     char     path[FM_PATH_MAX];
     uint32_t port;
+    bool     smb;
+    bool     user_given;
 } address_t;
 
 static struct {
     int32_t pid;
     char    target[FM_PATH_MAX];
     char    address[FM_EDIT_MAX];
+    bool    vault;
 } s = {.pid = -1};
 
 bool fm_remote_available(void)
@@ -48,6 +58,12 @@ static bool folder(char *out, size_t cap)
     char runtime[SESSION_PATH_MAX];
     if (!session_runtime_path("net", runtime, sizeof(runtime))) return false;
     return snprintf(out, cap, "%s", runtime) < (int)cap;
+}
+
+bool fm_remote_holds(const char *path)
+{
+    char base[FM_PATH_MAX];
+    return folder(base, sizeof(base)) && fm_is_inside(path, base);
 }
 
 static bool is_plain(const char *text, const char *extra)
@@ -69,12 +85,38 @@ static bool take(char *out, size_t cap, const char *from, size_t length)
     return true;
 }
 
+static bool is_smb_path(char *path)
+{
+    size_t length = strlen(path);
+    while (length != 0u && path[length - 1u] == '/') path[--length] = '\0';
+    for (const char *p = path; *p != '\0'; ++p) {
+        if ((unsigned char)*p < 0x20u || *p == '\\' || *p == '"') return false;
+    }
+    return strstr(path, "/..") == NULL;
+}
+
+static void describe(const address_t *address, char *out, size_t cap)
+{
+    char share[USER_MAX] = "";
+    if (!address->smb) {
+        snprintf(out, cap, "%s@%s", address->user, address->host);
+        return;
+    }
+    if (address->path[0] == '/') {
+        const size_t length = strcspn(address->path + 1, "/");
+        (void)take(share, sizeof(share), address->path + 1, length);
+    }
+    if (is_plain(share, "._-")) snprintf(out, cap, "%s@%s", share, address->host);
+    else snprintf(out, cap, "%s", address->host);
+}
+
 static bool parse(const char *text, address_t *out)
 {
-    static const char *const schemes[] = {"sftp://", "ssh://"};
+    static const char *const schemes[] = {"sftp://", "ssh://", "smb://"};
     memset(out, 0, sizeof(*out));
-    out->port = PORT_DEFAULT;
     while (*text == ' ') ++text;
+    out->smb = strncmp(text, "smb://", 6u) == 0;
+    out->port = out->smb ? SMB_PORT : PORT_DEFAULT;
     for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); ++i) {
         const size_t length = strlen(schemes[i]);
         if (strncmp(text, schemes[i], length) == 0) text += length;
@@ -84,6 +126,7 @@ static bool parse(const char *text, address_t *out)
     const char *at = memchr(text, '@', end);
     if (at != NULL) {
         if (!take(out->user, sizeof(out->user), text, (size_t)(at - text))) return false;
+        out->user_given = true;
         end -= (size_t)(at - text) + 1u;
         text = at + 1;
     } else {
@@ -104,22 +147,29 @@ static bool parse(const char *text, address_t *out)
             return false;
         }
     }
+    if (out->smb && (out->port != SMB_PORT || !is_smb_path(out->path))) return false;
     return is_plain(out->user, "._-") && is_plain(out->host, close != NULL ? ".:[]%-" : ".-_");
 }
 
-static bool choose_target(const address_t *address, char *out, size_t cap)
+static bool free_name(const char *base, const char *name, char *out, size_t cap)
 {
-    char base[FM_PATH_MAX];
-    if (!folder(base, sizeof(base))) return false;
     for (uint32_t n = 1u; n < NAME_TRIES; ++n) {
         char copy[8] = "";
         if (n > 1u) snprintf(copy, sizeof(copy), "-%u", (unsigned)n);
-        if (snprintf(out, cap, "%s/%s@%s%s", base, address->user, address->host, copy) >= (int)cap) {
+        if (snprintf(out, cap, "%s/%s%s", base, name, copy) >= (int)cap) {
             return false;
         }
         if (!fm_path_exists(out, NULL)) return true;
     }
     return false;
+}
+
+static bool choose_target(const address_t *address, char *out, size_t cap)
+{
+    char base[FM_PATH_MAX], name[USER_MAX + HOST_MAX + 2u];
+    if (!folder(base, sizeof(base))) return false;
+    describe(address, name, sizeof(name));
+    return free_name(base, name, out, cap);
 }
 
 static int32_t start(const char *task, const char *const *extra, int32_t input)
@@ -132,6 +182,18 @@ static int32_t start(const char *task, const char *const *extra, int32_t input)
     (void)linux_env_add_session(&env);
     linux_env_add_entries(&env, extra);
     return process_spawn_with_stdio(TOOL_SHELL, command, linux_env_entries(&env), stdio);
+}
+
+static fm_remote_result_t begin(const char *task, const char *const *extra, const char *password)
+{
+    int32_t secret[2] = {-1, -1};
+    if (file_pipe(secret) != 0) return REMOTE_FAILED;
+    (void)file_write(secret[1], password, strlen(password));
+    (void)file_write(secret[1], "\n", 1u);
+    (void)file_close(secret[1]);
+    s.pid = start(task, extra, secret[0]);
+    (void)file_close(secret[0]);
+    return s.pid >= 0 ? REMOTE_CONNECTING : REMOTE_FAILED;
 }
 
 fm_remote_result_t fm_remote_connect(const char *text, const char *password)
@@ -147,17 +209,53 @@ fm_remote_result_t fm_remote_connect(const char *text, const char *password)
     snprintf(port, sizeof(port), "PORT=%u", (unsigned)address.port);
     snprintf(target, sizeof(target), "TARGET=%s", s.target);
     snprintf(ask, sizeof(ask), "ASK=%u", password[0] != '\0' ? 1u : 0u);
-    const char *const extra[] = {remote, port, target, ask, NULL};
+    char host[HOST_MAX + 8u], login[USER_MAX + 8u], path[FM_PATH_MAX + 8u];
+    snprintf(host, sizeof(host), "HOST=%s", address.host);
+    const bool named = address.user_given || password[0] != '\0';
+    snprintf(login, sizeof(login), "LOGIN=%s", named ? address.user : SMB_GUEST);
+    snprintf(path, sizeof(path), "FOLDER=%s", address.path);
+    const char *const ssh[] = {"KIND=ssh", remote, port, target, ask, NULL};
+    const char *const smb[] = {"KIND=smb", host, login, path, target,
+                               named ? "PLAIN=" : "PLAIN=1", NULL};
 
-    int32_t secret[2] = {-1, -1};
-    if (file_pipe(secret) != 0) return REMOTE_FAILED;
-    (void)file_write(secret[1], password, strlen(password));
-    (void)file_write(secret[1], "\n", 1u);
-    (void)file_close(secret[1]);
-    s.pid = start("connect", extra, secret[0]);
-    (void)file_close(secret[0]);
+    s.vault = false;
     snprintf(s.address, sizeof(s.address), "%s", text);
-    return s.pid >= 0 ? REMOTE_CONNECTING : REMOTE_FAILED;
+    return begin("connect", address.smb ? smb : ssh, password);
+}
+
+bool fm_vault_available(void)
+{
+    return fm_remote_available() && fm_path_exists(VAULT_PROGRAM, NULL);
+}
+
+bool fm_vault_is(const char *path)
+{
+    char file[FM_PATH_MAX];
+    fm_join(path, VAULT_FILE, file, sizeof(file));
+    return fm_vault_available() && fm_path_exists(file, NULL);
+}
+
+fm_remote_result_t fm_vault_open(const char *path, const char *password, bool create)
+{
+    char base[FM_PATH_MAX], name[VAULT_NAME], vault[FM_PATH_MAX + 8u], target[FM_PATH_MAX + 8u];
+    if (fm_remote_is_connecting()) return REMOTE_BUSY;
+    if (!folder(base, sizeof(base))) return REMOTE_FAILED;
+    snprintf(name, sizeof(name), "%s", fm_basename(path));
+    for (char *p = name; *p != '\0'; ++p) {
+        if ((unsigned char)*p <= 0x20u || *p == '\\') *p = '_';
+    }
+    if (!free_name(base, name, s.target, sizeof(s.target))) return REMOTE_FAILED;
+    snprintf(vault, sizeof(vault), "VAULT=%s", path);
+    snprintf(target, sizeof(target), "TARGET=%s", s.target);
+    const char *const extra[] = {vault, target, NULL};
+    s.vault = true;
+    snprintf(s.address, sizeof(s.address), "%s", path);
+    return begin(create ? "vault-create" : "vault-open", extra, password);
+}
+
+bool fm_remote_is_vault(void)
+{
+    return s.vault;
 }
 
 static char *read_small(const char *path)
@@ -206,14 +304,33 @@ static fm_remote_result_t why_refused(void)
     return result;
 }
 
+static char *read_note(const char *target, const char *inside, const char *file)
+{
+    char path[FM_PATH_MAX + 32u];
+    const char *name = strrchr(target, '/');
+    if (name == NULL) return NULL;
+    snprintf(path, sizeof(path), "%.*s/%s%s%s", (int)(name - target), target, inside, name, file);
+    return read_small(path);
+}
+
+static bool start_folder(const char *target, char *out, size_t cap)
+{
+    char *inner = read_note(target, SMB_SETTINGS, "/folder");
+    const int wrote = inner != NULL && inner[0] != '\0'
+                          ? snprintf(out, cap, "%s/%s", target, inner)
+                          : snprintf(out, cap, "%s", target);
+    free(inner);
+    return wrote > 0 && wrote < (int)cap;
+}
+
 fm_remote_result_t fm_remote_poll(char *target, size_t cap)
 {
     int32_t status = 0;
     if (s.pid < 0) return REMOTE_IDLE;
     if (process_waitpid(s.pid, &status, WAIT_NO_HANG) != s.pid) return REMOTE_CONNECTING;
     s.pid = -1;
-    snprintf(target, cap, "%s", s.target);
-    return status == 0 ? REMOTE_CONNECTED : why_refused();
+    if (status != 0) return why_refused();
+    return start_folder(s.target, target, cap) ? REMOTE_CONNECTED : REMOTE_FAILED;
 }
 
 const char *fm_remote_address(void)
@@ -221,10 +338,14 @@ const char *fm_remote_address(void)
     return s.address;
 }
 
-fm_remote_result_t fm_remote_disconnect(const char *target)
+fm_remote_result_t fm_remote_disconnect(const char *path)
 {
-    char variable[FM_PATH_MAX + 8u];
-    snprintf(variable, sizeof(variable), "TARGET=%s", target);
+    char variable[FM_PATH_MAX + 8u], base[FM_PATH_MAX];
+    if (!folder(base, sizeof(base)) || strncmp(path, base, strlen(base)) != 0 ||
+        path[strlen(base)] != '/') return REMOTE_FAILED;
+    const size_t start_of_name = strlen(base) + 1u;
+    snprintf(variable, sizeof(variable), "TARGET=%.*s",
+             (int)(start_of_name + strcspn(path + start_of_name, "/")), path);
     const char *const extra[] = {variable, NULL};
     const int32_t pid = start("disconnect", extra, -1);
     const uint64_t until = get_uptime_ms() + LEAVE_WAIT_MS;
@@ -237,9 +358,9 @@ fm_remote_result_t fm_remote_disconnect(const char *target)
     return status == 0 ? REMOTE_IDLE : status == TOOL_BUSY ? REMOTE_BUSY : REMOTE_FAILED;
 }
 
-void fm_remote_each(void (*found)(const char *target))
+void fm_remote_each(void (*found)(const char *name, const char *path, const char *vault))
 {
-    char base[FM_PATH_MAX];
+    char base[FM_PATH_MAX], path[FM_PATH_MAX];
     if (!folder(base, sizeof(base))) return;
     const size_t length = strlen(base);
     char *text = read_small("/proc/mounts");
@@ -252,7 +373,12 @@ void fm_remote_each(void (*found)(const char *target))
         if (end != NULL) {
             *end = '\0';
             ++target;
-            if (strncmp(target, base, length) == 0 && target[length] == '/') found(target);
+            if (strncmp(target, base, length) == 0 && target[length] == '/' &&
+                start_folder(target, path, sizeof(path))) {
+                char *vault = read_note(target, VAULT_NOTES, "");
+                found(target + length + 1u, path, vault);
+                free(vault);
+            }
         }
         line = next;
     }
