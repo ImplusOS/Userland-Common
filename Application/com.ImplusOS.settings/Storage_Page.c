@@ -38,6 +38,7 @@ static struct {
     disk_view_t disks[DISKS_MAX];
     uint32_t disk_count;
     uint64_t read_at_ms;
+    broker_result_t opens_itself;
 
     broker_operation_t asking;
     uint32_t target;
@@ -111,6 +112,23 @@ static uint64_t largest_gap(uint32_t disk, uint64_t sectors)
         if (gap > best) best = gap;
     }
     return best;
+}
+
+static bool is_system_lock(const volume_info_t *v)
+{
+    return (v->flags & (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_DISK_WRITABLE)) ==
+               (VOLUME_FLAG_SYSTEM | VOLUME_FLAG_DISK_WRITABLE) &&
+           strcmp(v->fs_type, VOLUME_ENCRYPTED) == 0;
+}
+
+static void refresh_automatic(void)
+{
+    s.opens_itself = BROKER_UNSUPPORTED;
+    for (uint32_t i = 0u; i < s.volume_count; ++i) {
+        if (is_system_lock(&s.volumes[i])) {
+            s.opens_itself = broker_volume_opens_itself(s.volumes[i].id);
+        }
+    }
 }
 
 static void refresh(void)
@@ -218,6 +236,14 @@ static void ask_change_key(int32_t index)
     if (v != NULL) ask_about(BROKER_VOLUME_CHANGE_KEY, v->id, v->name);
 }
 
+static void ask_automatic(int32_t index)
+{
+    const volume_info_t *v = volume_at(index);
+    if (v == NULL) return;
+    ask_about(s.opens_itself == BROKER_DONE ? BROKER_VOLUME_AUTO_OFF : BROKER_VOLUME_AUTO_ON, v->id,
+              v->name);
+}
+
 static void ask_remove_partition(int32_t index)
 {
     const volume_info_t *v = volume_at(index);
@@ -291,16 +317,21 @@ static void check_volume(int32_t index)
     select_page_top();
 }
 
+static bool switches_automatic(void)
+{
+    return s.asking == BROKER_VOLUME_AUTO_ON || s.asking == BROKER_VOLUME_AUTO_OFF;
+}
+
 static bool makes_encrypted(void)
 {
-    return s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
+    return !switches_automatic() && s.asking != BROKER_VOLUME_UNLOCK && s.asking != BROKER_PARTITION_REMOVE &&
            s.asking != BROKER_VOLUME_CHANGE_KEY &&
            strcmp(g_types[s.type].id, VOLUME_ENCRYPTED) == 0;
 }
 
 static const char *passphrase_problem(void)
 {
-    const bool opens = s.asking == BROKER_VOLUME_UNLOCK;
+    const bool opens = s.asking == BROKER_VOLUME_UNLOCK || switches_automatic();
     const bool changes = s.asking == BROKER_VOLUME_CHANGE_KEY;
     if (!opens && !changes && !makes_encrypted()) return NULL;
     if (changes && s.old_passphrase.length == 0u) return TR("パスフレーズを入力してください。");
@@ -333,6 +364,8 @@ static void go_ahead(int32_t index)
     begin(s.password.text, &change,
           s.asking == BROKER_VOLUME_UNLOCK       ? TR("暗号化ディスクを開きました。")
           : s.asking == BROKER_VOLUME_CHANGE_KEY ? TR("パスフレーズを変更しました。")
+          : s.asking == BROKER_VOLUME_AUTO_ON    ? TR("次の起動から自動で開きます。")
+          : s.asking == BROKER_VOLUME_AUTO_OFF   ? TR("次の起動からパスフレーズを聞きます。")
                                                  : TR("ストレージを変更しました。"));
     clear_secrets();
 }
@@ -345,13 +378,15 @@ static void take_answer(void)
     report(result, s.done);
     if (s.asking != 0 && (result == BROKER_WRONG_PASSWORD || result == BROKER_TRY_LATER)) {
         focus_field(&s.password);
-    } else if (s.asking == BROKER_VOLUME_UNLOCK && result == BROKER_WRONG_KEY) {
+    } else if ((s.asking == BROKER_VOLUME_UNLOCK || switches_automatic()) &&
+               result == BROKER_WRONG_KEY) {
         focus_field(&s.passphrase);
     } else if (s.asking == BROKER_VOLUME_CHANGE_KEY && result == BROKER_WRONG_KEY) {
         focus_field(&s.old_passphrase);
     } else {
         stop_asking(0);
         refresh();
+        refresh_automatic();
     }
     ui_redraw();
 }
@@ -381,8 +416,28 @@ static void draw_key_question(void)
     row_button("", TR("キャンセル"), cancel, 0);
 }
 
+static void draw_automatic_question(void)
+{
+    const bool on = s.asking == BROKER_VOLUME_AUTO_ON;
+    row_heading(on ? TR("起動時に自動で開きますか?") : TR("自動で開くのをやめますか?"));
+    if (on) {
+        row_note(TR("このコンピューターの TPM が鍵を守ります。起動ファイルが変わると、"
+                    "もう一度パスフレーズを聞きます。"), false);
+        row_note(TR("このコンピューターごと盗まれたときは、ログインのパスワードだけが頼りです。"),
+                 true);
+    }
+    row_note(s.message, s.message_error);
+    row_field(TR("パスフレーズ"), &s.passphrase);
+    row_button("", on ? TR("自動で開く") : TR("やめる"), go_ahead, 0);
+    row_button("", TR("キャンセル"), cancel, 0);
+}
+
 static void draw_question(void)
 {
+    if (switches_automatic()) {
+        draw_automatic_question();
+        return;
+    }
     if (s.asking == BROKER_VOLUME_CHANGE_KEY) {
         draw_key_question();
         return;
@@ -471,6 +526,11 @@ static void draw_volume(uint32_t index)
     if (encrypted && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
         actions[count++] = (row_action_t){TR("パスフレーズ…"), ask_change_key};
     }
+    if (is_system_lock(v) && s.opens_itself != BROKER_UNSUPPORTED) {
+        actions[count++] = (row_action_t){s.opens_itself == BROKER_DONE ? TR("自動で開く: オン…")
+                                                                        : TR("自動で開く: オフ…"),
+                                          ask_automatic};
+    }
     if (!fixed && can_check(v)) actions[count++] = (row_action_t){TR("検査"), check_volume};
     if (!fixed && (v->flags & VOLUME_FLAG_DISK_WRITABLE) != 0u) {
         actions[count++] = (row_action_t){TR("フォーマット…"), ask_format};
@@ -522,6 +582,7 @@ void storage_opened(void)
     tell("", false);
     s.has_tools = access(TOOL_PATH, F_OK) == 0;
     refresh();
+    refresh_automatic();
 }
 
 void storage_tick(void)

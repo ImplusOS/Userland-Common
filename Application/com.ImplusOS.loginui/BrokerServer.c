@@ -198,6 +198,12 @@ static broker_result_t carry_out(const account_t *signed_in, broker_request_t *r
         return storage_unlock(request->target);
     case BROKER_VOLUME_CHANGE_KEY:
         return disk_keys_change(request->target, request->text, request->new_password);
+    case BROKER_VOLUME_AUTO_STATE:
+        return disk_keys_opens_itself(request->target);
+    case BROKER_VOLUME_AUTO_ON:
+    case BROKER_VOLUME_AUTO_OFF:
+        return disk_keys_open_itself(request->target, request->new_password,
+                                     request->operation == BROKER_VOLUME_AUTO_ON);
     case BROKER_VOLUME_CHECK:
         return storage_check(request->target);
     case BROKER_VOLUME_EJECT:

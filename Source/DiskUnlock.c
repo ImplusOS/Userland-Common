@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../API/Source/DiskTpm.h"
 #include "../API/Source/File.h"
 #include "../API/Source/LuksDisk.h"
 #include "../API/Source/Process.h"
@@ -116,9 +117,8 @@ static const char *explain(luks_status_t status)
 }
 
 static void ask_until_open(const disk_unlock_screen_t *screen, unlock_settings_t *settings,
-                           const unlock_target_t *target, volume_key_t *key)
+                           const unlock_target_t *target, const char *status, volume_key_t *key)
 {
-    const char *status = "";
     char passphrase[PASSPHRASE_MAX];
     for (;;) {
         screen->ask(passphrase, sizeof(passphrase), status, &settings->layout);
@@ -131,6 +131,26 @@ static void ask_until_open(const disk_unlock_screen_t *screen, unlock_settings_t
             return;
         }
         status = explain(result);
+    }
+}
+
+static void open_target(const disk_unlock_screen_t *screen, unlock_settings_t *settings,
+                        unlock_target_t *target, volume_key_t *key)
+{
+    if (!disk_tpm_is_set(&target->header)) {
+        ask_until_open(screen, settings, target, "", key);
+        return;
+    }
+    screen->tell("ディスクを開いています / Opening the disk");
+    if (disk_tpm_open(&target->device, &target->header, key) == LUKS_OK) {
+        serial_write_string("[init] the TPM opened the disk\n");
+        return;
+    }
+    serial_write_string("[init] the TPM did not open the disk\n");
+    ask_until_open(screen, settings, target,
+                   "起動の構成が変わりました / The start configuration has changed", key);
+    if (disk_tpm_is_usable() && disk_tpm_set(&target->device, &target->header, key)) {
+        serial_write_string("[init] the TPM holds a new key\n");
     }
 }
 
@@ -147,7 +167,10 @@ void disk_unlock_run(const disk_unlock_screen_t *screen)
         sleep_ms(RETRY_MS);
         (void)volume_rescan(0u);
     }
-    ask_until_open(screen, &settings, &target, &key);
+    open_target(screen, &settings, &target, &key);
+    if (disk_tpm_is_usable() && !disk_tpm_end_start()) {
+        serial_write_string("[init] the TPM could not be told that the start is over\n");
+    }
     const int32_t rc = enter(&target, &key);
     luks_forget(&key, sizeof(key));
     if (rc < 0) {
