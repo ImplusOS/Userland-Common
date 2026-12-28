@@ -18,6 +18,7 @@
 #include "../IPC/WM_IPC.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../Theme/WM_Theme.h"
+#include "../UI/WM_Desktop.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_StartMenu.h"
 #include "../../../../Userland/API/Source/Session.h"
@@ -46,10 +47,6 @@ wm_state_t g_wm_state;
 #define WM_FRAME_INTERVAL_MS 16u
 
 #define WM_OWNER_CHECK_MS 1000u
-
-static const char *const WM_FONT_PATH =
-    "/Userland/com.ImplusOS.windowmanager"
-    "/Resource/Fonts/NotoSansJP-Regular.ttf";
 
 static wm_rect_t wm_service_bounds(const wm_state_t *state)
 {
@@ -100,7 +97,7 @@ static bool wm_service_do_deferred_work(wm_state_t *state)
     if (!state) return false;
 
     if (!state->font.loaded) {
-        (void)wm_font_init(&state->font, WM_FONT_PATH);
+        (void)wm_font_init(&state->font);
         wm_compositor_generate_background(state);
         wm_compositor_damage_all(state);
         return true;
@@ -112,8 +109,7 @@ static bool wm_service_do_deferred_work(wm_state_t *state)
         bool loaded_one = wm_assets_load_next_icon(&state->assets);
 
         if (state->assets.icons_loaded) {
-            wm_compositor_generate_background(state);
-            wm_compositor_damage_all(state);
+            wm_desktop_refresh(state);
             return true;
         }
         if (loaded_one) {
@@ -267,6 +263,7 @@ void wm_service_main_loop(void)
         }
 
         if (wm_ime_poll(&g_wm_state, now_ms)) did_work = true;
+        if (wm_desktop_poll(&g_wm_state, now_ms)) did_work = true;
         if (wm_lock_poll(&g_wm_state, now_ms)) did_work = true;
         if (wm_power_poll(&g_wm_state, now_ms, wm_compositor_has_pending_frame(&g_wm_state)))
             did_work = true;

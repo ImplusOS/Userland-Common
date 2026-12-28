@@ -1,14 +1,13 @@
 ; ImplusOS shell theme.
 ;
-; The palette is a fixed light or dark set of neutrals plus one accent
-; colour (Userland/API/Source/Theme.h). Settings writes the user's choice to
-; /var/System/shell.theme, which is applied on top of this file.
+; The palette itself is fixed: the light and dark ink tables in
+; Userland/API/Source/Theme.c, described in Docs/Design/DesignLanguage.md.
+; /var/System/shell.theme is applied on top of this file.
 
-accent          = #6750A4
 mode            = light
 
 [Metrics]
-title_height    = 27
+title_height    = 32
 corner_radius   = 8
 shadow_size     = 8
-dock_height     = 40
+dock_height     = 44

@@ -573,6 +573,55 @@ void wm_canvas_blit(wm_canvas_t *canvas, wm_rect_t destination,
     }
 }
 
+static void blit_clipped(wm_canvas_t *canvas, wm_rect_t part, wm_rect_t destination,
+                         const uint32_t *source, uint32_t source_width,
+                         uint32_t source_height, uint8_t opacity, bool force_opaque)
+{
+    const wm_rect_t old = canvas->clip;
+    canvas->clip = wm_rect_intersection(old, part);
+    if (canvas->clip.w != 0u && canvas->clip.h != 0u)
+        wm_canvas_blit(canvas, destination, source, source_width, source_height, 0u, 0u,
+                       opacity, force_opaque);
+    canvas->clip = old;
+}
+
+void wm_canvas_blit_window(wm_canvas_t *canvas, wm_rect_t destination,
+                           const uint32_t *source, uint32_t source_width,
+                           uint32_t source_height, uint8_t opacity,
+                           bool force_opaque, uint32_t bottom_radius)
+{
+    if (!canvas || !source) return;
+    const wm_rect_t d = {destination.x, destination.y,
+                         wm_min_u32(destination.w, source_width),
+                         wm_min_u32(destination.h, source_height)};
+    const uint32_t r = wm_min_u32(bottom_radius, wm_min_u32(d.w / 2u, d.h));
+    const int32_t bottom = d.y + (int32_t)(d.h - r);
+    const wm_rect_t body = {d.x, d.y, d.w, d.h - r};
+    const wm_rect_t middle = {d.x + (int32_t)r, bottom, d.w - 2u * r, r};
+    blit_clipped(canvas, body, d, source, source_width, source_height, opacity, force_opaque);
+    if (r == 0u) return;
+    blit_clipped(canvas, middle, d, source, source_width, source_height, opacity, force_opaque);
+
+    const wm_corners_t corners = {0u, 0u, r, r};
+    const wm_rect_t sides[2] = {
+        {d.x, bottom, r, r}, {d.x + (int32_t)(d.w - r), bottom, r, r},
+    };
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const wm_rect_t part = wm_rect_intersection(sides[side], canvas->clip);
+        for (uint32_t row = 0u; row < part.h; ++row) {
+            for (uint32_t col = 0u; col < part.w; ++col) {
+                const int32_t x = part.x + (int32_t)col, y = part.y + (int32_t)row;
+                const uint32_t sx = (uint32_t)(x - d.x), sy = (uint32_t)(y - d.y);
+                const uint32_t pixel = source[(size_t)sy * source_width + sx];
+                const uint32_t alpha = (force_opaque ? 255u : pixel >> 24u) *
+                                       (uint32_t)opacity / 255u;
+                wm_canvas_put_coverage(canvas, x, y, (pixel & 0x00FFFFFFu) | (alpha << 24u),
+                                       rounded_pixel_coverage(sx, sy, d.w, d.h, &corners));
+            }
+        }
+    }
+}
+
 void wm_canvas_blit_scaled(wm_canvas_t *canvas, wm_rect_t destination,
                            const uint32_t *source, uint32_t source_width,
                            uint32_t source_height, uint8_t opacity,

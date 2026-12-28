@@ -12,3 +12,8 @@ int32_t wm_assets_launch(const wm_launcher_app_t *app);
 
 int32_t wm_assets_find_app(const wm_assets_t *assets, const char *path,
                            const char *argument);
+
+bool wm_assets_read_entry(const char *path, wm_launcher_app_t *out);
+
+const wm_launcher_app_t *wm_assets_window_app(const wm_assets_t *assets,
+                                              const wm_window_t *window);

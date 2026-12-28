@@ -6,6 +6,8 @@
 
 #include "UI.h"
 #include "File.h"
+#include "FileKind.h"
+#include "FileTasks.h"
 
 #define FM_PATH_MAX    512
 #define FM_NAME_MAX    512
@@ -29,23 +31,6 @@
 #define FM_WINE_LAUNCHER  "/Userland/Wine/Wine.ELF"
 #define FM_LINUX_HOST     "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.ELF"
 #define FM_SELF           "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF"
-
-typedef enum {
-    KIND_FOLDER = 0,
-    KIND_FILE,
-    KIND_TEXT,
-    KIND_IMAGE,
-    KIND_WIN_EXE,
-    KIND_WIN_MSI,
-    KIND_WIN_BATCH,
-    KIND_NATIVE_APP,
-    KIND_ARCHIVE,
-    KIND_AUDIO,
-    KIND_VIDEO,
-    KIND_DESKTOP,
-    KIND_DOCUMENT,
-    KIND_COUNT
-} fm_kind_t;
 
 typedef struct {
     char     name[FM_NAME_MAX];
@@ -296,10 +281,9 @@ void        fm_clean_path(const char *in, char *out, size_t cap);
 bool        fm_is_inside(const char *path, const char *dir);
 bool        fm_path_exists(const char *path, bool *is_dir);
 
-fm_kind_t   fm_kind_of(const char *name, bool is_dir);
 const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap);
-ui_icon_t   fm_kind_icon(fm_kind_t kind);
-uint32_t    fm_kind_color(fm_kind_t kind);
+ui_icon_t   fm_kind_icon(file_kind_t kind);
+uint32_t    fm_kind_color(file_kind_t kind);
 bool        fm_ends_with_ci(const char *text, const char *suffix);
 
 void        fm_format_size(uint64_t bytes, char *out, size_t cap);
@@ -431,6 +415,7 @@ void        fm_run_command(fm_cmd_t cmd);
 bool        fm_command_enabled(fm_cmd_t cmd);
 void        fm_open_menu(int32_t x, int32_t y, fm_cmd_t which);
 
+bool        fm_run_task(const char *argument);
 void        fm_load_settings(void);
 void        fm_edit_set(fm_edit_t *e, const char *text);
 void        fm_edit_select_all(fm_edit_t *e);

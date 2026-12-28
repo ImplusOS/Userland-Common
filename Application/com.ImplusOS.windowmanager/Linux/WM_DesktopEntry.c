@@ -304,7 +304,7 @@ static void parse_geometry(const char *text, uint32_t *width, uint32_t *height)
     *height = values[1];
 }
 
-static bool parse_file(const char *path, wm_desktop_entry_t *out)
+bool wm_desktop_entry_read(const char *path, wm_desktop_entry_t *out)
 {
     file_stat_t stat;
     if (file_stat(path, &stat) < 0 || !stat.exists || stat.is_dir ||
@@ -438,7 +438,7 @@ uint32_t wm_desktop_entry_scan(wm_desktop_entry_t *out, uint32_t capacity)
             (void)snprintf(path, sizeof(path), "%s/%s",
                            ENTRY_DIRECTORIES[d], dirent.name);
             wm_desktop_entry_t entry;
-            if (!parse_file(path, &entry)) {
+            if (!wm_desktop_entry_read(path, &entry)) {
                 shadow_add(&shadow, dirent.name);
                 continue;
             }

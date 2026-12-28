@@ -11,7 +11,7 @@ APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
 include ../../Source/AppCommon.mk
 
-OBJS := $(APP_OBJS) $(COMMON_OBJS)
+OBJS := $(APP_OBJS) $(UI_OBJS) $(COMMON_OBJS)
 
 CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-builtin \
           $(ARCH_CFLAGS) -nostdlib -nostartfiles -nodefaultlibs \
@@ -33,7 +33,7 @@ $(BUILD_DIR)/%.o: %.c
 
 $(ELF): $(OBJS)
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) $^ -o $@
+	$(LD) $(LDFLAGS) $^ $(UI_LIBS) -o $@
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -35,8 +35,6 @@
 #include "Layers.h"
 
 #define WM_DIR          "/Userland/com.ImplusOS.windowmanager"
-#define FONT_PATH       WM_DIR "/Resource/Fonts/NotoSansJP-Regular.ttf"
-#define FONT_PATH_ALT   "/BootManager/Resource/Fonts/NotoSansJP-Regular.ttf"
 #define WALLPAPER_PATH  WM_DIR "/Resource/Background.png"
 #define LOGO_PATH       WM_DIR "/Resource/Icons/Logo.png"
 #define THEME_SHIPPED   WM_DIR "/Resource/Themes/Default.theme"
@@ -204,10 +202,17 @@ static void text_at(wm_canvas_t *c, int32_t x, int32_t y, const char *s,
     if (g_font.loaded) wm_font_draw(&g_font, c, x, y, s, color, size, max_w);
 }
 
+static void heading_at(wm_canvas_t *c, int32_t x, int32_t y, const char *s, uint32_t max_w)
+{
+    if (g_font.loaded)
+        wm_font_draw_weight(&g_font, c, x, y, s, th()->text, THEME_FONT_LARGE, max_w,
+                            TEXT_WEIGHT_SEMIBOLD);
+}
+
 static void text_mid(wm_canvas_t *c, int32_t x, int32_t y, int32_t h,
                      const char *s, uint32_t color, float size, uint32_t max_w)
 {
-    text_at(c, x, y + (h - (int32_t)size - WM_PX(3)) / 2, s, color, size, max_w);
+    text_at(c, x, y + (h - (int32_t)size) / 2, s, color, size, max_w);
 }
 
 static uint32_t text_w(const char *s, float size)
@@ -471,7 +476,7 @@ static void draw_frame(wm_canvas_t *c, const char *title)
 
     int32_t iy = frame.y + 1 + (int32_t)((title_h - 1u - DECOR_ICON_SIZE) / 2u);
     wm_icon_draw(c, (wm_rect_t){ frame.x + WM_PX(9), iy, DECOR_ICON_SIZE, DECOR_ICON_SIZE },
-                 WM_ICON_DOC, th()->text_dim);
+                 WM_ICON_PERSON, th()->text_dim);
     float size = THEME_FONT_BODY;
     int32_t ty = frame.y + 1 + ((int32_t)title_h - 1 - (int32_t)size) / 2;
     text_at(c, frame.x + WM_PX(9) + (int32_t)DECOR_ICON_SIZE + WM_PX(8), ty, title, th()->text, size,
@@ -481,11 +486,11 @@ static void draw_frame(wm_canvas_t *c, const char *title)
         bool hover = g.hot == C_CLOSE;
         if (hover)
             wm_canvas_fill_rounded(c, L.close, wm_pill_radius(L.close.w, L.close.h),
-                                   th()->danger);
+                                   th()->accent);
         wm_icon_draw(c, (wm_rect_t){ L.close.x + (int32_t)(L.close.w - BTN_GLYPH) / 2,
                                      L.close.y + (int32_t)(L.close.h - BTN_GLYPH) / 2,
                                      BTN_GLYPH, BTN_GLYPH },
-                     WM_ICON_CLOSE, hover ? th()->on_danger : th()->text_dim);
+                     WM_ICON_CLOSE, hover ? th()->on_accent : th()->text_dim);
     }
 }
 
@@ -518,7 +523,7 @@ static void draw_textbox(wm_canvas_t *c, wm_rect_t r, const field_t *f,
     boxed(c, r, THEME_RADIUS, th()->surface, focus ? th()->accent : th()->border,
           focus ? 2u : 1u);
     float px = THEME_FONT_BODY;
-    int32_t ty = r.y + ((int32_t)r.h - (int32_t)px - WM_PX(3)) / 2;
+    int32_t ty = r.y + ((int32_t)r.h - (int32_t)px) / 2;
     int32_t tx = r.x + WM_PX(10);
     int32_t limit = r.x + (int32_t)r.w - WM_PX(12);
     int32_t caret = tx;
@@ -533,7 +538,7 @@ static void draw_textbox(wm_canvas_t *c, wm_rect_t r, const field_t *f,
         if (caret > limit) caret = limit;
     }
     if (focus)
-        wm_canvas_fill(c, (wm_rect_t){ caret, ty - 2, 2u, (uint32_t)px + WM_PX(6u) }, th()->accent);
+        wm_canvas_fill(c, (wm_rect_t){ caret, ty - WM_PX(3), 2u, (uint32_t)px + WM_PX(6u) }, th()->accent);
 }
 
 static void draw_avatar(wm_canvas_t *c, wm_rect_t box, const char *name)
@@ -543,7 +548,7 @@ static void draw_avatar(wm_canvas_t *c, wm_rect_t box, const char *name)
     if (initial[0] >= 'a' && initial[0] <= 'z') initial[0] = (char)(initial[0] - 'a' + 'A');
     uint32_t iw = text_w(initial, THEME_FONT_BODY);
     text_at(c, box.x + ((int32_t)box.w - (int32_t)iw) / 2,
-            box.y + ((int32_t)box.h - (int32_t)THEME_FONT_BODY - 2) / 2,
+            box.y + ((int32_t)box.h - (int32_t)THEME_FONT_BODY) / 2,
             initial, th()->on_accent, THEME_FONT_BODY, box.w);
 }
 
@@ -612,8 +617,7 @@ static void draw_create(wm_canvas_t *c)
     uint32_t w0 = L.frame.w - (uint32_t)PAD * 2u;
     draw_frame(c, TR("ユーザーの作成"));
     if (first_account()) {
-        text_at(c, x0, L.y_heading, TR("ImplusOS へようこそ"), th()->text,
-                THEME_FONT_LARGE, w0);
+        heading_at(c, x0, L.y_heading, TR("ImplusOS へようこそ"), w0);
         text_at(c, x0, L.y_subheading,
                 TR("このコンピューターを使うユーザーを作成してください。"),
                 th()->text_dim, THEME_FONT_SMALL, w0);
@@ -700,18 +704,17 @@ static void draw_taskbar(wm_canvas_t *c)
 static void draw_power_menu(wm_canvas_t *c)
 {
     if (!g.power_open) return;
-    wm_canvas_popup_surface(c, L.menu, THEME_RADIUS_LARGE, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u,
+    wm_canvas_popup_surface(c, L.menu, THEME_RADIUS, WM_SHADOW_POPUP,
+                            THEME_SHADOW, 255u,
                             th()->border, th()->surface);
     struct { wm_rect_t r; int32_t id; wm_icon_kind_t icon; const char *label; uint32_t tint; }
     items[2] = {
         { L.menu_restart,  C_RESTART,  WM_ICON_RESTART, TR("再起動"),       th()->text_dim },
-        { L.menu_shutdown, C_SHUTDOWN, WM_ICON_POWER,   TR("シャットダウン"), th()->danger },
+        { L.menu_shutdown, C_SHUTDOWN, WM_ICON_POWER,   TR("シャットダウン"), th()->text_dim },
     };
     for (size_t i = 0; i < 2u; ++i) {
         if (g.hot == items[i].id)
-            wm_canvas_fill_rounded(c, items[i].r, THEME_RADIUS,
-                                   color_mix(th()->surface, th()->text, THEME_HOVER_PCT));
+            wm_canvas_fill_rounded(c, items[i].r, THEME_RADIUS_SMALL, th()->accent_soft);
         wm_icon_draw(c, (wm_rect_t){ items[i].r.x + WM_PX(10),
                                      items[i].r.y + (int32_t)(items[i].r.h - WM_PX(20u)) / 2,
                                      WM_PX(20u), WM_PX(20u) },
@@ -1571,7 +1574,7 @@ int _start(void)
         for (;;) sleep_ms(1000);
     }
 
-    if (!wm_font_init(&g_font, FONT_PATH)) (void)wm_font_init(&g_font, FONT_PATH_ALT);
+    (void)wm_font_init(&g_font);
     load_wallpaper();
     g_logo = wm_assets_load_png(LOGO_PATH, &g_logo_w, &g_logo_h);
 

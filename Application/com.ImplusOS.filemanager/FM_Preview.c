@@ -241,12 +241,12 @@ void fm_preview_update(void)
     char full[FM_PATH_MAX];
     fm_join(g.cwd, e->name, full, sizeof(full));
     g.preview.info_ok = file_get_info(full, &g.preview.info, 0) >= 0;
-    switch ((fm_kind_t)e->kind) {
-    case KIND_FOLDER:  load_folder(full); break;
-    case KIND_TEXT:
-    case KIND_DESKTOP: load_text(full); break;
-    case KIND_IMAGE:   load_image(full); break;
-    case KIND_WIN_EXE:
+    switch ((file_kind_t)e->kind) {
+    case FILE_KIND_FOLDER:  load_folder(full); break;
+    case FILE_KIND_TEXT:
+    case FILE_KIND_DESKTOP: load_text(full); break;
+    case FILE_KIND_IMAGE:   load_image(full); break;
+    case FILE_KIND_WIN_EXE:
         g.preview.kind = fm_read_pe(full, &g.preview.pe) ? PV_PROGRAM : PV_PLAIN;
         break;
     default:

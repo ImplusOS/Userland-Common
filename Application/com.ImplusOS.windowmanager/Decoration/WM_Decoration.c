@@ -1,6 +1,7 @@
 #include "WM_Decoration.h"
 
 #include "../Compositor/WM_Raster.h"
+#include "../Core/WM_Assets.h"
 #include "../Font/WM_Font.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../UI/WM_Icons.h"
@@ -170,8 +171,8 @@ static void draw_shadow(wm_state_t *state, wm_canvas_t *canvas,
         (window->shadow_cache_frame_width != frame.w ||
          window->shadow_cache_frame_height != frame.h);
     if (resizing || !build_shadow_cache(window, frame.w, frame.h,
-                             state->theme.corner_radius, size, theme_alpha)) {
-        wm_canvas_shadow(canvas, frame, state->theme.corner_radius,
+                             wm_decoration_radius(state, window), size, theme_alpha)) {
+        wm_canvas_shadow(canvas, frame, wm_decoration_radius(state, window),
                                    WM_DECOR_ELEVATION, key_light, opacity);
         return;
     }
@@ -254,19 +255,32 @@ static void draw_title_buttons(wm_state_t *state, wm_canvas_t *canvas,
     draw_icon_button(canvas,
         wm_decoration_title_button_rect(state, frame, WM_TITLE_BUTTON_CLOSE),
         WM_ICON_CLOSE, window->hover_close,
-        th->danger, th->text_dim, th->on_danger,
+        th->accent, th->text_dim, th->on_accent,
         opacity);
 }
 
 static void draw_window_icon(wm_state_t *state, wm_canvas_t *canvas,
-                              wm_rect_t frame, uint8_t opacity)
+                             const wm_window_t *window, wm_rect_t frame, uint8_t opacity)
 {
-    uint32_t isz = WM_DECOR_ICON_SIZE;
-    int32_t x = frame.x + WM_PX(9);
+    const uint32_t size = WM_DECOR_ICON_SIZE;
+    const wm_rect_t box = {frame.x + WM_PX(10),
+                           frame.y + 1 + (int32_t)((state->theme.title_height - 1u - size) / 2u),
+                           size, size};
+    wm_icon_draw_app(canvas, box, wm_assets_window_app(&state->assets, window),
+                     state->theme.color.text_dim, opacity);
+}
 
-    int32_t y = frame.y + 1 + (int32_t)((state->theme.title_height - 1u - isz) / 2u);
-    wm_icon_draw(canvas, (wm_rect_t){x,y,isz,isz}, WM_ICON_DOC,
-                 apply_opacity(state->theme.color.text_dim, opacity));
+uint32_t wm_decoration_radius(const wm_state_t *state, const wm_window_t *window)
+{
+    return window->is_system ? 0u : state->theme.corner_radius;
+}
+
+static bool touches_bottom_corners(wm_rect_t content, uint32_t radius, wm_rect_t clip)
+{
+    const int32_t bottom = content.y + (int32_t)content.h - (int32_t)radius;
+    if (radius == 0u || clip.y + (int32_t)clip.h <= bottom) return false;
+    return clip.x < content.x + (int32_t)radius ||
+           clip.x + (int32_t)clip.w > content.x + (int32_t)(content.w - radius);
 }
 
 void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
@@ -305,7 +319,12 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
         frame.h>title_h+2u?frame.h-title_h-2u:0u
     };
 
+    const uint32_t radius = wm_min_u32(wm_decoration_radius(state, window),
+                                       wm_pill_radius(frame.w, frame.h));
+    const uint32_t inner_radius = radius > 0u ? radius - 1u : 0u;
+
     if (is_unscaled(window) && opacity == 255u &&
+        !touches_bottom_corners(content, inner_radius, visual_clip) &&
         (window->surface_opaque || !state->compositor.layer_render) &&
         rect_contains_rect(content, visual_clip)) {
         wm_canvas_blit(canvas, content, window->surface,
@@ -316,22 +335,18 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
 
     draw_shadow(state, canvas, window, frame, opacity);
 
-    uint32_t radius = wm_min_u32(state->theme.corner_radius,
-                                 wm_pill_radius(frame.w, frame.h));
-
     wm_canvas_fill_rounded(canvas, frame, radius,
                            apply_opacity(th->border, opacity));
     wm_rect_t inner = {frame.x+1, frame.y+1,
                        frame.w>2u?frame.w-2u:frame.w,
                        frame.h>2u?frame.h-2u:frame.h};
-    wm_canvas_fill_rounded(canvas, inner, radius > 0u ? radius - 1u : 0u,
+    wm_canvas_fill_rounded(canvas, inner, inner_radius,
                            apply_opacity(th->surface, opacity));
 
     uint32_t title_container = window->has_focus ? th->surface : th->bg;
     wm_rect_t title_rect = {frame.x+1, frame.y+1,
                              frame.w>2u?frame.w-2u:frame.w, title_h};
-    uint32_t top_r = radius > 0u ? radius - 1u : 0u;
-    wm_canvas_fill_shape(canvas, title_rect, top_r, top_r, 0u, 0u,
+    wm_canvas_fill_shape(canvas, title_rect, inner_radius, inner_radius, 0u, 0u,
                          apply_opacity(title_container, opacity));
     wm_canvas_fill(canvas,
         (wm_rect_t){frame.x+1, frame.y+(int32_t)title_h,
@@ -340,9 +355,9 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
 
     if (content.h) {
         if (is_unscaled(window)) {
-            wm_canvas_blit(canvas, content, window->surface,
-                           window->frame.w, window->frame.h, 0u, 0u,
-                           opacity, window->surface_opaque);
+            wm_canvas_blit_window(canvas, content, window->surface,
+                                  window->frame.w, window->frame.h,
+                                  opacity, window->surface_opaque, inner_radius);
         } else {
             wm_canvas_blit_scaled(canvas, content, window->surface,
                                   window->frame.w, window->frame.h, opacity,
@@ -350,21 +365,21 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
         }
     }
 
-    draw_window_icon(state, canvas, frame, opacity);
+    draw_window_icon(state, canvas, window, frame, opacity);
 
     uint32_t buttons = wm_decoration_title_button_count(window);
     uint32_t reserved = title_controls_width(buttons) + WM_DECOR_ICON_SIZE + WM_PX(26u);
     uint32_t text_max = frame.w > reserved + WM_PX(40u) ? frame.w - reserved : 0u;
     if (window->title[0] && text_max != 0u) {
-        int32_t text_x = frame.x + WM_PX(9) + (int32_t)WM_DECOR_ICON_SIZE + WM_PX(8);
+        int32_t text_x = frame.x + WM_PX(10) + (int32_t)WM_DECOR_ICON_SIZE + WM_PX(8);
         float size = THEME_FONT_BODY;
         int32_t text_y = frame.y + 1 +
             ((int32_t)state->theme.title_height - 1 - (int32_t)size) / 2;
-        wm_font_draw(&state->font, canvas, text_x, text_y,
-                     window->title,
-                     apply_opacity(window->has_focus ?
-                         th->text : th->text_dim, opacity),
-                     size, text_max);
+        wm_font_draw_weight(&state->font, canvas, text_x, text_y,
+                            window->title,
+                            apply_opacity(window->has_focus ?
+                                th->text : th->text_dim, opacity),
+                            size, text_max, TEXT_WEIGHT_MEDIUM);
     }
 
     if (wm_decoration_has_title_buttons(frame.w, buttons))

@@ -35,6 +35,24 @@ static const char *const k_icon_file[] = {
     [WM_ICON_LOCK]          = "lock",
     [WM_ICON_LOGOUT]        = "logout",
     [WM_ICON_SLEEP]         = "bedtime",
+    [WM_ICON_TRASH]           = "delete",
+    [WM_ICON_IMAGE]           = "image",
+    [WM_ICON_PROGRAM]         = "desktop_windows",
+    [WM_ICON_ARCHIVE]         = "folder_zip",
+    [WM_ICON_NEW_FOLDER]      = "create_new_folder",
+    [WM_ICON_NEW_FILE]        = "note_add",
+    [WM_ICON_FOLDER_OPEN]     = "folder_open",
+    [WM_ICON_CUT]             = "content_cut",
+    [WM_ICON_COPY]            = "content_copy",
+    [WM_ICON_PASTE]           = "content_paste",
+    [WM_ICON_RENAME]          = "drive_file_rename_outline",
+    [WM_ICON_REFRESH]         = "refresh",
+    [WM_ICON_GRID]            = "grid_view",
+    [WM_ICON_LOOK]            = "palette",
+    [WM_ICON_SCREEN]          = "computer",
+    [WM_ICON_UNDO]            = "undo",
+    [WM_ICON_PIN]             = "push_pin",
+    [WM_ICON_FORWARD]         = "arrow_forward",
 };
 #define ICON_COUNT ((int)(sizeof(k_icon_file) / sizeof(k_icon_file[0])))
 
@@ -111,6 +129,20 @@ void wm_icon_draw(wm_canvas_t *canvas, wm_rect_t box,
     const icon_cache_t *ic = icon_get(kind);
     if (!ic) return;
     blit_tinted(canvas, box, ic, argb);
+}
+
+void wm_icon_draw_app(wm_canvas_t *canvas, wm_rect_t box, const wm_launcher_app_t *app,
+                      uint32_t argb, uint8_t opacity)
+{
+    if (app && app->icon_pixels) {
+        wm_canvas_blit_scaled(canvas, box, app->icon_pixels, app->icon_width,
+                              app->icon_height, opacity, THEME_RADIUS_SMALL);
+        return;
+    }
+    const uint32_t alpha = (argb >> 24u) * opacity / 255u;
+    wm_icon_draw(canvas, box,
+                 app && app->vector_icon >= 0 ? (wm_icon_kind_t)app->vector_icon : WM_ICON_APPS,
+                 (argb & 0x00FFFFFFu) | (alpha << 24u));
 }
 
 void wm_icon_draw_cursor(wm_canvas_t *canvas, int32_t x, int32_t y,

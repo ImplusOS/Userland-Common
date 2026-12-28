@@ -11,6 +11,7 @@
 #include "../UI/WM_Taskbar.h"
 #include "../UI/WM_Icons.h"
 #include "../UI/WM_Desktop.h"
+#include "../UI/WM_Menu.h"
 #include "../UI/WM_WifiPanel.h"
 #include "../IME/WM_Ime.h"
 #include "../Lock/WM_Lock.h"
@@ -163,8 +164,6 @@ void wm_compositor_generate_background(wm_state_t *state)
     wm_canvas_fill(&canvas, display_bounds(state), state->theme.color.bg);
     if (wm_spatial_ready(state)) wm_spatial_draw(state, &canvas);
     else wm_compositor_draw_wallpaper(state, &canvas);
-
-    wm_desktop_draw(state, &canvas);
 }
 
 void wm_compositor_damage_all(wm_state_t *state)
@@ -216,6 +215,16 @@ static bool rect_contains_rect(wm_rect_t outer, wm_rect_t inner)
            (int64_t)inner.y + inner.h <= (int64_t)outer.y + outer.h;
 }
 
+static bool touches_corner(wm_rect_t bounds, uint32_t radius, wm_rect_t clip)
+{
+    if (radius == 0u) return false;
+    const bool side = clip.x < bounds.x + (int32_t)radius ||
+                      clip.x + (int32_t)clip.w > bounds.x + (int32_t)(bounds.w - radius);
+    const bool end = clip.y < bounds.y + (int32_t)radius ||
+                     clip.y + (int32_t)clip.h > bounds.y + (int32_t)(bounds.h - radius);
+    return side && end;
+}
+
 static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
                                        wm_layer_t *anchor_layer)
 {
@@ -235,7 +244,8 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
                 w->frame.w,
                 w->frame.h + (w->is_system ? 0u : state->theme.title_height)
             };
-            if (rect_contains_rect(bounds, clip)) {
+            if (rect_contains_rect(bounds, clip) &&
+                !touches_corner(bounds, wm_decoration_radius(state, w), clip)) {
                 *anchor_layer = (wm_layer_t)layer;
                 return w;
             }
@@ -324,6 +334,7 @@ static void draw_scene(wm_state_t *state, wm_canvas_t *canvas)
     wm_window_t *anchor = opaque_clip_anchor(state, canvas->clip,
                                              &anchor_layer);
     bool reached_anchor = anchor == NULL;
+    if (!anchor) wm_desktop_draw(state, canvas);
     for (uint32_t layer = WM_LAYER_NORMAL; layer <= WM_LAYER_OVERLAY; ++layer) {
         for (wm_window_t *w = state->scene.layer_bottom[layer]; w; w = w->z_prev) {
             if (!reached_anchor) {
@@ -518,6 +529,7 @@ void wm_compositor_draw_shell(wm_state_t *state, wm_canvas_t *canvas, uint64_t n
     wm_notification_draw(state, canvas, now_ms);
     wm_wifi_panel_draw(state, canvas);
     wm_tray_panel_draw(state, canvas);
+    wm_menu_draw(state, canvas);
     wm_ime_draw(state, canvas);
     wm_sticky_keys_draw(state, canvas);
 }

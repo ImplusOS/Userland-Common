@@ -1005,7 +1005,7 @@ static bool hovered(int32_t x, int32_t y, int32_t w, int32_t h)
 static void text_mid(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char *s,
                      float px, uint32_t col, int32_t clip)
 {
-    ui_draw_text(c, x, y + (h - (int32_t)px) / 2 - 2, s, px, col, clip);
+    ui_draw_label(c, x, y, h, s, px, col, clip, TEXT_WEIGHT_REGULAR);
 }
 
 static void text_right(ui_canvas_t *c, int32_t right, int32_t y, int32_t h,
@@ -1027,32 +1027,12 @@ static void chevron_right(ui_canvas_t *c, int32_t cx, int32_t cy, uint32_t col)
     ui_draw_line(c, cx - 2, cy + 4, cx + 2, cy, 1, col);
 }
 
-typedef enum { BTN_TEXT = 0, BTN_FILLED, BTN_TONAL, BTN_OUTLINED } btn_style_t;
-
 static int32_t button(ui_canvas_t *c, int32_t x, int32_t y, const char *label,
-                      ui_icon_t icon, btn_style_t v, bool enabled, hot_kind_t kind,
+                      ui_icon_t icon, ui_button_style_t style, bool enabled, hot_kind_t kind,
                       int32_t a)
 {
-    const theme_t *th = TH();
-    float px = THEME_FONT_BODY;
-    int32_t w = ui_text_width(label, px) + (icon ? 56 : 32), h = 36;
-    uint32_t bg = 0u, fg = th->accent;
-    if (v == BTN_FILLED) { bg = th->accent; fg = th->on_accent; }
-    else if (v == BTN_TONAL) { bg = th->accent_soft; fg = th->text; }
-    if (!enabled) {
-        bg = bg ? color_alpha(th->text, 12u) : 0u;
-        fg = color_alpha(th->text, THEME_DISABLED_PCT);
-    }
-    if (bg) ui_draw_round(c, x, y, w, h, h / 2, bg);
-    if (v == BTN_OUTLINED) {
-        ui_draw_round(c, x, y, w, h, h / 2, th->border);
-        ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, h / 2 - 1, th->surface);
-    }
-    if (enabled && hovered(x, y, w, h))
-        ui_draw_round(c, x, y, w, h, h / 2, color_alpha(fg, THEME_HOVER_PCT));
-    int32_t tx = x + 16;
-    if (icon) { ui_draw_icon(c, x + 14, y + 9, 18, icon, fg); tx = x + 40; }
-    text_mid(c, tx, y, h, label, px, fg, 0);
+    const int32_t w = ui_button_width(label, icon), h = 36;
+    ui_draw_button(c, x, y, w, h, label, icon, style, enabled, hovered(x, y, w, h));
     if (enabled) hot_add(x, y, w, h, kind, a, 0);
     return w;
 }
@@ -1060,8 +1040,8 @@ static int32_t button(ui_canvas_t *c, int32_t x, int32_t y, const char *label,
 static uint32_t heat_color(uint32_t pm)
 {
     if (pm > 1000u) pm = 1000u;
-    uint32_t percent = 10u + (pm * 55u) / 1000u;
-    return color_alpha(0xFFFFB300u, percent);
+    uint32_t percent = 4u + (pm * 40u) / 1000u;
+    return color_alpha(TH()->text, percent);
 }
 
 static void graph_box(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h,
@@ -1289,7 +1269,7 @@ static void paint_group_row(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
              g == GROUP_APPS ? TR("アプリ") : g == GROUP_SYSTEM ? TR("ImplusOS プロセス")
                                                           : TR("バックグラウンド プロセス"),
              g_group_count[g]);
-    text_mid(c, x + 28, y + 2, GROUP_H, label, THEME_FONT_BODY, th->accent, 0);
+    ui_draw_label(c, x + 28, y, GROUP_H, label, THEME_FONT_BODY, th->text, 0, TEXT_WEIGHT_SEMIBOLD);
     hot_add(x, y, w, GROUP_H, HOT_GROUP, g, 0);
 }
 
@@ -1323,7 +1303,7 @@ static void paint_proc_name(ui_canvas_t *c, int32_t cx, int32_t ry, int32_t cw, 
     if (v.depth == 0 && p->members > 1u) {
         bool open = g_expanded[p->pid];
         if (hovered(cx + 2, ry + 4, 24, rh - 8))
-            ui_draw_round(c, cx + 2, ry + 4, 24, rh - 8, 4, color_alpha(th->text, THEME_HOVER_PCT));
+            ui_draw_round(c, cx + 2, ry + 4, 24, rh - 8, THEME_RADIUS_SMALL, color_alpha(th->text, THEME_HOVER_PCT));
         if (open) chevron(c, cx + 14, ry + rh / 2, false, th->text_dim);
         else chevron_right(c, cx + 14, ry + rh / 2, th->text_dim);
     }
@@ -1447,7 +1427,7 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
         hot_add(sx, ty0 + thumb, SCROLLBAR_W, sy + sh - ty0 - thumb, HOT_TRACK, t, 1);
         bool hot = g_drag_table == t || hovered(sx - 4, sy, SCROLLBAR_W + 4, sh);
         ui_draw_round(c, sx + (hot ? 1 : 3), ty0, hot ? SCROLLBAR_W - 2 : SCROLLBAR_W - 6,
-                      thumb, 4, color_alpha(th->text_dim, hot ? 70u : 40u));
+                      thumb, THEME_RADIUS_SMALL, color_alpha(th->text_dim, hot ? 70u : 40u));
         hot_add(sx - 2, ty0, SCROLLBAR_W + 2, thumb, HOT_THUMB, t, 0);
     }
 }
@@ -1459,14 +1439,11 @@ static void paint_title_bar(ui_canvas_t *c, int32_t w)
     int32_t sw = w < 900 ? 280 : 360, sh = 34;
     int32_t sx = (w - sw) / 2, sy = (TITLE_H - sh) / 2;
     if (sx < 16) sx = 16;
-    ui_draw_round(c, sx, sy, sw, sh, sh / 2,
-                  g_search_focus ? th->accent : th->border);
-    ui_draw_round(c, sx + 1, sy + 1, sw - 2, sh - 2, sh / 2 - 1,
-                  g_search_focus ? th->surface : th->surface_alt);
+    ui_draw_field(c, sx, sy, sw, sh, sh / 2, g_search_focus);
 
     float px = THEME_FONT_BODY;
 
-    int32_t ty = sy + 2;
+    int32_t ty = sy;
     int32_t text_x;
     if (g_search[0]) {
 
@@ -1497,9 +1474,9 @@ static void paint_nav(ui_canvas_t *c, int32_t h)
     for (int32_t i = 0; i < PAGE_COUNT; ++i) {
         int32_t ix = 8, iw = NAV_W - 16, ih = 40;
         bool sel = g_page == (page_t)i;
-        if (sel) ui_draw_round(c, ix, y, iw, ih, 6, th->accent_soft);
+        if (sel) ui_draw_round(c, ix, y, iw, ih, THEME_RADIUS, th->accent_soft);
         else if (hovered(ix, y, iw, ih))
-            ui_draw_round(c, ix, y, iw, ih, 6, color_alpha(th->text, THEME_HOVER_PCT));
+            ui_draw_round(c, ix, y, iw, ih, THEME_RADIUS, color_alpha(th->text, THEME_HOVER_PCT));
         if (sel) ui_draw_round(c, ix, y + 10, 3, ih - 20, 2, th->accent);
         uint32_t fg = sel ? th->text : th->text_dim;
         ui_draw_icon(c, ix + 14, y + 10, 20, k_page_icon[i], sel ? th->accent : fg);
@@ -1516,7 +1493,8 @@ static void paint_nav(ui_canvas_t *c, int32_t h)
 
 static void page_header(ui_canvas_t *c, int32_t x, int32_t y, const char *title)
 {
-    text_mid(c, x + 24, y, PAGE_HEAD_H, title, THEME_FONT_TITLE, TH()->text, 0);
+    ui_draw_label(c, x + 24, y, PAGE_HEAD_H, title, THEME_FONT_TITLE, TH()->text, 0,
+                  TEXT_WEIGHT_SEMIBOLD);
 }
 
 static bool can_end(int32_t pid)
@@ -1527,8 +1505,8 @@ static bool can_end(int32_t pid)
 static int32_t end_task_button(ui_canvas_t *c, int32_t right, int32_t y)
 {
     const char *label = TR("タスクを終了する");
-    int32_t w = ui_text_width(label, THEME_FONT_BODY) + 56;
-    button(c, right - w, y, label, UI_ICON_CLOSE, BTN_TONAL, can_end(g_sel_pid),
+    int32_t w = ui_button_width(label, UI_ICON_CLOSE);
+    button(c, right - w, y, label, UI_ICON_CLOSE, UI_BUTTON_SOFT, can_end(g_sel_pid),
            HOT_END_TASK, 0);
     return w;
 }
@@ -1567,14 +1545,6 @@ static uint32_t perf_gpu_index(void) { return PERF_DISK0 + g_disk_count; }
 static uint32_t perf_device_count(void) { return perf_gpu_index() + 1u; }
 static bool     perf_is_disk(uint32_t dev) { return dev >= PERF_DISK0 && dev < perf_gpu_index(); }
 
-static uint32_t perf_color(uint32_t dev)
-{
-    if (dev == PERF_CPU) return TH()->accent;
-    if (dev == PERF_MEMORY) return TH()->accent;
-    if (perf_is_disk(dev)) return 0xFF4CAF50u;
-    return 0xFF00897Bu;
-}
-
 static void disk_title(uint32_t i, char *out, size_t cap)
 {
     if (i < g_disk_count && (g_disks[i].flags & SYSTEM_DISK_FLAG_BOOT))
@@ -1597,10 +1567,10 @@ static void paint_perf_tile(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, uin
     const theme_t *th = TH();
     int32_t h = TILE_H;
     bool sel = g_perf_sel == dev;
-    if (sel) ui_draw_round(c, x, y, w, h, 6, th->accent_soft);
+    if (sel) ui_draw_round(c, x, y, w, h, THEME_RADIUS, th->accent_soft);
     else if (hovered(x, y, w, h))
-        ui_draw_round(c, x, y, w, h, 6, color_alpha(th->text, THEME_HOVER_PCT));
-    uint32_t color = perf_color(dev);
+        ui_draw_round(c, x, y, w, h, THEME_RADIUS, color_alpha(th->text, THEME_HOVER_PCT));
+    uint32_t color = TH()->accent;
     int32_t gx = x + 8, gy = y + 10, gw = 64, gh = 44;
     char name[48], sub[96], a[24], b[24];
     if (dev == PERF_CPU) {
@@ -1670,9 +1640,9 @@ static void panel_title(ui_canvas_t *c, int32_t x, int32_t y, int32_t w,
                         const char *title, const char *model)
 {
     const theme_t *th = TH();
-    ui_draw_text(c, x, y + 4, title, THEME_FONT_TITLE, th->text, 0);
+    ui_draw_text_weight(c, x, y + 4, title, THEME_FONT_TITLE, th->text, 0, TEXT_WEIGHT_SEMIBOLD);
     int32_t mw = ui_text_width(model, THEME_FONT_BODY);
-    int32_t tw = ui_text_width(title, THEME_FONT_TITLE);
+    int32_t tw = ui_text_width_weight(title, THEME_FONT_TITLE, TEXT_WEIGHT_SEMIBOLD);
     if (mw > w - tw - 24) mw = w - tw - 24;
     if (mw > 0) ui_draw_text(c, x + w - mw, y + 12, model, THEME_FONT_BODY, th->text_dim, mw);
 }
@@ -1687,15 +1657,15 @@ static int32_t stats_kx(int32_t x, int32_t w)
 
 static void paint_cpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    uint32_t color = perf_color(PERF_CPU);
+    uint32_t color = TH()->accent;
     panel_title(c, x, y, w, "CPU", g_have_cpu ? g_cpu.brand : "");
 
     int32_t gy = y + 48;
     if (g_cores > 1u) {
         const char *mode = g_cpu_per_core ? TR("グラフ: 論理プロセッサ") : TR("グラフ: 全体");
-        int32_t bw = ui_text_width(mode, THEME_FONT_BODY) + 32;
-        button(c, x + w - bw, y + 40, mode, UI_ICON_NONE, BTN_OUTLINED, true, HOT_CPU_MODE, 0);
-        gy += 30;
+        int32_t bw = ui_button_width(mode, UI_ICON_NONE);
+        button(c, x + w - bw, y + 40, mode, UI_ICON_NONE, UI_BUTTON_LINED, true, HOT_CPU_MODE, 0);
+        gy += 36;
     }
     int32_t graph_h = h - (gy - y) - STATS_H - 40;
     if (graph_h < 60) graph_h = 60;
@@ -1743,30 +1713,30 @@ static void paint_cpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
     int32_t ky = sy;
     if (g_have_cpu) {
         snprintf(kv, sizeof(kv), "%u", g_cpu.physical_cores);
-        stat_kv(c, kx, ky, 140, TR("コア"), kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("コア"), kv, kw); ky += 20;
     }
     snprintf(kv, sizeof(kv), "%u", g_cores);
-    stat_kv(c, kx, ky, 140, TR("論理プロセッサ数"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("論理プロセッサ数"), kv, kw); ky += 20;
     if (g_have_cpu) {
-        stat_kv(c, kx, ky, 140, TR("ベンダー"), g_cpu.vendor, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("ベンダー"), g_cpu.vendor, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u KB / %u KB", g_cpu.cache_l1d_kb, g_cpu.cache_l1i_kb);
-        stat_kv(c, kx, ky, 140, TR("L1 キャッシュ (D/I)"), kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("L1 キャッシュ (D/I)"), kv, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u KB", g_cpu.cache_l2_kb);
-        stat_kv(c, kx, ky, 140, TR("L2 キャッシュ"), kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("L2 キャッシュ"), kv, kw); ky += 20;
         if (g_cpu.cache_l3_kb >= 1024u)
             snprintf(kv, sizeof(kv), "%u.%u MB", g_cpu.cache_l3_kb / 1024u,
                      (g_cpu.cache_l3_kb % 1024u) * 10u / 1024u);
         else snprintf(kv, sizeof(kv), "%u KB", g_cpu.cache_l3_kb);
-        stat_kv(c, kx, ky, 140, TR("L3 キャッシュ"), kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("L3 キャッシュ"), kv, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u / %u / %u", g_cpu.family, g_cpu.model, g_cpu.stepping);
-        stat_kv(c, kx, ky, 140, TR("ファミリ/モデル/ステッピング"), kv, kw);
+        stat_kv(c, kx, ky, 172, TR("ファミリ/モデル/ステッピング"), kv, kw);
     }
 }
 
 static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     const theme_t *th = TH();
-    uint32_t color = perf_color(PERF_MEMORY);
+    uint32_t color = TH()->accent;
     char model[32], right[32];
     fmt_bytes(g_mem.total_bytes, model, sizeof(model));
     panel_title(c, x, y, w, TR("メモリ"), model);
@@ -1803,24 +1773,24 @@ static void paint_mem_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
         if (gpu > g_mem.used_bytes) gpu = g_mem.used_bytes;
         int32_t gw = (int32_t)((gpu * (uint64_t)bw) / g_mem.total_bytes);
         ui_draw_fill(c, bx, by, uw, bh, color_alpha(color, 55u));
-        ui_draw_fill(c, bx + uw - gw, by, gw, bh, color_alpha(perf_color(perf_gpu_index()), 55u));
+        ui_draw_fill(c, bx + uw - gw, by, gw, bh, color_alpha(TH()->accent, 55u));
         ui_draw_frame(c, bx, by, bw, bh, color);
     }
 
     fmt_bytes(g_mem.total_bytes, kv, sizeof(kv));
-    stat_kv(c, kx, sy, 140, TR("合計"), kv, kw);
+    stat_kv(c, kx, sy, 172, TR("合計"), kv, kw);
     snprintf(kv, sizeof(kv), TR("%u バイト"), g_mem.page_size);
-    stat_kv(c, kx, sy + 20, 140, TR("ページ サイズ"), kv, kw);
+    stat_kv(c, kx, sy + 20, 172, TR("ページ サイズ"), kv, kw);
     uint64_t procs = 0u;
     for (uint32_t i = 0; i < g_proc_count; ++i) procs += g_procs[i].memory;
     fmt_bytes(procs, kv, sizeof(kv));
-    stat_kv(c, kx, sy + 40, 140, TR("プロセスの合計"), kv, kw);
+    stat_kv(c, kx, sy + 40, 172, TR("プロセスの合計"), kv, kw);
     if (g_have_vmem) {
         char a[24], b[24];
         fmt_bytes(g_vmem.mapped_pages * g_vmem.page_size, a, sizeof(a));
         fmt_bytes(g_vmem.total_pages * g_vmem.page_size, b, sizeof(b));
         snprintf(kv, sizeof(kv), "%s / %s", a, b);
-        stat_kv(c, kx, sy + 60, 140, TR("物理ページ (使用/全体)"), kv, kw);
+        stat_kv(c, kx, sy + 60, 172, TR("物理ページ (使用/全体)"), kv, kw);
     }
 }
 
@@ -1828,7 +1798,7 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
                              uint32_t i)
 {
     const theme_t *th = TH();
-    uint32_t color = perf_color(PERF_DISK0 + i);
+    uint32_t color = TH()->accent;
     const system_disk_info_t *d = &g_disks[i];
     const disk_rate_t *r = &g_disk_now[i];
     char title[48], model[160];
@@ -1852,7 +1822,7 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     fmt_rate(scale, right, sizeof(right));
     graph_caption(c, x, ty, w, TR("ディスク転送速度 (実線: 読み取り / 淡色: 書き込み)"), right);
     graph_box(c, x, ty + 20, w, xfer_h, color, true);
-    graph_series(c, x, ty + 20, w, xfer_h, wr, g_hist_n, 0xFF2E7D32u, false);
+    graph_series(c, x, ty + 20, w, xfer_h, wr, g_hist_n, color_alpha(color, 45u), false);
     graph_series(c, x, ty + 20, w, xfer_h, rd, g_hist_n, color, true);
     ui_draw_frame(c, x, ty + 20, w, xfer_h, color);
     int32_t foot = ty + 20 + xfer_h + 4;
@@ -1876,30 +1846,30 @@ static void paint_disk_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, in
     const system_disk_stats_t *st = &g_disk_stats[i];
     int32_t ky = sy;
     fmt_bytes(d->total_bytes, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, TR("容量"), kv, kw); ky += 20;
-    stat_kv(c, kx, ky, 140, TR("接続"), disk_protocol_name(d->protocol), kw); ky += 20;
-    stat_kv(c, kx, ky, 140, TR("種類"),
+    stat_kv(c, kx, ky, 172, TR("容量"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("接続"), disk_protocol_name(d->protocol), kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("種類"),
             (d->flags & SYSTEM_DISK_FLAG_WRITABLE) ? TR("読み書き") : TR("読み取り専用"), kw); ky += 20;
-    stat_kv(c, kx, ky, 140, TR("起動ディスク"),
+    stat_kv(c, kx, ky, 172, TR("起動ディスク"),
             (d->flags & SYSTEM_DISK_FLAG_BOOT) ? TR("はい") : TR("いいえ"), kw); ky += 20;
     snprintf(kv, sizeof(kv), TR("%u バイト"), d->sector_size);
-    stat_kv(c, kx, ky, 140, TR("セクター サイズ"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("セクター サイズ"), kv, kw); ky += 20;
     char a[24], b[24];
     fmt_bytes(st->read_bytes, a, sizeof(a));
     fmt_bytes(st->write_bytes, b, sizeof(b));
     snprintf(kv, sizeof(kv), "%s / %s", a, b);
-    stat_kv(c, kx, ky, 140, TR("読み取り / 書き込み 合計"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("読み取り / 書き込み 合計"), kv, kw); ky += 20;
     fmt_count(st->read_ops + st->write_ops, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, TR("要求の合計"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("要求の合計"), kv, kw); ky += 20;
     fmt_count(st->errors, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, TR("I/O エラー"), kv, kw);
+    stat_kv(c, kx, ky, 172, TR("I/O エラー"), kv, kw);
     (void)th;
 }
 
 static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     const theme_t *th = TH();
-    uint32_t color = perf_color(perf_gpu_index());
+    uint32_t color = TH()->accent;
     panel_title(c, x, y, w, "GPU 0", gpu_model());
 
     int32_t gy = y + 48;
@@ -1963,9 +1933,9 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
 
     int32_t ky = sy;
     if (g_have_gfx) {
-        stat_kv(c, kx, ky, 140, TR("ベンダー"), g_gfx.vendor, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("ベンダー"), g_gfx.vendor, kw); ky += 20;
         snprintf(kv, sizeof(kv), "%u × %u", g_gfx.display_width, g_gfx.display_height);
-        stat_kv(c, kx, ky, 140, TR("解像度"), kv, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("解像度"), kv, kw); ky += 20;
         char accel_buf[40];
         const char *accel = TR("なし (ソフトウェア描画)");
         if ((g_gfx.acceleration_flags & SYSTEM_GRAPHICS_ACCEL_3D) != 0u) {
@@ -1976,19 +1946,19 @@ static void paint_gpu_panel(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int
                 accel = "3D";
             }
         }
-        stat_kv(c, kx, ky, 140, TR("アクセラレーション"), accel, kw); ky += 20;
+        stat_kv(c, kx, ky, 172, TR("アクセラレーション"), accel, kw); ky += 20;
     }
     fmt_rate(g_cmd_rate, kv, sizeof(kv));
-    stat_kv(c, kx, ky, 140, TR("3D コマンド"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("3D コマンド"), kv, kw); ky += 20;
     snprintf(kv, sizeof(kv), TR("%llu 個/秒"), (unsigned long long)g_fence_rate);
-    stat_kv(c, kx, ky, 140, TR("完了したフェンス"), kv, kw); ky += 20;
+    stat_kv(c, kx, ky, 172, TR("完了したフェンス"), kv, kw); ky += 20;
     uint32_t copy_flags = g_gpu_usage.engine_flags[SYSTEM_GPU_ENGINE_COPY];
-    stat_kv(c, kx, ky, 140, TR("計測"),
+    stat_kv(c, kx, ky, 172, TR("計測"),
             (copy_flags & SYSTEM_GPU_ENGINE_FLAG_SOFTWARE) ? TR("画面転送は CPU で計測")
                                                            : TR("デバイスで計測"), kw); ky += 20;
     if (g_have_gfx && (g_gfx.vendor_id || g_gfx.device_id)) {
         snprintf(kv, sizeof(kv), "%04X:%04X", g_gfx.vendor_id, g_gfx.device_id);
-        stat_kv(c, kx, ky, 140, "PCI ID", kv, kw);
+        stat_kv(c, kx, ky, 172, "PCI ID", kv, kw);
     }
 }
 
@@ -2056,7 +2026,7 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     const theme_t *th = TH();
     menu_item_t items[MENU_COUNT];
     uint32_t n = menu_items(items);
-    int32_t w = 220, ih = 36, h = 8;
+    int32_t w = 220, ih = 32, h = 8;
     for (uint32_t i = 0; i < n; ++i) h += ih + (items[i].rule ? 9 : 0);
     int32_t x = g_menu_x, y = g_menu_y;
     if (x + w > cw - 4) x = cw - 4 - w;
@@ -2065,18 +2035,16 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     if (y < 4) y = 4;
 
     hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
-    ui_draw_round(c, x + 1, y + 3, w, h, 6, color_alpha(0xFF000000u, 18u));
-    ui_draw_round(c, x, y, w, h, 6, th->border);
-    ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 5, th->bg);
+    ui_draw_popup(c, x, y, w, h);
     int32_t iy = y + 4;
     for (uint32_t i = 0; i < n; ++i) {
         if (items[i].rule) { ui_draw_fill(c, x + 8, iy + 4, w - 16, 1, th->border); iy += 9; }
         bool over = g_pin && g_px >= x && g_px < x + w && g_py >= iy && g_py < iy + ih;
         uint32_t fg = items[i].enabled ? th->text : color_alpha(th->text, THEME_DISABLED_PCT);
         if (over && items[i].enabled)
-            ui_draw_round(c, x + 4, iy, w - 8, ih, 4, color_alpha(th->text, THEME_HOVER_PCT));
-        if (items[i].check) ui_draw_icon(c, x + 12, iy + 9, 18, UI_ICON_CHECK, th->accent);
-        if (items[i].action == MENU_END) ui_draw_icon(c, x + 12, iy + 9, 18, UI_ICON_CLOSE, fg);
+            ui_draw_round(c, x + 4, iy, w - 8, ih, THEME_RADIUS_SMALL, th->accent_soft);
+        if (items[i].check) ui_draw_icon(c, x + 12, iy + 7, 18, UI_ICON_CHECK, th->accent);
+        if (items[i].action == MENU_END) ui_draw_icon(c, x + 12, iy + 7, 18, UI_ICON_CLOSE, fg);
         text_mid(c, x + 40, iy, ih, items[i].label, THEME_FONT_BODY, fg, w - 48);
         if (items[i].enabled) hot_add(x + 4, iy, w - 8, ih, HOT_MENU_ITEM, (int32_t)items[i].action, 0);
         iy += ih;
@@ -2095,7 +2063,8 @@ static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
     ui_draw_fill(c, 0, 0, w, h, th->surface);
     char title[128], body[160];
     snprintf(title, sizeof(title), TR("%s を終了しますか？"), g_dialog_name);
-    ui_draw_text(c, x + 24, y + 24, title, THEME_FONT_TITLE, th->text, w - 48);
+    ui_draw_text_weight(c, x + 24, y + 26, title, THEME_FONT_LARGE, th->text, w - 48,
+                        TEXT_WEIGHT_SEMIBOLD);
     if (g_dialog_tree)
         snprintf(body, sizeof(body), TR("PID %d と、その下の %u 個のプロセスを強制終了します。"),
                  g_dialog_pid, g_dialog_members - 1u);
@@ -2106,19 +2075,14 @@ static void paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
                  th->text_dim, w - 48);
 
     const char *ok = TR("終了する"), *cancel = TR("キャンセル");
-    float px = THEME_FONT_BODY;
-    int32_t okw = ui_text_width(ok, px) + 48, bh = 40, by = y + h - 24 - bh;
-    int32_t okx = x + w - 24 - okw;
-    ui_draw_round(c, okx, by, okw, bh, bh / 2, th->danger);
-    if (g_dlg_pin && g_dlg_px >= okx && g_dlg_px < okx + okw && g_dlg_py >= by &&
-        g_dlg_py < by + bh)
-        ui_draw_round(c, okx, by, okw, bh, bh / 2, color_alpha(th->on_danger, THEME_HOVER_PCT));
-    text_mid(c, okx + 24, by, bh, ok, px, th->on_danger, 0);
-    int32_t cw2 = ui_text_width(cancel, px) + 24, cx = okx - 8 - cw2;
-    if (g_dlg_pin && g_dlg_px >= cx && g_dlg_px < cx + cw2 && g_dlg_py >= by &&
-        g_dlg_py < by + bh)
-        ui_draw_round(c, cx, by, cw2, bh, bh / 2, color_alpha(th->accent, THEME_HOVER_PCT));
-    text_mid(c, cx + 12, by, bh, cancel, px, th->accent, 0);
+    const int32_t okw = ui_button_width(ok, UI_ICON_NONE), bh = 36, by = y + h - 24 - bh;
+    const int32_t okx = x + w - 24 - okw;
+    const int32_t cw2 = ui_button_width(cancel, UI_ICON_NONE), cx = okx - 8 - cw2;
+    const bool row = g_dlg_pin && g_dlg_py >= by && g_dlg_py < by + bh;
+    ui_draw_button(c, okx, by, okw, bh, ok, UI_ICON_NONE, UI_BUTTON_DANGER, true,
+                   row && g_dlg_px >= okx && g_dlg_px < okx + okw);
+    ui_draw_button(c, cx, by, cw2, bh, cancel, UI_ICON_NONE, UI_BUTTON_LINED, true,
+                   row && g_dlg_px >= cx && g_dlg_px < cx + cw2);
     const int32_t buttons[2][4] = { { okx, by, okw, bh }, { cx, by, cw2, bh } };
     memcpy(g_dlg_btn, buttons, sizeof(g_dlg_btn));
 }
@@ -2587,7 +2551,6 @@ int _start(void)
     g_self_pid = process_get_current_pid();
 
     uint32_t danger = g_app->theme.danger, on_danger = g_app->theme.on_danger;
-    theme_make_grey(&g_app->theme);
     g_app->theme.danger = danger;
     g_app->theme.on_danger = on_danger;
 

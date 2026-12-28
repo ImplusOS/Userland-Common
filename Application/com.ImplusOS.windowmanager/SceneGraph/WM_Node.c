@@ -643,15 +643,20 @@ void wm_scene_focus(wm_state_t *state, wm_window_t *window)
     wm_window_mark_frame_damage(state, window);
 }
 
-void wm_scene_focus_next(wm_state_t *state, uint32_t excluded_id)
+void wm_scene_drop_focus(wm_state_t *state)
 {
-    if (!state) return;
     wm_window_t *old = wm_scene_find(&state->scene, state->scene.focused_id);
     if (old) {
         old->has_focus = false;
         wm_window_mark_frame_damage(state, old);
     }
     state->scene.focused_id = 0u;
+}
+
+void wm_scene_focus_next(wm_state_t *state, uint32_t excluded_id)
+{
+    if (!state) return;
+    wm_scene_drop_focus(state);
     for (int layer = (int)WM_LAYER_FLOATING; layer >= (int)WM_LAYER_NORMAL; --layer) {
         for (wm_window_t *window = state->scene.layer_top[layer];
              window; window = window->z_next) {

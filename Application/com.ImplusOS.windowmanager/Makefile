@@ -11,7 +11,7 @@ APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)
 
 include ../../Source/AppCommon.mk
 
-OBJS := $(APP_OBJS) $(COMMON_OBJS)
+OBJS := $(APP_OBJS) $(TEXT_OBJS) $(COMMON_OBJS)
 OPT_FLAGS ?= -O2 -fomit-frame-pointer -fno-strict-aliasing -DNDEBUG
 
 CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-builtin \

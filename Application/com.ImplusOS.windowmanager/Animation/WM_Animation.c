@@ -113,7 +113,8 @@ static bool tick_panel(wm_state_t *state, wm_panel_anim_t *anim, bool open,
     if (!anim->active) return false;
 
     wm_rect_t before = rect_of(state);
-    uint32_t duration = open ? WM_PANEL_OPEN_MS : WM_PANEL_CLOSE_MS;
+    const uint32_t duration = state->settings.reduce_motion ? 1u
+                            : open ? WM_PANEL_OPEN_MS : WM_PANEL_CLOSE_MS;
     uint64_t elapsed = now_ms - anim->start_ms;
     float t = elapsed >= duration ? 1.0f : (float)elapsed / (float)duration;
     float target = open ? 0.0f : 1.0f;

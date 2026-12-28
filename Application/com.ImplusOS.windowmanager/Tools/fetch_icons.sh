@@ -19,6 +19,7 @@ delete content_copy content_cut content_paste check storage
 info warning error memory
 download create_new_folder drive_file_rename_outline image desktop_windows
 sort more_horiz chevron_right expand_more computer open_in_new folder_zip link
+schedule accessibility_new palette public grid_view undo push_pin
 "
 
 for name in $GLYPHS; do

@@ -11,10 +11,13 @@
 #include "../Core/WM_Power.h"
 #include "../Shot/WM_Screenshot.h"
 #include "WM_StickyKeys.h"
+#include "../SceneGraph/WM_Arrange.h"
 #include "../SceneGraph/WM_Workspace.h"
 #include "../UI/WM_StartMenu.h"
 #include "../UI/WM_Taskbar.h"
 #include "../UI/WM_Desktop.h"
+#include "../UI/WM_Menu.h"
+#include "../UI/WM_ShellMenu.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_WifiPanel.h"
 #include "../UI/WM_TrayPanel.h"
@@ -110,6 +113,12 @@ static void close_search(wm_state_t *state)
     state->search_len = 0u;
     state->search_text[0] = '\0';
     state->search_active = false;
+}
+
+static bool panel_open(const wm_state_t *state)
+{
+    return state->launcher_open || state->notification_center_open ||
+           state->wifi_panel.open || state->tray_panel.open != WM_TRAY_PANEL_NONE;
 }
 
 static void perform_wifi_action(wm_state_t *state, wm_wifi_action_t action);
@@ -221,6 +230,22 @@ static bool handle_zoom_key(wm_state_t *state, const input_keyboard_event_t *eve
     }
 }
 
+static bool arrange_focused(wm_state_t *state, uint16_t key)
+{
+    wm_window_t *window = wm_scene_find(&state->scene, state->scene.focused_id);
+    if (!window || window->is_system) return false;
+    switch (key) {
+    case KEY_LEFT:  wm_arrange_half(state, window, WM_SIDE_LEFT); break;
+    case KEY_RIGHT: wm_arrange_half(state, window, WM_SIDE_RIGHT); break;
+    case KEY_DOWN:  wm_arrange_step_down(state, window); break;
+    default:
+        if (!window->maximized && wm_arrange_can_resize(window))
+            wm_arrange_toggle_maximize(state, window);
+        break;
+    }
+    return true;
+}
+
 static bool handle_meta_shortcut(wm_state_t *state, const input_keyboard_event_t *event)
 {
     switch (event->keycode) {
@@ -237,9 +262,16 @@ static bool handle_meta_shortcut(wm_state_t *state, const input_keyboard_event_t
         if ((event->modifiers & INPUT_KBD_MOD_SHIFT) == 0u) return false;
         wm_screenshot_take(state, WM_SHOT_AREA);
         return true;
+    case KEY_D:
+        wm_arrange_show_desktop(state);
+        return true;
+    case KEY_UP:
+    case KEY_DOWN:
+        return arrange_focused(state, event->keycode);
     case KEY_LEFT:
     case KEY_RIGHT:
-        if ((event->modifiers & INPUT_KBD_MOD_CTRL) == 0u) return false;
+        if ((event->modifiers & INPUT_KBD_MOD_CTRL) == 0u)
+            return arrange_focused(state, event->keycode);
         wm_workspace_step(state, event->keycode == KEY_RIGHT ? 1 : -1,
                           (event->modifiers & INPUT_KBD_MOD_SHIFT) != 0u);
         return true;
@@ -322,6 +354,7 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
     const input_keyboard_event_t *event =
         (const input_keyboard_event_t *)(message->data + sizeof(wm_msg_header_t));
 
+    state->input.modifiers = event->modifiers;
     wm_lock_input_seen(state);
     wm_power_input_seen(state);
     if (wm_power_key(state, event) || handle_media_key(state, event)) return;
@@ -335,6 +368,13 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
         return;
     }
     if (wm_screenshot_key(state, event)) return;
+    if (wm_menu_is_open()) {
+        if (event->keycode != KEY_LEFTMETA && event->keycode != KEY_RIGHTMETA) {
+            wm_menu_key(state, event);
+            return;
+        }
+        wm_menu_close(state);
+    }
     if (handle_input_mode_key(state, event) || handle_meta_key(state, event)) return;
 
     if (event->pressed && event->keycode == 0x0Fu && (event->modifiers & 0x04u)) {
@@ -418,49 +458,8 @@ void wm_input_handle_keyboard(wm_state_t *state, const ipc_message_t *message)
         }
     }
     if (wm_ime_filter_key(state, event)) return;
-    route_keyboard(state, message);
-}
-
-static void toggle_maximize(wm_state_t *state, wm_window_t *window)
-{
-    if (!state || !window) return;
-    if (window->maximized) {
-        window->maximized = false;
-        wm_scene_set_frame(state, window, window->restore_frame);
-        return;
-    }
-    window->restore_frame = window->frame;
-    window->maximized = true;
-    wm_scene_set_frame(state, window, wm_scene_maximized_frame(state, window));
-}
-
-static void snap_window(wm_state_t *state, wm_window_t *window)
-{
-
-    if (!state || !window || window->maximized || window->parent_id != 0u) return;
-    wm_rect_t area = wm_display_work_area_for_rect(state, window->frame);
-    int32_t x = window->frame.x;
-    int32_t y = window->frame.y;
-    int32_t screen_right = area.x + (int32_t)area.w;
-    if (y <= area.y + 4) {
-        toggle_maximize(state, window);
-        return;
-    }
-    uint32_t half_w = area.w / 2u;
-    uint32_t content_h = area.h > state->theme.title_height ?
-        area.h - state->theme.title_height : WM_MIN_WINDOW_HEIGHT;
-    if (x <= area.x + 4) {
-        window->restore_frame = window->frame;
-        wm_scene_set_frame(state, window,
-            (wm_rect_t){area.x, area.y, half_w > 10u ? half_w - 10u : half_w, content_h});
-    } else if (x + (int32_t)window->frame.w >= screen_right - 4) {
-        window->restore_frame = window->frame;
-        wm_scene_set_frame(state, window,
-            (wm_rect_t){area.x + (int32_t)half_w + 4, area.y,
-                        area.w > half_w + 10u ?
-                            area.w - half_w - 10u : half_w,
-                        content_h});
-    }
+    if (state->scene.focused_id != 0u) route_keyboard(state, message);
+    else if (!panel_open(state)) (void)wm_desktop_key(state, event);
 }
 
 static void update_resize_cursor(wm_state_t *state, wm_hit_zone_t zone)
@@ -834,22 +833,129 @@ static bool handle_launcher_click(wm_state_t *state)
     return true;
 }
 
+static void send_pointer(const wm_window_t *window, uint8_t buttons)
+{
+    struct {
+        wm_msg_header_t header;
+        input_mouse_event_t event;
+    } outgoing;
+    memset(&outgoing, 0, sizeof(outgoing));
+    outgoing.header.type = WM_MOUSE_EVENT;
+    outgoing.header.window_id = window->id;
+    outgoing.event.buttons = buttons;
+    outgoing.event.x = UINT16_MAX;
+    outgoing.event.y = UINT16_MAX;
+    ipc_send_message(window->owner_pid, &outgoing, sizeof(outgoing));
+}
+
+static void leave_window(wm_state_t *state)
+{
+    const wm_window_t *window = wm_scene_find(&state->scene, state->scene.focused_id);
+    if (!window) return;
+    wm_ime_finish(state);
+    if (window->owner_pid > 0 && !window->close_requested) {
+        send_pointer(window, 1u);
+        send_pointer(window, 0u);
+    }
+    wm_scene_drop_focus(state);
+}
+
+static bool over_desktop(wm_state_t *state)
+{
+    const int32_t x = (int32_t)state->scene.cursor_x, y = (int32_t)state->scene.cursor_y;
+    wm_hit_zone_t zone = WM_HIT_NONE;
+    return y < wm_taskbar_rect(state).y && !panel_open(state) &&
+           wm_scene_hit_test(state, x, y, &zone) == NULL;
+}
+
+static void close_panels(wm_state_t *state)
+{
+    close_search(state);
+    wm_notification_close_center(state);
+    close_wifi_panel(state);
+    wm_tray_panel_close(state);
+    damage_ui(state);
+}
+
+static bool handle_right_press(wm_state_t *state)
+{
+    const int32_t x = (int32_t)state->scene.cursor_x, y = (int32_t)state->scene.cursor_y;
+    state->input.menu_x = x;
+    state->input.menu_y = y;
+    if (y >= wm_taskbar_rect(state).y) {
+        const wm_taskbar_hit_t hit = wm_taskbar_hit_test(state, x, y);
+        const wm_window_t *owner = hit.kind == WM_TASKBAR_HIT_WINDOW
+                                       ? wm_scene_find(&state->scene, hit.window_id) : NULL;
+        close_panels(state);
+        if (owner) wm_shell_menu_window(state, owner, x, y);
+        else wm_shell_menu_taskbar(state, x, y);
+        return true;
+    }
+    if (state->launcher_open) {
+        const wm_launcher_action_t action = wm_start_menu_hit_test(state, x, y);
+        if (action.kind == WM_LAUNCHER_ACTION_APP &&
+            action.app_index < state->assets.app_count) {
+            wm_shell_menu_app(state, action.app_index, x, y);
+            return true;
+        }
+    }
+    if (panel_open(state)) return true;
+
+    wm_hit_zone_t zone = WM_HIT_NONE;
+    wm_window_t *window = wm_scene_hit_test(state, x, y, &zone);
+    if (!window) {
+        leave_window(state);
+        wm_desktop_open_menu(state, x, y);
+        return true;
+    }
+    wm_desktop_leave(state);
+    wm_window_t *target = wm_scene_input_target(state, window);
+    if (state->scene.focused_id != target->id) {
+        wm_scene_raise(state, target);
+        wm_scene_focus(state, target);
+    }
+    if (target != window) return true;
+    if (zone != WM_HIT_TITLE) return zone != WM_HIT_CONTENT;
+    wm_shell_menu_window(state, window, x, y);
+    return true;
+}
+
+static bool pointer_in_menu(wm_state_t *state, int32_t x, int32_t y, bool left_down,
+                            bool right_down, bool left_up, bool right_up)
+{
+    if (!wm_menu_is_open()) return false;
+    state->scene.cursor_style = WM_CURSOR_DEFAULT;
+    wm_menu_hover(state, x, y);
+    if ((left_down || right_down) && !wm_menu_contains(x, y)) {
+        wm_menu_close(state);
+        return !right_down;
+    }
+    const int32_t dx = x - state->input.menu_x, dy = y - state->input.menu_y;
+    const bool moved = dx * dx + dy * dy > WM_PX(6) * WM_PX(6);
+    if (left_up || (right_up && moved)) wm_menu_release(state, x, y);
+    return true;
+}
+
+static bool pointer_on_desktop(wm_state_t *state, int32_t x, int32_t y, bool held)
+{
+    if (!wm_desktop_grabbed()) return false;
+    if (held) wm_desktop_drag(state, x, y);
+    else wm_desktop_release(state, x, y, over_desktop(state));
+    return true;
+}
+
 static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
 {
     wm_hit_zone_t zone = WM_HIT_NONE;
     wm_window_t *window = wm_scene_hit_test(state,
         (int32_t)state->scene.cursor_x, (int32_t)state->scene.cursor_y, &zone);
     if (!window) {
-        const char *argument = NULL;
-        const char *target = wm_desktop_hit_test(state,
-            (int32_t)state->scene.cursor_x, (int32_t)state->scene.cursor_y,
-            &argument);
-        if (target) {
-            if (argument && argument[0]) (void)process_spawn_with_arg(target, argument);
-            else                         (void)process_spawn(target);
-        }
-        return false;
+        leave_window(state);
+        wm_desktop_press(state, (int32_t)state->scene.cursor_x,
+                         (int32_t)state->scene.cursor_y, now_ms);
+        return true;
     }
+    wm_desktop_leave(state);
 
     wm_window_t *dialog = wm_scene_input_target(state, window);
     if (dialog != window) {
@@ -861,13 +967,13 @@ static bool handle_window_click(wm_state_t *state, uint64_t now_ms)
     wm_scene_raise(state, window);
     wm_scene_focus(state, window);
     if (zone == WM_HIT_CLOSE)    { wm_scene_destroy_window(state, window->id); return false; }
-    if (zone == WM_HIT_MAXIMIZE) { toggle_maximize(state, window); return false; }
+    if (zone == WM_HIT_MAXIMIZE) { wm_arrange_toggle_maximize(state, window); return false; }
     if (zone == WM_HIT_MINIMIZE) { wm_scene_minimize(state, window); return false; }
 
     if (zone == WM_HIT_TITLE && window->parent_id == 0u &&
         state->input.last_title_click_window == window->id &&
         now_ms - state->input.last_title_click_ms <= 350u) {
-        toggle_maximize(state, window);
+        wm_arrange_toggle_maximize(state, window);
         state->input.last_title_click_window = 0u;
         state->input.last_title_click_ms     = 0u;
         return false;
@@ -931,6 +1037,8 @@ static void handle_mouse_event(wm_state_t *state,
     bool left_down   = (buttons & 1u) != 0u && (previous & 1u) == 0u;
     bool left_held   = (buttons & 1u) != 0u;
     bool left_up     = (buttons & 1u) == 0u && (previous & 1u) != 0u;
+    bool right_down  = (buttons & 2u) != 0u && (previous & 2u) == 0u;
+    bool right_up    = (buttons & 2u) == 0u && (previous & 2u) != 0u;
     state->input.previous_buttons = buttons;
     if (buttons == 0u && previous != 0u) state->input.sticky_click = true;
 
@@ -946,6 +1054,9 @@ static void handle_mouse_event(wm_state_t *state,
         wm_screenshot_pointer(state, x, y, left_down, left_up);
         return;
     }
+
+    if (pointer_in_menu(state, x, y, left_down, right_down, left_up, right_up)) return;
+    if (pointer_on_desktop(state, x, y, left_held)) return;
 
     if (state->input.dragging && left_held) {
         extern uint64_t get_uptime_ms(void);
@@ -970,6 +1081,7 @@ static void handle_mouse_event(wm_state_t *state,
 
     update_taskbar_hover(state);
     update_hover(state);
+    wm_desktop_hover(state, x, y, over_desktop(state));
 
     if (event->wheel != 0) {
         int32_t delta_px = -(int32_t)event->wheel * WM_SCROLL_WHEEL_PX;
@@ -987,7 +1099,7 @@ static void handle_mouse_event(wm_state_t *state,
     if (left_up) {
         wm_tray_panel_release(state);
         wm_window_t *window = wm_scene_find(&state->scene, state->input.active_window_id);
-        if (state->input.dragging && window) snap_window(state, window);
+        if (state->input.dragging && window) wm_arrange_after_drag(state, window);
         state->input.dragging        = false;
         state->input.resizing        = false;
         state->input.active_window_id = 0u;
@@ -1011,8 +1123,8 @@ static void handle_mouse_event(wm_state_t *state,
             consumed = handle_window_click(state, get_uptime_ms());
         }
     }
-    if (!consumed && !state->launcher_open && !state->notification_center_open &&
-        !state->wifi_panel.open && state->tray_panel.open == WM_TRAY_PANEL_NONE)
+    if (right_down && !left_held) consumed = handle_right_press(state);
+    if (!consumed && !panel_open(state))
         route_mouse(state, event);
 }
 

@@ -5,6 +5,7 @@
 
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
+#include "../Core/WM_Assets.h"
 #include "../Font/WM_Font.h"
 #include "../SceneGraph/WM_Node.h"
 #include "../../../../Userland/API/Source/Broker.h"
@@ -36,6 +37,7 @@
 #define TB_CLOCK_FONT    (THEME_FONT_SMALL - 1.0f)
 #define TB_SEP_GAP       WM_PX(8)
 #define TB_ICON_SZ       WM_PX(18u)
+#define TB_APP_ICON_SZ   WM_PX(24u)
 #define TB_PAGER_CELL    WM_PX(22)
 #define TB_PAGER_H       WM_PX(18u)
 
@@ -385,6 +387,17 @@ static void draw_battery(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock)
                  TB_CLOCK_FONT, TB_BATTERY_W);
 }
 
+static void draw_running_mark(wm_canvas_t *canvas, wm_rect_t btn, bool active, bool minimized,
+                              const theme_t *th)
+{
+    if (minimized) return;
+    const uint32_t height = WM_PX(3u);
+    const uint32_t width = wm_min_u32(active ? WM_PX(16u) : WM_PX(6u), btn.w);
+    wm_canvas_fill_rounded(canvas,
+        (wm_rect_t){btn.x + (int32_t)(btn.w - width) / 2, btn.y + (int32_t)(btn.h - height) + 1,
+                    width, height}, height / 2u, active ? th->accent : th->text_dim);
+}
+
 static void draw_pager(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock, uint32_t plate)
 {
     const theme_t *th = &state->theme.color;
@@ -403,7 +416,7 @@ static void draw_pager(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t dock, u
         const char number[2] = {(char)('1' + (char)i), '\0'};
         const uint32_t w = wm_font_measure(&state->font, number, TB_CLOCK_FONT);
         wm_font_draw(&state->font, canvas, cell.x + ((int32_t)cell.w - (int32_t)w) / 2,
-                     cell.y + ((int32_t)cell.h - (int32_t)TB_CLOCK_FONT) / 2 - 1, number,
+                     cell.y + ((int32_t)cell.h - (int32_t)TB_CLOCK_FONT) / 2, number,
                      current ? th->text : th->text_dim, TB_CLOCK_FONT, cell.w);
     }
 }
@@ -455,24 +468,21 @@ void wm_taskbar_draw(wm_state_t *state, wm_canvas_t *canvas)
         uint32_t gap = btn_w > (uint32_t)TB_BTN_GAP * 2u ? (uint32_t)TB_BTN_GAP : 0u;
         wm_rect_t btn = {btn_x, dock.y + pad, btn_w - gap, square};
         bool hover = cursor_in(state, btn);
-        uint32_t radius = destination_radius(state, btn);
-
         bool active = wm_scene_group_has_focus(state, win);
         draw_destination(state, canvas, btn, plate, active, hover);
 
-        if (win->minimized && !active)
-            wm_canvas_stroke_rounded(canvas, btn, radius, 1u, th->border);
 
         uint32_t on_container = active ? th->text
                                        : th->text_dim;
 
         if (btn.w >= TB_ICON_SZ) {
-            uint32_t isz = TB_ICON_SZ;
+            uint32_t isz = wm_min_u32(TB_APP_ICON_SZ, wm_min_u32(btn.w, btn.h));
             int32_t ix = btn.x + (int32_t)(btn.w - isz) / 2;
             int32_t iy = btn.y + (int32_t)(btn.h - isz) / 2;
-            wm_icon_draw(canvas, (wm_rect_t){ix, iy, isz, isz},
-                         WM_ICON_DOC, on_container);
+            wm_icon_draw_app(canvas, (wm_rect_t){ix, iy, isz, isz},
+                             wm_assets_window_app(&state->assets, win), on_container, 255u);
         }
+        draw_running_mark(canvas, btn, active, win->minimized, th);
         btn_x += (int32_t)btn_w;
         ++drawn;
     }

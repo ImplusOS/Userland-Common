@@ -306,7 +306,7 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
     uint32_t container = th->surface;
 
     wm_canvas_popup_surface(canvas, menu, radius, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u,
+                            THEME_SHADOW, 255u,
                             th->border, container);
 
     uint32_t sep_y = sm_header_height();
@@ -374,7 +374,7 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
             bool pointed = state->launcher_hover_index == (int32_t)app_index;
             bool selected = state->launcher_hover_index < 0 &&
                 state->launcher_selected_index == (int32_t)app_index;
-            uint32_t row_radius = wm_pill_radius(card.w, card.h);
+            uint32_t row_radius = THEME_RADIUS;
             uint32_t row_container = container;
             uint32_t on_row = th->text;
             uint32_t on_row_dim = th->text_dim;
@@ -497,9 +497,9 @@ list_done:
         for (uint32_t i = 0u; i < SM_SESSION_BUTTON_COUNT; ++i) {
             const wm_rect_t b = sm_session_button_rect(menu, i);
             const bool off = SM_SESSION_BUTTONS[i].action == WM_LAUNCHER_ACTION_SHUTDOWN;
-            if (off) wm_canvas_fill_rounded(canvas, b, wm_pill_radius(b.w, b.h), th->danger);
+            if (off) wm_canvas_fill_rounded(canvas, b, wm_pill_radius(b.w, b.h), th->accent);
             wm_icon_draw(canvas, (wm_rect_t){b.x + WM_PX(10), b.y + WM_PX(10), WM_PX(20u), WM_PX(20u)},
-                         SM_SESSION_BUTTONS[i].icon, off ? th->on_danger : th->text_dim);
+                         SM_SESSION_BUTTONS[i].icon, off ? th->on_accent : th->text_dim);
         }
     }
 }

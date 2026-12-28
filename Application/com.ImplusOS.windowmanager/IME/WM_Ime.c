@@ -5,6 +5,7 @@
 #include "../Compositor/WM_Raster.h"
 #include "../Font/WM_Font.h"
 #include "../SceneGraph/WM_Node.h"
+#include "../UI/WM_Desktop.h"
 #include "../UI/WM_Notification.h"
 #include "../UI/WM_Taskbar.h"
 #include "../../../../Userland/API/Source/Process.h"
@@ -64,8 +65,17 @@ static wm_window_t *target_window(wm_state_t *state)
                ? window : NULL;
 }
 
+static bool to_desktop(const wm_state_t *state)
+{
+    return state->ime.window_id == 0u && wm_desktop_editing();
+}
+
 static void send_text(wm_state_t *state, const char *text)
 {
+    if (to_desktop(state)) {
+        wm_desktop_insert_text(state, text);
+        return;
+    }
     const wm_window_t *window = target_window(state);
     if (window == NULL) return;
     uint32_t left = (uint32_t)strlen(text);
@@ -87,6 +97,11 @@ static void send_text(wm_state_t *state, const char *text)
 
 static void send_key(wm_state_t *state, input_keyboard_event_t event)
 {
+    if (to_desktop(state)) {
+        event.pressed = 1u;
+        (void)wm_desktop_key(state, &event);
+        return;
+    }
     const wm_window_t *window = target_window(state);
     if (window == NULL) return;
     wm_ime_key_t message;
@@ -107,7 +122,12 @@ static wm_rect_t place_popup(wm_state_t *state, uint32_t width, uint32_t height)
     int32_t x = PAD_X;
     int32_t top = 0;
     int32_t bottom = wm_taskbar_rect(state).y - (int32_t)height - PAD_X;
-    if (window != NULL) {
+    if (to_desktop(state)) {
+        const wm_rect_t caret = wm_desktop_caret(state);
+        x = caret.x - PAD_X;
+        top = caret.y;
+        bottom = top + (int32_t)caret.h + WM_PX(10);
+    } else if (window != NULL) {
         const int32_t title = window->is_system ? 0 : (int32_t)state->theme.title_height;
         if (state->ime.caret_window == window->id) {
             x = window->frame.x + state->ime.caret.x - PAD_X;
@@ -211,7 +231,7 @@ bool wm_ime_filter_key(wm_state_t *state, const input_keyboard_event_t *event)
     if (ime->pending_count == WM_IME_PENDING_MAX) return true;
     if (!composing(ime) && ime->pending_count == 0u) {
         ime->window_id = state->scene.focused_id;
-        if (target_window(state) == NULL) return false;
+        if (target_window(state) == NULL && !to_desktop(state)) return false;
     }
 
     wm_ime_key_t message;
@@ -353,7 +373,7 @@ bool wm_ime_poll(wm_state_t *state, uint64_t now_ms)
 static void draw_text(wm_state_t *state, wm_canvas_t *canvas, int32_t x, int32_t line,
                       const char *text, uint32_t color, float size)
 {
-    wm_font_draw(&state->font, canvas, x, line + ((int32_t)LINE_H - (int32_t)size) / 2 - 1,
+    wm_font_draw(&state->font, canvas, x, line + ((int32_t)LINE_H - (int32_t)size) / 2,
                  text, color, size, 0xFFFFu);
 }
 
@@ -366,7 +386,7 @@ void wm_ime_draw(wm_state_t *state, wm_canvas_t *canvas)
     if (!wm_rect_intersects(halo, canvas->clip)) return;
     const theme_t *th = &state->theme.color;
     wm_canvas_popup_surface(canvas, box, THEME_RADIUS_SMALL, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u, th->border, th->surface);
+                            THEME_SHADOW, 255u, th->border, th->surface);
     int32_t x = box.x + PAD_X;
     int32_t line = box.y + PAD_Y;
     for (uint32_t i = 0u; i < ime->preedit_count; ++i) {

@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "File.h"
+#include "FileKind.h"
 #include "Process.h"
 
 #define PATH_MAX 512
@@ -11,20 +12,6 @@
 static const char *FILE_MANAGER =
     "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF";
 static const char *WINE = "/Userland/Wine/Wine.ELF";
-
-static bool ends_with_ci(const char *text, const char *suffix)
-{
-    size_t n = strlen(text), m = strlen(suffix);
-    if (n < m) return false;
-    text += n - m;
-    for (size_t i = 0; i < m; ++i) {
-        char a = text[i], b = suffix[i];
-        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-        if (a != b) return false;
-    }
-    return true;
-}
 
 static bool has_space(const char *s)
 {
@@ -87,17 +74,12 @@ void _start(void)
     }
 
     int32_t pid;
-    if (st.is_dir) {
-        pid = process_spawn_with_arg(FILE_MANAGER, path);
-    } else if (ends_with_ci(path, ".exe") || ends_with_ci(path, ".com")) {
-        pid = run_wine(NULL, path);
-    } else if (ends_with_ci(path, ".msi")) {
-        pid = run_wine("msiexec.exe /i", path);
-    } else if (ends_with_ci(path, ".bat") || ends_with_ci(path, ".cmd")) {
-        pid = run_wine("cmd.exe /c", path);
-    } else {
-
-        pid = process_spawn_with_arg(FILE_MANAGER, path);
+    switch (file_kind_of(path, st.is_dir != 0u)) {
+    case FILE_KIND_WIN_EXE:    pid = run_wine(NULL, path); break;
+    case FILE_KIND_WIN_MSI:    pid = run_wine("msiexec.exe /i", path); break;
+    case FILE_KIND_WIN_BATCH:  pid = run_wine("cmd.exe /c", path); break;
+    case FILE_KIND_NATIVE_APP: pid = process_spawn(path); break;
+    default:                   pid = process_spawn_with_arg(FILE_MANAGER, path); break;
     }
 
     process_exit(pid >= 0 ? 0 : 3);

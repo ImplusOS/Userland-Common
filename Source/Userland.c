@@ -176,7 +176,6 @@ static int load_font(const char *path) {
 
 static int load_default_font(void) {
     static const char *const paths[] = {
-        "/Userland/com.ImplusOS.windowmanager/Resource/Fonts/NotoSansJP-Regular.ttf",
         "/BootManager/Resource/Fonts/NotoSansJP-Regular.ttf",
     };
 

@@ -22,7 +22,7 @@ CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-builtin \
 LDFLAGS := -T ../../Source/Userland.ld -e _start -nostdlib --build-id=none
 
 RESOURCE_DIR := Resource
-JP_FONT_SRC := ../../../BootManager/Source/Resource/Fonts/NotoSansJP-Regular.ttf
+JP_FONT_SRC := ../com.ImplusOS.windowmanager/Resource/Fonts/NotoSansJP-Variable.ttf
 
 FIREFOX_VERSION ?= 160.0.1
 FIREFOX_LOCALE  ?= ja

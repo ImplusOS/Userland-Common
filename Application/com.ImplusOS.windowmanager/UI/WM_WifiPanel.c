@@ -179,8 +179,8 @@ static void draw_header(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t panel)
                  connected ? th->text : th->text_dim);
 
     uint32_t text_max = panel.w > WM_PX(140u) ? panel.w - WM_PX(140u) : 0u;
-    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
-                 "Wi-Fi", th->text, THEME_FONT_LARGE, text_max);
+    wm_font_draw_weight(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
+                 "Wi-Fi", th->text, THEME_FONT_LARGE, text_max, TEXT_WEIGHT_SEMIBOLD);
 
     char buf[64];
     const char *line = status_line(state, buf, sizeof(buf));
@@ -289,8 +289,8 @@ static void draw_password_view(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t
                  TR("戻る"), th->text_dim, THEME_FONT_BODY,
                  back.w > WM_PX(26u) ? back.w - WM_PX(26u) : 0u);
 
-    wm_font_draw(&state->font, canvas, body.x, body.y + WM_PX(32),
-                 r->ssid, th->text, THEME_FONT_LARGE, body.w);
+    wm_font_draw_weight(&state->font, canvas, body.x, body.y + WM_PX(32),
+                 r->ssid, th->text, THEME_FONT_LARGE, body.w, TEXT_WEIGHT_SEMIBOLD);
 
     wm_rect_t field = pw_field_rect(body);
     wm_canvas_fill_shape(canvas, field,
@@ -365,7 +365,7 @@ static void draw_panel(wm_state_t *state, wm_canvas_t *canvas)
     uint32_t container = th->surface;
 
     wm_canvas_popup_surface(canvas, panel, radius, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u,
+                            THEME_SHADOW, 255u,
                             th->border, container);
 
     draw_header(state, canvas, panel);

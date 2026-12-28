@@ -85,121 +85,16 @@ bool fm_ends_with_ci(const char *text, const char *suffix)
     return strcasecmp(text + n - m, suffix) == 0;
 }
 
-typedef struct { const char *ext; fm_kind_t kind; const char *label; } ext_info_t;
-
-static const ext_info_t k_ext[] = {
-    { ".txt",  KIND_TEXT, "テキスト ドキュメント" },
-    { ".md",   KIND_TEXT, "Markdown ドキュメント" },
-    { ".log",  KIND_TEXT, "テキスト ドキュメント (ログ)" },
-    { ".c",    KIND_TEXT, "C ソース ファイル" },
-    { ".h",    KIND_TEXT, "C ヘッダー ファイル" },
-    { ".cpp",  KIND_TEXT, "C++ ソース ファイル" },
-    { ".cc",   KIND_TEXT, "C++ ソース ファイル" },
-    { ".hpp",  KIND_TEXT, "C++ ヘッダー ファイル" },
-    { ".py",   KIND_TEXT, "Python ファイル" },
-    { ".sh",   KIND_TEXT, "シェル スクリプト" },
-    { ".js",   KIND_TEXT, "JavaScript ファイル" },
-    { ".json", KIND_TEXT, "JSON ファイル" },
-    { ".xml",  KIND_TEXT, "XML ドキュメント" },
-    { ".html", KIND_TEXT, "HTML ドキュメント" },
-    { ".htm",  KIND_TEXT, "HTML ドキュメント" },
-    { ".css",  KIND_TEXT, "CSS ファイル" },
-    { ".csv",  KIND_TEXT, "CSV ファイル" },
-    { ".ini",  KIND_TEXT, "構成設定" },
-    { ".cfg",  KIND_TEXT, "構成設定" },
-    { ".conf", KIND_TEXT, "構成設定" },
-    { ".yml",  KIND_TEXT, "YAML ファイル" },
-    { ".yaml", KIND_TEXT, "YAML ファイル" },
-    { ".list", KIND_TEXT, "テキスト ドキュメント" },
-    { ".theme",KIND_TEXT, "テーマ ファイル" },
-    { ".patch",KIND_TEXT, "パッチ ファイル" },
-    { ".reg",  KIND_TEXT, "レジストリ エントリ" },
-    { ".env",  KIND_TEXT, "環境設定ファイル" },
-    { ".desktop", KIND_DESKTOP, "デスクトップ エントリ" },
-    { ".png",  KIND_IMAGE, "PNG ファイル" },
-    { ".jpg",  KIND_IMAGE, "JPEG ファイル" },
-    { ".jpeg", KIND_IMAGE, "JPEG ファイル" },
-    { ".bmp",  KIND_IMAGE, "ビットマップ イメージ" },
-    { ".gif",  KIND_IMAGE, "GIF ファイル" },
-    { ".tga",  KIND_IMAGE, "TGA ファイル" },
-    { ".ico",  KIND_IMAGE, "アイコン" },
-    { ".svg",  KIND_IMAGE, "SVG ドキュメント" },
-    { ".webp", KIND_IMAGE, "WebP ファイル" },
-    { ".exe",  KIND_WIN_EXE, "アプリケーション" },
-    { ".com",  KIND_WIN_EXE, "MS-DOS アプリケーション" },
-    { ".scr",  KIND_WIN_EXE, "スクリーン セーバー" },
-    { ".msi",  KIND_WIN_MSI, "Windows インストーラー パッケージ" },
-    { ".bat",  KIND_WIN_BATCH, "Windows バッチ ファイル" },
-    { ".cmd",  KIND_WIN_BATCH, "Windows コマンド スクリプト" },
-    { ".dll",  KIND_FILE, "アプリケーション拡張" },
-    { ".sys",  KIND_FILE, "システム ファイル" },
-    { ".lnk",  KIND_FILE, "ショートカット" },
-    { ".ELF",  KIND_NATIVE_APP, "ImplusOS アプリケーション" },
-    { ".so",   KIND_FILE, "共有ライブラリ" },
-    { ".zip",  KIND_ARCHIVE, "圧縮 (zip 形式) フォルダー" },
-    { ".7z",   KIND_ARCHIVE, "7Z ファイル" },
-    { ".rar",  KIND_ARCHIVE, "RAR ファイル" },
-    { ".tar",  KIND_ARCHIVE, "TAR アーカイブ" },
-    { ".gz",   KIND_ARCHIVE, "GZ 圧縮ファイル" },
-    { ".xz",   KIND_ARCHIVE, "XZ 圧縮ファイル" },
-    { ".bz2",  KIND_ARCHIVE, "BZ2 圧縮ファイル" },
-    { ".zst",  KIND_ARCHIVE, "Zstandard 圧縮ファイル" },
-    { ".deb",  KIND_ARCHIVE, "Debian パッケージ" },
-    { ".iso",  KIND_ARCHIVE, "ディスク イメージ ファイル" },
-    { ".img",  KIND_ARCHIVE, "ディスク イメージ ファイル" },
-    { ".cab",  KIND_ARCHIVE, "キャビネット ファイル" },
-    { ".mp3",  KIND_AUDIO, "MP3 形式サウンド" },
-    { ".wav",  KIND_AUDIO, "WAV 形式サウンド" },
-    { ".ogg",  KIND_AUDIO, "OGG 形式サウンド" },
-    { ".flac", KIND_AUDIO, "FLAC 形式サウンド" },
-    { ".mp4",  KIND_VIDEO, "MP4 ビデオ" },
-    { ".webm", KIND_VIDEO, "WebM ビデオ" },
-    { ".mkv",  KIND_VIDEO, "MKV ビデオ" },
-    { ".pdf",  KIND_DOCUMENT, "PDF ドキュメント" },
-    { ".doc",  KIND_DOCUMENT, "Word 97-2003 文書" },
-    { ".docx", KIND_DOCUMENT, "Word 文書" },
-    { ".xls",  KIND_DOCUMENT, "Excel 97-2003 ワークシート" },
-    { ".xlsx", KIND_DOCUMENT, "Excel ワークシート" },
-    { ".ppt",  KIND_DOCUMENT, "PowerPoint 97-2003 プレゼンテーション" },
-    { ".pptx", KIND_DOCUMENT, "PowerPoint プレゼンテーション" },
-    { ".ttf",  KIND_FILE, "TrueType フォント ファイル" },
-    { ".otf",  KIND_FILE, "OpenType フォント ファイル" },
-    { ".crdownload", KIND_FILE, "Chromium系ブラウザ ダウンロード中のファイル" },
-    { ".part", KIND_FILE, "ダウンロード中のファイル" },
-};
-
-static const ext_info_t *ext_lookup(const char *name)
-{
-    const char *dot = strrchr(name, '.');
-    if (dot == NULL || dot == name) return NULL;
-    for (size_t i = 0; i < sizeof(k_ext) / sizeof(k_ext[0]); ++i) {
-
-        if (strcmp(k_ext[i].ext, ".ELF") == 0) {
-            if (strcmp(dot, ".ELF") == 0) return &k_ext[i];
-            continue;
-        }
-        if (strcasecmp(dot, k_ext[i].ext) == 0) return &k_ext[i];
-    }
-    return NULL;
-}
-
-fm_kind_t fm_kind_of(const char *name, bool is_dir)
-{
-    if (is_dir) return KIND_FOLDER;
-    const ext_info_t *x = ext_lookup(name);
-    return x ? x->kind : KIND_FILE;
-}
-
 const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap)
 {
     if (e->is_dir) return e->is_link ? TR("ファイル フォルダー (リンク)") : TR("ファイル フォルダー");
-    const ext_info_t *x = ext_lookup(e->name);
-    if (x) {
+    const char *known = file_kind_name(e->name);
+    if (known) {
         if (e->is_link) {
-            snprintf(buf, cap, TR("%s (リンク)"), TR(x->label));
+            snprintf(buf, cap, TR("%s (リンク)"), TR(known));
             return buf;
         }
-        return TR(x->label);
+        return TR(known);
     }
     const char *dot = strrchr(e->name, '.');
     if (dot && dot != e->name && dot[1] && strlen(dot) <= 12) {
@@ -217,39 +112,29 @@ const char *fm_kind_label(const fm_entry_t *e, char *buf, size_t cap)
     return e->is_link ? TR("ショートカット") : TR("ファイル");
 }
 
-ui_icon_t fm_kind_icon(fm_kind_t kind)
+ui_icon_t fm_kind_icon(file_kind_t kind)
 {
     switch (kind) {
-    case KIND_FOLDER:     return UI_ICON_FOLDER;
-    case KIND_TEXT:       return UI_ICON_FILE;
-    case KIND_DESKTOP:    return UI_ICON_OPEN_EXTERNAL;
-    case KIND_IMAGE:      return UI_ICON_IMAGE;
-    case KIND_WIN_EXE:
-    case KIND_WIN_MSI:    return UI_ICON_PROGRAM;
-    case KIND_WIN_BATCH:  return UI_ICON_TERMINAL;
-    case KIND_NATIVE_APP: return UI_ICON_APPS;
-    case KIND_ARCHIVE:    return UI_ICON_ARCHIVE;
-    case KIND_AUDIO:
-    case KIND_VIDEO:
-    case KIND_DOCUMENT:
-    case KIND_FILE:
+    case FILE_KIND_FOLDER:     return UI_ICON_FOLDER;
+    case FILE_KIND_TEXT:       return UI_ICON_FILE;
+    case FILE_KIND_DESKTOP:    return UI_ICON_OPEN_EXTERNAL;
+    case FILE_KIND_IMAGE:      return UI_ICON_IMAGE;
+    case FILE_KIND_WIN_EXE:
+    case FILE_KIND_WIN_MSI:    return UI_ICON_PROGRAM;
+    case FILE_KIND_WIN_BATCH:  return UI_ICON_TERMINAL;
+    case FILE_KIND_NATIVE_APP: return UI_ICON_APPS;
+    case FILE_KIND_ARCHIVE:    return UI_ICON_ARCHIVE;
+    case FILE_KIND_AUDIO:
+    case FILE_KIND_VIDEO:
+    case FILE_KIND_DOCUMENT:
+    case FILE_KIND_FILE:
     default:              return UI_ICON_FILE;
     }
 }
 
-uint32_t fm_kind_color(fm_kind_t kind)
+uint32_t fm_kind_color(file_kind_t kind)
 {
-    switch (kind) {
-    case KIND_FOLDER:     return 0xFFE8B23Fu;
-    case KIND_IMAGE:      return 0xFF3FA66Bu;
-    case KIND_WIN_EXE:
-    case KIND_WIN_MSI:    return 0xFF2F7DD1u;
-    case KIND_WIN_BATCH:  return 0xFF5B6B7Cu;
-    case KIND_NATIVE_APP: return 0xFF7A5BC7u;
-    case KIND_ARCHIVE:    return 0xFFC98A1Au;
-    case KIND_DESKTOP:    return 0xFF2F7DD1u;
-    default:              return fm_theme()->text_dim;
-    }
+    return file_kind_color(kind, fm_theme()->text_dim);
 }
 
 void fm_format_size(uint64_t bytes, char *out, size_t cap)
@@ -368,7 +253,7 @@ static bool read_listing(const char *path, listing_t *l)
         e->is_dir = de.is_dir ? 1u : 0u;
         e->size = e->is_dir ? 0u : de.size;
         e->hidden = de.name[0] == '.';
-        e->kind = (uint8_t)fm_kind_of(e->name, e->is_dir);
+        e->kind = (uint8_t)file_kind_of(e->name, e->is_dir);
         l->hash = hash_step(l->hash, e->name, strlen(e->name) + 1);
         l->hash = hash_step(l->hash, &e->size, sizeof(e->size));
         l->hash = hash_step(l->hash, &e->is_dir, 1);
@@ -577,7 +462,7 @@ bool fm_add_deep(const char *relative, const file_dirent_t *found)
     e->is_dir = found->is_dir ? 1u : 0u;
     e->size = e->is_dir ? 0u : found->size;
     e->hidden = found->name[0] == '.';
-    e->kind = (uint8_t)fm_kind_of(found->name, e->is_dir);
+    e->kind = (uint8_t)file_kind_of(found->name, e->is_dir);
     e->deep = 1u;
     fill_info(g.cwd, e);
     return true;

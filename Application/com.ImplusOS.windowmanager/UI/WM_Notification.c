@@ -224,7 +224,7 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
     if (!wm_rect_intersects(halo, canvas->clip)) return;
 
     wm_canvas_popup_surface(canvas, card, radius, WM_SHADOW_CARD,
-                            color_alpha(0xFF000000u, 22u), opacity,
+                            THEME_SHADOW, opacity,
                             apply_opacity(th->border, opacity),
                             apply_opacity(container, opacity));
 
@@ -240,9 +240,9 @@ static void draw_notification_card(wm_state_t *state, wm_canvas_t *canvas,
 
     int32_t text_x = card.x + WM_PX(66);
     uint32_t text_max = card.w > WM_PX(82u) ? card.w - WM_PX(82u) : 0u;
-    wm_font_draw(&state->font, canvas, text_x, card.y + WM_PX(18),
+    wm_font_draw_weight(&state->font, canvas, text_x, card.y + WM_PX(18),
                  title, apply_opacity(th->text, opacity),
-                 THEME_FONT_BODY, text_max);
+                 THEME_FONT_BODY, text_max, TEXT_WEIGHT_MEDIUM);
     wm_font_draw(&state->font, canvas, text_x,
                  card.y + WM_PX(18) + (int32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(6),
                  message, apply_opacity(th->text_dim, opacity),
@@ -314,7 +314,7 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
     uint32_t container = th->surface;
 
     wm_canvas_popup_surface(canvas, panel, radius, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u,
+                            THEME_SHADOW, 255u,
                             th->border, container);
 
     wm_rect_t badge = {panel.x + WM_PX(20), panel.y + WM_PX(18), WM_PX(40u), WM_PX(40u)};
@@ -325,8 +325,8 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
                  WM_ICON_NOTIFICATIONS, th->text);
 
     uint32_t header_max = panel.w > WM_PX(96u) ? panel.w - WM_PX(96u) : 0u;
-    wm_font_draw(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
-                 TR("通知"), th->text, THEME_FONT_TITLE, header_max);
+    wm_font_draw_weight(&state->font, canvas, panel.x + WM_PX(72), panel.y + WM_PX(18),
+                 TR("通知"), th->text, THEME_FONT_TITLE, header_max, TEXT_WEIGHT_SEMIBOLD);
     char count_text[32];
     snprintf(count_text, sizeof(count_text), TR("%u 件"),
              state->notification_history_count);
@@ -370,9 +370,9 @@ static void draw_center(wm_state_t *state, wm_canvas_t *canvas)
                     (wm_rect_t){dot.x + WM_PX(8), dot.y + WM_PX(8), WM_PX(16u), WM_PX(16u)},
                     WM_ICON_NOTIFICATIONS, th->text);
                 uint32_t item_max = card.w > WM_PX(72u) ? card.w - WM_PX(72u) : 0u;
-                wm_font_draw(&state->font, canvas, card.x + WM_PX(56), card.y + WM_PX(14),
+                wm_font_draw_weight(&state->font, canvas, card.x + WM_PX(56), card.y + WM_PX(14),
                              item->title, th->text, THEME_FONT_BODY,
-                             item_max);
+                             item_max, TEXT_WEIGHT_MEDIUM);
                 wm_font_draw(&state->font, canvas, card.x + WM_PX(56),
                              card.y + WM_PX(14) + (int32_t)(THEME_FONT_BODY + 0.5f) + WM_PX(6),
                              item->message, th->text_dim,

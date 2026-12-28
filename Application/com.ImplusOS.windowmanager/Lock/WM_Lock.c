@@ -239,12 +239,12 @@ bool wm_lock_poll(wm_state_t *state, uint64_t now_ms)
 }
 
 static void centered(wm_state_t *state, wm_canvas_t *canvas, int32_t y,
-                     const char *text, float size, uint32_t color)
+                     const char *text, float size, uint32_t color, uint32_t weight)
 {
     const uint32_t w = canvas->width;
-    const uint32_t tw = wm_font_measure(&state->font, text, size);
-    wm_font_draw(&state->font, canvas, ((int32_t)w - (int32_t)tw) / 2, y, text,
-                 color, size, tw + WM_PX(8u));
+    const uint32_t tw = wm_font_measure_weight(&state->font, text, size, weight);
+    wm_font_draw_weight(&state->font, canvas, ((int32_t)w - (int32_t)tw) / 2, y, text,
+                        color, size, tw + WM_PX(8u), weight);
 }
 
 void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
@@ -264,15 +264,16 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
         memcpy(clock, state->clock_text + 11, 5u);
     }
     const int32_t top = clock_top(state);
-    centered(state, canvas, top, clock, TIME_FONT, 0xFFFFFFFFu);
-    centered(state, canvas, top + WM_PX(96), date, THEME_FONT_TITLE, 0xFFFFFFFFu);
+    centered(state, canvas, top, clock, TIME_FONT, 0xFFFFFFFFu, TEXT_WEIGHT_LIGHT);
+    centered(state, canvas, top + WM_PX(96), date, THEME_FONT_TITLE, 0xFFFFFFFFu, TEXT_WEIGHT_REGULAR);
 
     const wm_rect_t field = field_rect(state);
     const wm_rect_t avatar = avatar_rect(state);
     wm_canvas_fill_rounded(canvas, avatar, AVATAR / 2u, th->accent);
     wm_icon_draw(canvas, (wm_rect_t){avatar.x + WM_PX(16), avatar.y + WM_PX(16), AVATAR - WM_PX(32u),
                                      AVATAR - WM_PX(32u)}, WM_ICON_PERSON, th->on_accent);
-    centered(state, canvas, field.y - WM_PX(38), lock->user, THEME_FONT_LARGE, 0xFFFFFFFFu);
+    centered(state, canvas, field.y - WM_PX(38), lock->user, THEME_FONT_LARGE, 0xFFFFFFFFu,
+             TEXT_WEIGHT_SEMIBOLD);
 
     wm_canvas_fill_bordered(canvas, field, THEME_RADIUS, th->accent, th->surface);
     if (lock->length == 0u) {
@@ -289,7 +290,7 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
     }
     if (lock->message[0] != '\0') {
         centered(state, canvas, field.y + (int32_t)field.h + WM_PX(14), lock->message,
-                 THEME_FONT_BODY, 0xFFFFFFFFu);
+                 THEME_FONT_BODY, 0xFFFFFFFFu, TEXT_WEIGHT_REGULAR);
     }
 
     const wm_rect_t other = switch_rect(state);

@@ -18,7 +18,7 @@ APP_OBJS += $(WM_OBJS)
 
 include ../../Source/AppCommon.mk
 
-OBJS := $(APP_OBJS) $(COMMON_OBJS)
+OBJS := $(APP_OBJS) $(TEXT_OBJS) $(COMMON_OBJS)
 
 CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-builtin \
           $(ARCH_CFLAGS) -nostdlib -nostartfiles -nodefaultlibs \

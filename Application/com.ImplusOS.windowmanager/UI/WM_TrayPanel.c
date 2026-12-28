@@ -175,12 +175,12 @@ void wm_tray_panel_draw(wm_state_t *state, wm_canvas_t *canvas)
     const theme_t *th = &state->theme.color;
     const wm_rect_t clip = wm_panel_begin_clip(state, canvas, &state->tray_anim);
     wm_canvas_popup_surface(canvas, panel, THEME_RADIUS_LARGE, WM_SHADOW_POPUP,
-                            color_alpha(0xFF000000u, 22u), 255u, th->border,
+                            THEME_SHADOW, 255u, th->border,
                             th->surface);
     const bool input = state->tray_panel.shown == WM_TRAY_PANEL_INPUT;
-    wm_font_draw(&state->font, canvas, panel.x + PANEL_PAD, panel.y + WM_PX(14),
+    wm_font_draw_weight(&state->font, canvas, panel.x + PANEL_PAD, panel.y + WM_PX(14),
                  input ? TR("入力") : TR("音量"), th->text, THEME_FONT_LARGE,
-                 panel.w - (uint32_t)PANEL_PAD * 2u);
+                 panel.w - (uint32_t)PANEL_PAD * 2u, TEXT_WEIGHT_SEMIBOLD);
     if (input) {
         draw_input(state, canvas, panel);
     } else {

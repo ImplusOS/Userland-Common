@@ -58,11 +58,11 @@ static struct {
 } g;
 
 static const ui_icon_t k_icons[PAGE_COUNT] = {
-    [PAGE_DISPLAY] = UI_ICON_COMPUTER, [PAGE_LOOK] = UI_ICON_IMAGE,
-    [PAGE_SOUND] = UI_ICON_APPS,       [PAGE_INPUT] = UI_ICON_EDIT,
-    [PAGE_TIME] = UI_ICON_REFRESH,     [PAGE_ACCOUNTS] = UI_ICON_HOME,
-    [PAGE_NETWORK] = UI_ICON_LINK,   [PAGE_STORAGE] = UI_ICON_DRIVE,
-    [PAGE_ACCESS] = UI_ICON_SEARCH,  [PAGE_POWER] = UI_ICON_POWER,
+    [PAGE_DISPLAY] = UI_ICON_COMPUTER, [PAGE_LOOK] = UI_ICON_LOOK,
+    [PAGE_SOUND] = UI_ICON_SOUND,      [PAGE_INPUT] = UI_ICON_KEYBOARD,
+    [PAGE_TIME] = UI_ICON_CLOCK,       [PAGE_ACCOUNTS] = UI_ICON_PERSON,
+    [PAGE_NETWORK] = UI_ICON_GLOBE,    [PAGE_STORAGE] = UI_ICON_DRIVE,
+    [PAGE_ACCESS] = UI_ICON_ACCESS,    [PAGE_POWER] = UI_ICON_POWER,
     [PAGE_ABOUT] = UI_ICON_INFO,
 };
 
@@ -109,7 +109,7 @@ static void add_hot(hot_t hot)
 static void label_at(int32_t x, int32_t y, int32_t h, const char *text, float size,
                      uint32_t color, int32_t width)
 {
-    ui_draw_text(g.canvas, x, y + (h - (int32_t)size) / 2 - 2, text, size, color, width);
+    ui_draw_label(g.canvas, x, y, h, text, size, color, width, TEXT_WEIGHT_REGULAR);
 }
 
 static int32_t next_row(int32_t height)
@@ -123,11 +123,11 @@ static void labels(int32_t y, const char *label, const char *detail, int32_t wid
 {
     const theme_t *t = theme_now();
     if (detail == NULL || detail[0] == '\0') {
-        label_at(g.left + 16, y, ROW_HEIGHT, label, THEME_FONT_BODY, t->text, width);
+        label_at(g.left + 16, y, ROW_HEIGHT - 4, label, THEME_FONT_BODY, t->text, width);
         return;
     }
-    ui_draw_text(g.canvas, g.left + 16, y + 6, label, THEME_FONT_BODY, t->text, width);
-    ui_draw_text(g.canvas, g.left + 16, y + 26, detail, THEME_FONT_SMALL, t->text_dim, width);
+    ui_draw_text(g.canvas, g.left + 16, y + 7, label, THEME_FONT_BODY, t->text, width);
+    ui_draw_text(g.canvas, g.left + 16, y + 27, detail, THEME_FONT_SMALL, t->text_dim, width);
 }
 
 static void row_back(int32_t y, bool hover)
@@ -140,7 +140,8 @@ static void row_back(int32_t y, bool hover)
 void row_heading(const char *text)
 {
     const int32_t y = next_row(40);
-    ui_draw_text(g.canvas, g.left, y + 14, text, THEME_FONT_BODY, theme_now()->text_dim, g.width);
+    ui_draw_text_weight(g.canvas, g.left, y + 16, text, THEME_FONT_BODY, theme_now()->text,
+                        g.width, TEXT_WEIGHT_SEMIBOLD);
 }
 
 void row_note(const char *text, bool error)
@@ -156,7 +157,7 @@ void row_text(const char *label, const char *value)
     const int32_t y = next_row(ROW_HEIGHT);
     row_back(y, false);
     labels(y, label, NULL, g.width / 3);
-    label_at(g.left + g.width / 3, y, ROW_HEIGHT, value, THEME_FONT_BODY,
+    label_at(g.left + g.width / 3, y, ROW_HEIGHT - 4, value, THEME_FONT_BODY,
              theme_now()->text_dim, g.width * 2 / 3 - 16);
 }
 
@@ -193,20 +194,16 @@ void row_choice(const char *label, const char *detail, bool chosen,
 void row_actions(const char *label, const char *detail, const row_action_t *actions,
                  uint32_t count, int32_t index)
 {
-    const theme_t *t = theme_now();
     const int32_t y = next_row(ROW_HEIGHT);
     const int32_t h = ROW_HEIGHT - 4;
     row_back(y, false);
     int32_t right = g.left + g.width - 12;
     for (uint32_t i = count; i-- > 0u;) {
-        const int32_t text = ui_text_width(actions[i].button, THEME_FONT_BODY);
-        const int32_t w = text + 32 > BUTTON_MIN_W ? text + 32 : BUTTON_MIN_W;
+        const int32_t needed = ui_button_width(actions[i].button, UI_ICON_NONE);
+        const int32_t w = needed > BUTTON_MIN_W ? needed : BUTTON_MIN_W;
         const int32_t x = right - w;
-        ui_draw_round(g.canvas, x, y + 6, w, h - 12, THEME_RADIUS,
-                      pointed(x, y + 6, w, h - 12)
-                          ? color_mix(t->accent, t->on_accent, THEME_HOVER_PCT) : t->accent);
-        label_at(x + (w - text) / 2, y + 6, h - 12, actions[i].button, THEME_FONT_BODY,
-                 t->on_accent, w);
+        ui_draw_button(g.canvas, x, y + 6, w, h - 12, actions[i].button, UI_ICON_NONE,
+                       UI_BUTTON_SOFT, true, pointed(x, y + 6, w, h - 12));
         add_hot((hot_t){x, y + 6, w, h - 12, HOT_CLICK, actions[i].action, index, NULL});
         right = x - 8;
     }
@@ -248,9 +245,7 @@ void row_field(const char *label, text_field_t *field)
     const int32_t x = g.left + g.width - 12 - FIELD_W;
     const int32_t fy = y + (h - FIELD_H) / 2;
     const bool focused = g.focus == field;
-    ui_draw_round(g.canvas, x, fy, FIELD_W, FIELD_H, THEME_RADIUS_SMALL,
-                  focused ? t->accent : t->border);
-    ui_draw_round(g.canvas, x + 1, fy + 1, FIELD_W - 2, FIELD_H - 2, THEME_RADIUS_SMALL, t->bg);
+    ui_draw_field(g.canvas, x, fy, FIELD_W, FIELD_H, THEME_RADIUS, focused);
     int32_t caret = x + 10;
     if (field->secret) {
         for (uint32_t i = 0u; i < field->length && caret < x + FIELD_W - 20; ++i, caret += 11) {
@@ -278,8 +273,8 @@ static void draw_nav(ui_canvas_t *c)
                                  : color_mix(t->surface, t->text, THEME_HOVER_PCT));
         }
         ui_draw_icon(c, 20, y + (NAV_ROW_H - 4 - 20) / 2, 20, k_icons[i], t->text);
-        ui_draw_text(c, 52, y + (NAV_ROW_H - 4 - 14) / 2 - 2, page_title((page_id_t)i),
-                     THEME_FONT_BODY, t->text, NAV_W - 64);
+        ui_draw_label(c, 52, y, NAV_ROW_H - 4, page_title((page_id_t)i), THEME_FONT_BODY,
+                      t->text, NAV_W - 64, chosen ? TEXT_WEIGHT_MEDIUM : TEXT_WEIGHT_REGULAR);
         add_hot((hot_t){8, y, NAV_W - 16, NAV_ROW_H - 4, HOT_PAGE, NULL, i, NULL});
     }
 }
@@ -318,8 +313,8 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     g.canvas = c;
     g.in_page = false;
 
-    ui_draw_text(c, NAV_W + PAGE_MARGIN, 22, page_title(g.page), THEME_FONT_TITLE, t->text,
-                 c->w - NAV_W - PAGE_MARGIN);
+    ui_draw_label(c, NAV_W + PAGE_MARGIN, 0, TITLE_H, page_title(g.page), THEME_FONT_TITLE,
+                  t->text, c->w - NAV_W - PAGE_MARGIN, TEXT_WEIGHT_SEMIBOLD);
     if (g.content > g.view) {
         const int32_t bar = g.view * g.view / g.content;
         const int32_t at = (g.view - bar) * g.scroll / (g.content - g.view);

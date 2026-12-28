@@ -28,28 +28,18 @@ static void use_metrics(wm_theme_t *theme)
     theme->dock_height   = WM_PX(g_metrics.dock_height);
 }
 
-static void wm_theme_set_accent(wm_theme_t *theme, uint32_t accent, bool dark)
-{
-    if (!theme) return;
-    theme_t *t = &theme->color;
-    theme_init(t, accent, dark);
-    theme_make_grey(t);
-}
-
 void wm_theme_set_defaults(wm_theme_t *theme)
 {
     if (!theme) return;
     memset(theme, 0, sizeof(*theme));
-    wm_theme_set_accent(theme, THEME_ACCENT_DEFAULT, false);
+    theme_init(&theme->color, false);
     g_metrics = (metrics_t){WM_TITLE_HEIGHT, WM_CORNER_RADIUS, WM_SHADOW_SIZE, WM_DOCK_HEIGHT};
     use_metrics(theme);
 }
 
 void wm_theme_set_dark(wm_theme_t *theme, bool dark)
 {
-    if (theme && theme->color.dark != dark) {
-        wm_theme_set_accent(theme, theme->color.accent, dark);
-    }
+    if (theme) theme_init(&theme->color, dark);
 }
 
 static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
@@ -78,10 +68,9 @@ static uint32_t read_metric(const char *text, const char *key, uint32_t fallback
 bool wm_theme_load(wm_theme_t *theme, const char *path)
 {
     if (!theme || !path) return false;
-    uint32_t accent = theme->color.accent;
     bool dark = theme->color.dark;
-    if (!theme_read_file(path, &accent, &dark)) return false;
-    wm_theme_set_accent(theme, accent, dark);
+    if (!theme_read_file(path, &dark)) return false;
+    theme_init(&theme->color, dark);
 
     file_stat_t st;
     if (file_stat(path, &st) < 0 || st.size == 0u || st.size > 65536u) return true;

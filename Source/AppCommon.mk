@@ -37,7 +37,7 @@ COMMON_OBJS := $(COMMON_LIBS_DIR)/Syscalls.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/sys/$(ARCH)/setjmp.o \
                $(COMMON_LIBS_DIR)/libc/I_libc/src/assert.o \
                $(COMMON_LIBS_DIR)/API/Theme.o \
-               $(COMMON_LIBS_DIR)/API/UI.o \
+               $(COMMON_LIBS_DIR)/API/FileKind.o \
                $(COMMON_LIBS_DIR)/API/XSession.o \
                $(COMMON_LIBS_DIR)/API/X11Wire.o \
                $(COMMON_LIBS_DIR)/API/LinuxEnv.o \
@@ -69,6 +69,10 @@ COMMON_OBJS += $(shell $(CROSS_COMPILE)gcc -print-libgcc-file-name)
 endif
 
 TLS_OBJS := $(COMMON_LIBS_DIR)/API/Tls.o $(COMMON_LIBS_DIR)/API/Http.o
+TEXT_OBJS := $(COMMON_LIBS_DIR)/API/TextFace.o
+UI_OBJS := $(COMMON_LIBS_DIR)/API/UI.o $(TEXT_OBJS)
+UI_LIBS := -L$(TOP_BUILD_DIR)/Vendor/Library -lfreetype
+
 TLS_LIBS := -L$(TOP_BUILD_DIR)/Vendor/Library -lmbedtls
 
 COMMON_DEPS :=

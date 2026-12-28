@@ -31,9 +31,9 @@
 #define LEAVE_WAIT_MS 5000u
 
 typedef enum {
-    KIND_SSH,
-    KIND_SMB,
-    KIND_NFS,
+    FILE_KIND_SSH,
+    FILE_KIND_SMB,
+    FILE_KIND_NFS,
 } kind_t;
 
 typedef struct {
@@ -108,11 +108,11 @@ static bool is_share_path(char *path)
 static void describe(const address_t *address, char *out, size_t cap)
 {
     char share[USER_MAX] = "";
-    if (address->kind == KIND_SSH) {
+    if (address->kind == FILE_KIND_SSH) {
         snprintf(out, cap, "%s@%s", address->user, address->host);
         return;
     }
-    if (address->kind == KIND_NFS) {
+    if (address->kind == FILE_KIND_NFS) {
         const char *last = fm_basename(address->path);
         (void)take(share, sizeof(share), last, strlen(last));
     } else if (address->path[0] == '/') {
@@ -150,10 +150,10 @@ static bool parse(const char *text, address_t *out)
         kind_t      kind;
         uint32_t    port;
     } schemes[] = {
-        {"sftp://", KIND_SSH, PORT_DEFAULT},
-        {"ssh://", KIND_SSH, PORT_DEFAULT},
-        {"smb://", KIND_SMB, SMB_PORT},
-        {"nfs://", KIND_NFS, 0u},
+        {"sftp://", FILE_KIND_SSH, PORT_DEFAULT},
+        {"ssh://", FILE_KIND_SSH, PORT_DEFAULT},
+        {"smb://", FILE_KIND_SMB, SMB_PORT},
+        {"nfs://", FILE_KIND_NFS, 0u},
     };
     memset(out, 0, sizeof(*out));
     while (*text == ' ') ++text;
@@ -174,7 +174,7 @@ static bool parse(const char *text, address_t *out)
         out->user_given = true;
         end -= (size_t)(at - text) + 1u;
         text = at + 1;
-    } else if (out->kind != KIND_NFS) {
+    } else if (out->kind != FILE_KIND_NFS) {
         session_t user;
         if (!session_get(&user)) return false;
         snprintf(out->user, sizeof(out->user), "%s", user.user);
@@ -192,9 +192,9 @@ static bool parse(const char *text, address_t *out)
             return false;
         }
     }
-    if (out->kind == KIND_SMB && out->port != SMB_PORT) return false;
-    if (out->kind != KIND_SSH && !is_share_path(out->path)) return false;
-    if (out->kind == KIND_NFS) {
+    if (out->kind == FILE_KIND_SMB && out->port != SMB_PORT) return false;
+    if (out->kind != FILE_KIND_SSH && !is_share_path(out->path)) return false;
+    if (out->kind == FILE_KIND_NFS) {
         char uid[ID_DIGITS + 1u], gid[ID_DIGITS + 1u];
         return split_ids(out->user, uid, gid) && is_plain(out->host, ".-_");
     }
@@ -269,7 +269,7 @@ fm_remote_result_t fm_remote_connect(const char *text, const char *password)
     if (!parse(text, &address)) return REMOTE_BAD_ADDRESS;
     if (!choose_target(&address, s.target, sizeof(s.target))) return REMOTE_FAILED;
     s.vault = false;
-    s.nfs = address.kind == KIND_NFS;
+    s.nfs = address.kind == FILE_KIND_NFS;
     snprintf(s.address, sizeof(s.address), "%s", text);
     if (s.nfs) return begin_nfs(&address);
 
@@ -288,7 +288,7 @@ fm_remote_result_t fm_remote_connect(const char *text, const char *password)
     const char *const smb[] = {"KIND=smb", host, login, path, target,
                                named ? "PLAIN=" : "PLAIN=1", NULL};
 
-    return begin("connect", address.kind == KIND_SMB ? smb : ssh, password);
+    return begin("connect", address.kind == FILE_KIND_SMB ? smb : ssh, password);
 }
 
 bool fm_vault_available(void)

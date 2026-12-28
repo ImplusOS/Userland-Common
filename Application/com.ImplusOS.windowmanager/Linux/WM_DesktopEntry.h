@@ -25,6 +25,8 @@ typedef struct {
 
 uint32_t wm_desktop_entry_scan(wm_desktop_entry_t *out, uint32_t capacity);
 
+bool wm_desktop_entry_read(const char *path, wm_desktop_entry_t *out);
+
 bool wm_desktop_entry_resolve_icon(const char *icon, char *out, uint32_t capacity);
 
 const char *wm_app_category_label(wm_app_category_t category);

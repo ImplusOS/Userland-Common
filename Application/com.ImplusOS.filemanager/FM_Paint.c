@@ -38,7 +38,7 @@ static bool hovered(int32_t x, int32_t y, int32_t w, int32_t h)
 static void text_mid(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, const char *s,
                      float px, uint32_t col, int32_t clip)
 {
-    ui_draw_text(c, x, y + (h - (int32_t)px) / 2 - 2, s, px, col, clip);
+    ui_draw_label(c, x, y, h, s, px, col, clip, TEXT_WEIGHT_REGULAR);
 }
 
 static void text_right(ui_canvas_t *c, int32_t right, int32_t y, int32_t h,
@@ -82,7 +82,7 @@ static void icon_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
 {
     uint32_t fg = enabled ? TH->text : color_alpha(TH->text, THEME_DISABLED_PCT);
     if (enabled && hovered(x, y, w, h)) {
-        ui_draw_round(c, x, y, w, h, 6, color_alpha(TH->text, THEME_HOVER_PCT));
+        ui_draw_round(c, x, y, w, h, THEME_RADIUS, color_alpha(TH->text, THEME_HOVER_PCT));
         if (tip && tip_out) *tip_out = tip;
     }
     ui_draw_icon(c, x + (w - 20) / 2, y + (h - 20) / 2, 20, icon, fg);
@@ -97,7 +97,7 @@ static int32_t label_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, con
     int32_t w = ui_text_width(label, px) + (icon ? 40 : 16) + (drop ? 22 : 0);
     uint32_t fg = enabled ? TH->text : color_alpha(TH->text, THEME_DISABLED_PCT);
     if (enabled && hovered(x, y, w, h))
-        ui_draw_round(c, x, y, w, h, 6, color_alpha(TH->text, THEME_HOVER_PCT));
+        ui_draw_round(c, x, y, w, h, THEME_RADIUS, color_alpha(TH->text, THEME_HOVER_PCT));
     int32_t tx = x + 8;
     if (icon) {
         ui_draw_icon(c, x + 8, y + (h - 20) / 2, 20, icon, enabled ? icon_col : fg);
@@ -206,7 +206,7 @@ static void paint_breadcrumbs(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, i
         if (cx + tw > x + w - 4) tw = x + w - 4 - cx;
         if (tw <= 8) break;
         if (hovered(cx, y + 4, tw, h - 8))
-            ui_draw_round(c, cx, y + 4, tw, h - 8, 4, color_alpha(TH->text, THEME_HOVER_PCT));
+            ui_draw_round(c, cx, y + 4, tw, h - 8, THEME_RADIUS_SMALL, color_alpha(TH->text, THEME_HOVER_PCT));
         text_mid(c, cx + 6, y, h, tmp, px, i + 1 == n ? TH->text : TH->text_dim, tw - 8);
         hot_add(cx, y + 4, tw, h - 8, HOT_CRUMB, (int32_t)segend[i], 0);
         cx += tw + 2;
@@ -227,16 +227,14 @@ static void paint_top(ui_canvas_t *c, int32_t w, const char **tip)
     int32_t sw = w < 900 ? 200 : 280;
     int32_t ax = 168, aw = w - ax - sw - 20, ah = 34, ay = (FM_TOP_H - ah) / 2;
     bool aedit = g.focus == FOCUS_ADDRESS;
-    ui_draw_round(c, ax, ay, aw, ah, 6, aedit ? TH->accent : TH->border);
-    ui_draw_round(c, ax + 1, ay + 1, aw - 2, ah - 2, 5, aedit ? TH->surface : TH->surface_alt);
+    ui_draw_field(c, ax, ay, aw, ah, THEME_RADIUS, aedit);
     hot_add(ax, ay, aw, ah, HOT_ADDRESS, 0, 0);
     if (aedit) paint_edit_text(c, &g.address, ax + 12, ay, aw - 24, ah, THEME_FONT_BODY, true);
     else paint_breadcrumbs(c, ax + 2, ay, aw - 4, ah);
 
     int32_t sx = w - sw - 12;
     bool sfocus = g.focus == FOCUS_SEARCH;
-    ui_draw_round(c, sx, ay, sw, ah, 6, sfocus ? TH->accent : TH->border);
-    ui_draw_round(c, sx + 1, ay + 1, sw - 2, ah - 2, 5, sfocus ? TH->surface : TH->surface_alt);
+    ui_draw_field(c, sx, ay, sw, ah, THEME_RADIUS, sfocus);
     hot_add(sx, ay, sw, ah, HOT_SEARCH, 0, 0);
     if (g.search.len || sfocus) {
         paint_edit_text(c, &g.search, sx + 12, ay, sw - 48, ah, THEME_FONT_BODY, sfocus);
@@ -260,7 +258,7 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
     if (fm_in_trash()) {
         x += label_button(c, x, y, h, TR("元の場所に戻す"), UI_ICON_RESTART, TH->accent, false,
                           fm_command_enabled(CMD_RESTORE), CMD_RESTORE) + 4;
-        x += label_button(c, x, y, h, TR("ごみ箱を空にする"), UI_ICON_TRASH, 0xFFC42B1Cu, false,
+        x += label_button(c, x, y, h, TR("ごみ箱を空にする"), UI_ICON_TRASH, TH->danger, false,
                           fm_command_enabled(CMD_EMPTY_TRASH), CMD_EMPTY_TRASH) + 8;
     } else {
         x += label_button(c, x, y, h, TR("新規作成"), UI_ICON_NEW_FOLDER, TH->accent, true,
@@ -292,7 +290,7 @@ static void paint_commands(ui_canvas_t *c, int32_t w, const char **tip)
     int32_t pw = ui_text_width(pl, THEME_FONT_BODY) + 44;
     int32_t pxx = w - pw - 12;
     if (pxx > x + 48) {
-        if (g.show_preview) ui_draw_round(c, pxx, y, pw, h, 6, TH->accent_soft);
+        if (g.show_preview) ui_draw_round(c, pxx, y, pw, h, THEME_RADIUS, TH->accent_soft);
         label_button(c, pxx, y, h, pl, UI_ICON_INFO, TH->text, false, true, CMD_TOGGLE_PREVIEW);
     }
 }
@@ -315,9 +313,9 @@ static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
         int32_t ix = 8, iw = FM_NAV_W - 16, ih = 34;
         if (y + ih > y0 + h) break;
         bool sel = strcmp(g.cwd, pl->path) == 0;
-        if (sel) ui_draw_round(c, ix, y, iw, ih, 6, TH->accent_soft);
+        if (sel) ui_draw_round(c, ix, y, iw, ih, THEME_RADIUS, TH->accent_soft);
         else if (hovered(ix, y, iw, ih))
-            ui_draw_round(c, ix, y, iw, ih, 6, color_alpha(TH->text, THEME_HOVER_PCT));
+            ui_draw_round(c, ix, y, iw, ih, THEME_RADIUS, color_alpha(TH->text, THEME_HOVER_PCT));
         if (sel) ui_draw_round(c, ix, y + 9, 3, ih - 18, 2, TH->accent);
         ui_draw_icon(c, ix + 14, y + 7, 20, pl->icon, pl->color);
         text_fit(c, ix + 44, y, ih, pl->label, THEME_FONT_BODY,
@@ -327,7 +325,7 @@ static void paint_nav(ui_canvas_t *c, int32_t y0, int32_t h)
         if (pl->removable && pl->connected) {
             const int32_t ex = ix + iw - 32;
             if (hovered(ex, y + 3, 28, 28)) {
-                ui_draw_round(c, ex, y + 3, 28, 28, 6, color_alpha(TH->text, THEME_HOVER_PCT));
+                ui_draw_round(c, ex, y + 3, 28, 28, THEME_RADIUS, color_alpha(TH->text, THEME_HOVER_PCT));
             }
             draw_eject(c, ex + 7, y + 10, TH->text_dim);
             hot_add(ex, y + 3, 28, 28, HOT_EJECT, (int32_t)i, 0);
@@ -367,14 +365,14 @@ void fm_list_area(int32_t *x, int32_t *y, int32_t *w, int32_t *h)
 
 static uint32_t item_icon_color(const fm_entry_t *e, bool cut)
 {
-    uint32_t col = fm_kind_color((fm_kind_t)e->kind);
+    uint32_t col = fm_kind_color((file_kind_t)e->kind);
     if (cut || e->hidden) col = color_alpha(col, 45u);
     return col;
 }
 
 static void paint_rename_box(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    ui_draw_round(c, x, y, w, h, 4, TH->accent);
+    ui_draw_round(c, x, y, w, h, THEME_RADIUS_SMALL, TH->accent);
     ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 3, TH->surface);
     paint_edit_text(c, &g.rename, x + 6, y, w - 12, h, THEME_FONT_BODY, true);
     hot_add(x, y, w, h, HOT_RENAME_BOX, 0, 0);
@@ -468,16 +466,16 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         if (ry >= ly + lh) break;
         int32_t rx = x + 4, rw = w - FM_SCROLLBAR_W - 10;
         bool renaming = g.focus == FOCUS_RENAME && strcmp(e->name, g.rename_from) == 0;
-        if (e->selected) ui_draw_round(c, rx, ry + 1, rw, FM_ROW_H - 2, 4, TH->accent_soft);
+        if (e->selected) ui_draw_round(c, rx, ry + 1, rw, FM_ROW_H - 2, THEME_RADIUS_SMALL, TH->accent_soft);
         else if (hovered(rx, ry, rw, FM_ROW_H))
-            ui_draw_round(c, rx, ry + 1, rw, FM_ROW_H - 2, 4, color_alpha(TH->text, THEME_HOVER_PCT));
+            ui_draw_round(c, rx, ry + 1, rw, FM_ROW_H - 2, THEME_RADIUS_SMALL, color_alpha(TH->text, THEME_HOVER_PCT));
         if (v == g.focus_index && g.focus == FOCUS_LIST)
-            ui_draw_frame(c, rx, ry + 1, rw, FM_ROW_H - 2, color_alpha(TH->text, 35u));
+            ui_draw_stroke(c, rx, ry + 1, rw, FM_ROW_H - 2, THEME_RADIUS_SMALL, 1, color_alpha(TH->text, 35u));
 
         hot_add(rx, ry, rw, FM_ROW_H, HOT_ITEM, v, 0);
         bool cut = entry_is_cut(e);
         ui_draw_icon(c, x + col[0].x + 8, ry + (FM_ROW_H - 20) / 2, 20,
-                     fm_kind_icon((fm_kind_t)e->kind), item_icon_color(e, cut));
+                     fm_kind_icon((file_kind_t)e->kind), item_icon_color(e, cut));
         if (e->is_link)
             ui_draw_icon(c, x + col[0].x + 18, ry + FM_ROW_H - 14, 12, UI_ICON_LINK, TH->text);
         uint32_t fg = (cut || e->hidden) ? TH->text_dim : TH->text;
@@ -531,7 +529,7 @@ static void tile_label(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, const ch
     ui_draw_text(c, x + (w - tw) / 2, y, line, px, col, 0);
     const char *rest = s + cut;
     tw = ui_text_width(rest, px);
-    if (tw <= w) ui_draw_text(c, x + (w - tw) / 2, y + 17, rest, px, col, 0);
+    if (tw <= w) ui_draw_text(c, x + (w - tw) / 2, y + 16, rest, px, col, 0);
     else text_fit(c, x + 2, y + 15, 18, rest, px, col, w - 4);
 }
 
@@ -564,15 +562,15 @@ static void paint_icons(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
             int32_t tx = x + pad + k * (FM_TILE_W + gap), ty = ly + r * FM_TILE_H;
             if (ty >= ly + lh) break;
             bool renaming = g.focus == FOCUS_RENAME && strcmp(e->name, g.rename_from) == 0;
-            if (e->selected) ui_draw_round(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, 6, TH->accent_soft);
+            if (e->selected) ui_draw_round(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, THEME_RADIUS, TH->accent_soft);
             else if (hovered(tx, ty, FM_TILE_W, FM_TILE_H - 6))
                 ui_draw_round(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, 6,
                               color_alpha(TH->text, THEME_HOVER_PCT));
             if (v == g.focus_index && g.focus == FOCUS_LIST)
-                ui_draw_frame(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, color_alpha(TH->text, 35u));
+                ui_draw_stroke(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, THEME_RADIUS, 1, color_alpha(TH->text, 35u));
             hot_add(tx, ty, FM_TILE_W, FM_TILE_H - 6, HOT_ITEM, v, 0);
             bool cut = entry_is_cut(e);
-            ui_draw_icon(c, tx + (FM_TILE_W - 52) / 2, ty + 8, 52, fm_kind_icon((fm_kind_t)e->kind),
+            ui_draw_icon(c, tx + (FM_TILE_W - 52) / 2, ty + 8, 52, fm_kind_icon((file_kind_t)e->kind),
                          item_icon_color(e, cut));
             if (e->is_link)
                 ui_draw_icon(c, tx + (FM_TILE_W - 52) / 2 + 2, ty + 44, 16, UI_ICON_LINK, TH->text);
@@ -622,17 +620,18 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     if (pv->kind == PV_IMAGE && pv->pixels) {
         art_h = pv->ph + 16;
         int32_t ax = x + (w - pv->pw) / 2;
-        ui_draw_round(c, ax - 4, cy - 4, pv->pw + 8, pv->ph + 8, 6, TH->surface_alt);
+        ui_draw_round(c, ax - 4, cy - 4, pv->pw + 8, pv->ph + 8, THEME_RADIUS, TH->surface_alt);
         ui_draw_image(c, ax, cy, pv->pw, pv->ph, pv->pixels, pv->pw);
     } else if (pv->kind != PV_TEXT) {
-        ui_draw_icon(c, x + (w - 96) / 2, cy + 16, 96, fm_kind_icon((fm_kind_t)e->kind),
-                     fm_kind_color((fm_kind_t)e->kind));
+        ui_draw_icon(c, x + (w - 96) / 2, cy + 16, 96, fm_kind_icon((file_kind_t)e->kind),
+                     fm_kind_color((file_kind_t)e->kind));
     } else {
         art_h = 0;
     }
     cy += art_h;
 
-    ui_draw_text(c, ix, cy, fm_basename(e->name), THEME_FONT_LARGE, TH->text, iw);
+    ui_draw_text_weight(c, ix, cy, fm_basename(e->name), THEME_FONT_LARGE, TH->text, iw,
+                        TEXT_WEIGHT_SEMIBOLD);
     cy += 26;
     char kb[96];
     ui_draw_text(c, ix, cy, fm_kind_label(e, kb, sizeof(kb)), THEME_FONT_SMALL, TH->text_dim, iw);
@@ -641,7 +640,7 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     if (pv->kind == PV_TEXT && pv->text) {
 
         int32_t sh = y + h - cy - 16;
-        ui_draw_round(c, ix - 6, cy, iw + 12, sh, 6, TH->surface_alt);
+        ui_draw_round(c, ix - 6, cy, iw + 12, sh, THEME_RADIUS, TH->surface_alt);
         int32_t ty = cy + 8;
         const char *p = pv->text;
         char line[512];
@@ -680,8 +679,8 @@ static void paint_preview(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
         if (pv->pe.machine == 0x014c) {
 
             int32_t bh = 92;
-            ui_draw_round(c, ix - 6, cy, iw + 12, bh, 6, color_alpha(0xFF3A7BD5u, 22u));
-            ui_draw_icon(c, ix, cy + 10, 20, UI_ICON_INFO, 0xFF3A7BD5u);
+            ui_draw_round(c, ix - 6, cy, iw + 12, bh, THEME_RADIUS, TH->surface_alt);
+            ui_draw_icon(c, ix, cy + 10, 20, UI_ICON_INFO, TH->text);
             ui_draw_text(c, ix + 28, cy + 10, TR("32 ビット プログラム"), THEME_FONT_BODY, TH->text, iw - 28);
             ui_draw_text(c, ix, cy + 36, TR("Wine の WoW64 で実行します。"), THEME_FONT_SMALL,
                          TH->text_dim, iw);
@@ -732,7 +731,7 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
         text_fit(c, x, y, FM_STATUS_H, buf, px, TH->text, w - x - 140);
         int32_t cx = w - 128;
         if (hovered(cx, y + 4, 24, FM_STATUS_H - 8))
-            ui_draw_round(c, cx, y + 4, 24, FM_STATUS_H - 8, 4, color_alpha(TH->text, THEME_HOVER_PCT));
+            ui_draw_round(c, cx, y + 4, 24, FM_STATUS_H - 8, THEME_RADIUS_SMALL, color_alpha(TH->text, THEME_HOVER_PCT));
         ui_draw_icon(c, cx + 4, y + (FM_STATUS_H - 16) / 2, 16, UI_ICON_CLOSE, TH->text);
         hot_add(cx, y + 4, 24, FM_STATUS_H - 8, HOT_JOB_CANCEL, 0, 0);
     } else if (g.message[0] && get_uptime_ms() - g.message_ms < 8000u) {
@@ -764,9 +763,9 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
     for (int i = 0; i < 2; ++i) {
         int32_t sx = bx + i * 32;
         bool on = (int)g.view_mode == i;
-        if (on) ui_draw_round(c, sx, y + 3, 28, FM_STATUS_H - 6, 4, TH->accent_soft);
+        if (on) ui_draw_round(c, sx, y + 3, 28, FM_STATUS_H - 6, THEME_RADIUS_SMALL, TH->accent_soft);
         else if (hovered(sx, y + 3, 28, FM_STATUS_H - 6))
-            ui_draw_round(c, sx, y + 3, 28, FM_STATUS_H - 6, 4, color_alpha(TH->text, THEME_HOVER_PCT));
+            ui_draw_round(c, sx, y + 3, 28, FM_STATUS_H - 6, THEME_RADIUS_SMALL, color_alpha(TH->text, THEME_HOVER_PCT));
         ui_draw_icon(c, sx + 6, y + (FM_STATUS_H - 16) / 2, 16, i == 0 ? UI_ICON_MENU : UI_ICON_APPS,
                      TH->text);
         hot_add(sx, y + 3, 28, FM_STATUS_H - 6, HOT_VIEW_TOGGLE, i, 0);
@@ -775,7 +774,7 @@ static void paint_status(ui_canvas_t *c, int32_t w, int32_t h)
 
 static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
 {
-    int32_t w = 248, ih = 34, h = 8;
+    int32_t w = 248, ih = 32, h = 8;
     for (uint32_t i = 0; i < g.menu_count; ++i) h += ih + (g.menu[i].rule ? 9 : 0);
     int32_t x = g.menu_x, y = g.menu_y;
     if (x + w > cw - 4) x = cw - 4 - w;
@@ -783,9 +782,7 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     if (x < 4) x = 4;
     if (y < 4) y = 4;
     hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
-    ui_draw_round(c, x + 1, y + 3, w, h, 8, color_alpha(0xFF000000u, 18u));
-    ui_draw_round(c, x, y, w, h, 8, TH->border);
-    ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 7, TH->bg);
+    ui_draw_popup(c, x, y, w, h);
     int32_t iy = y + 4;
     for (uint32_t i = 0; i < g.menu_count; ++i) {
         const fm_menu_item_t *it = &g.menu[i];
@@ -793,9 +790,9 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
         bool over = g.pin && g.px >= x && g.px < x + w && g.py >= iy && g.py < iy + ih;
         uint32_t fg = it->enabled ? TH->text : color_alpha(TH->text, THEME_DISABLED_PCT);
         if (over && it->enabled)
-            ui_draw_round(c, x + 4, iy, w - 8, ih, 4, color_alpha(TH->text, THEME_HOVER_PCT));
-        if (it->check) ui_draw_icon(c, x + 12, iy + 8, 18, UI_ICON_CHECK, TH->text);
-        else if (it->icon) ui_draw_icon(c, x + 12, iy + 8, 18, it->icon, fg);
+            ui_draw_round(c, x + 4, iy, w - 8, ih, THEME_RADIUS_SMALL, TH->accent_soft);
+        if (it->check) ui_draw_icon(c, x + 12, iy + 7, 18, UI_ICON_CHECK, TH->text);
+        else if (it->icon) ui_draw_icon(c, x + 12, iy + 7, 18, it->icon, fg);
         text_mid(c, x + 42, iy, ih, it->label, THEME_FONT_BODY, fg, w - 50);
         if (it->enabled) hot_add(x + 4, iy, w - 8, ih, HOT_MENU_ITEM, (int32_t)it->cmd, 0);
         iy += ih;
@@ -827,15 +824,10 @@ static void dlg_button(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t 
                        const char *label, bool primary, bool danger, int32_t id)
 {
     fm_dialog_state_t *d = &g.dlg;
-    uint32_t bg = primary ? (danger ? 0xFFC42B1Cu : TH->accent) : TH->surface_alt;
-    uint32_t fg = primary ? 0xFFFFFFFFu : TH->text;
-    if (!primary) ui_draw_round(c, x, y, w, h, 6, TH->border);
-    ui_draw_round(c, x + (primary ? 0 : 1), y + (primary ? 0 : 1), w - (primary ? 0 : 2),
-                  h - (primary ? 0 : 2), 6, bg);
-    if (d->pin && d->px >= x && d->px < x + w && d->py >= y && d->py < y + h)
-        ui_draw_round(c, x, y, w, h, 6, color_alpha(fg, THEME_HOVER_PCT));
-    int32_t tw = ui_text_width(label, THEME_FONT_BODY);
-    text_mid(c, x + (w - tw) / 2, y, h, label, THEME_FONT_BODY, fg, 0);
+    const bool over = d->pin && d->px >= x && d->px < x + w && d->py >= y && d->py < y + h;
+    ui_draw_button(c, x, y, w, h, label, UI_ICON_NONE,
+                   !primary ? UI_BUTTON_LINED : danger ? UI_BUTTON_DANGER : UI_BUTTON_FILLED,
+                   true, over);
     if (d->hot_count < sizeof(d->hot) / sizeof(d->hot[0])) {
         fm_hot_t *t = &d->hot[d->hot_count++];
         t->x = x; t->y = y; t->w = w; t->h = h;
@@ -849,8 +841,7 @@ static void dlg_field(ui_canvas_t *c, int32_t y, uint32_t index)
     const int32_t x = 150, w = c->w - x - 24, h = 34;
     const bool focused = d->active == index;
     text_mid(c, 24, y, h, d->field_label[index], THEME_FONT_BODY, TH->text_dim, x - 32);
-    ui_draw_round(c, x, y, w, h, 6, focused ? TH->accent : TH->border);
-    ui_draw_round(c, x + 1, y + 1, w - 2, h - 2, 5, TH->bg);
+    ui_draw_field(c, x, y, w, h, THEME_RADIUS, focused);
     if (!d->field_secret[index]) {
         paint_edit_text(c, &d->field[index], x + 10, y, w - 20, h, THEME_FONT_BODY, focused);
     } else {
@@ -882,7 +873,8 @@ void fm_paint_dialog(ui_widget_t *widget, ui_canvas_t *c)
         ui_draw_icon(c, x + 24, y + 26, 28, d->icon, d->icon_color ? d->icon_color : TH->text);
         tx = x + 64;
     }
-    ui_draw_text(c, tx, y + 26, d->title, THEME_FONT_LARGE + 2.0f, TH->text, x + w - 24 - tx);
+    ui_draw_label(c, tx, y + 26, 28, d->title, THEME_FONT_LARGE, TH->text, x + w - 24 - tx,
+                  TEXT_WEIGHT_SEMIBOLD);
     int32_t ly = y + 24 + 40;
     for (uint32_t i = 0; i < d->lines; ++i) {
         if (props) {
@@ -914,7 +906,7 @@ static void paint_tooltip(ui_canvas_t *c, const char *tip, int32_t cw)
     int32_t tw = ui_text_width(tip, THEME_FONT_SMALL) + 16, th = 24;
     int32_t x = g.px + 12, y = g.py + 22;
     if (x + tw > cw - 4) x = cw - 4 - tw;
-    ui_draw_round(c, x, y, tw, th, 4, TH->border);
+    ui_draw_round(c, x, y, tw, th, THEME_RADIUS_SMALL, TH->border);
     ui_draw_round(c, x + 1, y + 1, tw - 2, th - 2, 3, TH->bg);
     text_mid(c, x + 8, y, th, tip, THEME_FONT_SMALL, TH->text, 0);
 }

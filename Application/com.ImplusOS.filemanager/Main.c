@@ -32,7 +32,7 @@ static fm_place_t g_places[PLACES_MAX];
 static uint32_t   g_place_count;
 static uint32_t   g_fixed_places;
 static char       g_home[FM_PATH_MAX] = "/tmp";
-static char       g_downloads[FM_PATH_MAX] = "/tmp/Downloads";
+static char       g_desktop[FM_PATH_MAX], g_downloads[FM_PATH_MAX] = "/tmp/Downloads";
 static char       g_wine_c[FM_PATH_MAX] = "/tmp/.wine/drive_c";
 
 uint32_t fm_place_count(void) { return g_place_count; }
@@ -54,7 +54,7 @@ static void add_server(const char *name, const char *path, const char *vault)
 {
     if (g_place_count >= PLACES_MAX) return;
     add_place(vault != NULL ? fm_basename(vault) : name,
-              vault != NULL ? UI_ICON_FOLDER_OPEN : UI_ICON_COMPUTER, 0xFF3A7BD5u, path,
+              vault != NULL ? UI_ICON_FOLDER_OPEN : UI_ICON_COMPUTER, fm_theme()->text_dim, path,
               g_place_count == g_fixed_places);
     fm_place_t *p = &g_places[g_place_count - 1u];
     p->removable = true;
@@ -80,7 +80,7 @@ static bool read_volumes(void)
             ((v->flags & (VOLUME_FLAG_MOUNTED | VOLUME_FLAG_CAN_MOUNT)) == 0u && !locked)) continue;
         char path[FM_PATH_MAX];
         snprintf(path, sizeof(path), VOLUME_ROOT "%s", v->name);
-        add_place(v->name, UI_ICON_DRIVE, 0xFF6B7A8Cu, path, g_place_count == g_fixed_places);
+        add_place(v->name, UI_ICON_DRIVE, fm_theme()->text_dim, path, g_place_count == g_fixed_places);
         fm_place_t *p = &g_places[g_place_count - 1u];
         p->removable = true;
         p->connected = (v->flags & VOLUME_FLAG_MOUNTED) != 0u;
@@ -113,11 +113,13 @@ static void init_places(void)
     snprintf(g_wine_c, sizeof(g_wine_c), "%s/.wine/drive_c", wine_home);
     uint32_t text = fm_theme()->text_dim;
     add_place(TR("ホーム"), UI_ICON_HOME, text, g_home, false);
-    add_place(TR("ダウンロード"), UI_ICON_DOWNLOAD, 0xFF3FA66Bu, g_downloads, false);
-    add_place("Wine (C:)", UI_ICON_DRIVE, 0xFF2F7DD1u, g_wine_c, false);
+    fm_join(g_home, "Desktop", g_desktop, sizeof(g_desktop));
+    add_place(TR("デスクトップ"), UI_ICON_PROGRAM, text, g_desktop, false);
+    add_place(TR("ダウンロード"), UI_ICON_DOWNLOAD, text, g_downloads, false);
+    add_place("Wine (C:)", UI_ICON_DRIVE, text, g_wine_c, false);
     add_place("PC", UI_ICON_COMPUTER, text, "/", true);
-    add_place(TR("アプリケーション"), UI_ICON_APPS, 0xFF7A5BC7u, "/Userland", false);
-    if (strcmp(g_home, "/tmp") != 0) add_place(TR("一時ファイル (/tmp)"), UI_ICON_FOLDER, 0xFFE8B23Fu, "/tmp", false);
+    add_place(TR("アプリケーション"), UI_ICON_APPS, text, "/Userland", false);
+    if (strcmp(g_home, "/tmp") != 0) add_place(TR("一時ファイル (/tmp)"), UI_ICON_FOLDER, text, "/tmp", false);
     add_place(TR("Linux プログラム"), UI_ICON_TERMINAL, text, "/usr/bin", false);
     add_place(TR("ごみ箱"), UI_ICON_TRASH, text, fm_trash_folder(), true);
     g_fixed_places = g_place_count;
@@ -355,7 +357,7 @@ static void launch_wine(const char *path, const char *prefix)
 {
     if (!fm_path_exists(FM_WINE_LAUNCHER, NULL)) {
         show_message(TR("Wine がありません"), TR("このイメージには Wine が含まれていません。"), NULL,
-                     UI_ICON_ERROR, 0xFFC42B1Cu);
+                     UI_ICON_ERROR, fm_theme()->danger);
         return;
     }
     char arg[FM_PATH_MAX + 64];
@@ -397,7 +399,7 @@ static void ask_server(const char *address, const char *problem)
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("接続"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
     g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_COMPUTER;
-    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    g.dlg.icon_color = problem != NULL ? fm_theme()->danger : fm_theme()->text;
     dialog_present();
 }
 
@@ -414,7 +416,7 @@ static void ask_download(const char *address, const char *problem)
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("ダウンロードする"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
     g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_FILE;
-    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    g.dlg.icon_color = problem != NULL ? fm_theme()->danger : fm_theme()->text;
     dialog_present();
 }
 
@@ -466,7 +468,7 @@ static void ask_vault(const char *path, bool create, const char *problem)
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", create ? TR("作成") : TR("開く"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
     g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_FOLDER;
-    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    g.dlg.icon_color = problem != NULL ? fm_theme()->danger : fm_theme()->text;
     dialog_present();
 }
 
@@ -552,7 +554,7 @@ static void ask_disk_key(uint32_t volume, const char *name, const char *problem)
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), "%s", TR("開く"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), "%s", TR("キャンセル"));
     g.dlg.icon = problem != NULL ? UI_ICON_ERROR : UI_ICON_DRIVE;
-    g.dlg.icon_color = problem != NULL ? 0xFFC42B1Cu : 0xFF3A7BD5u;
+    g.dlg.icon_color = problem != NULL ? fm_theme()->danger : fm_theme()->text;
     dialog_present();
 }
 
@@ -650,7 +652,7 @@ static void ask_win32(const char *path)
     snprintf(g.dlg.confirm, sizeof(g.dlg.confirm), TR("実行"));
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), TR("キャンセル"));
     g.dlg.icon = UI_ICON_INFO;
-    g.dlg.icon_color = 0xFF3A7BD5u;
+    g.dlg.icon_color = fm_theme()->text;
     dialog_present();
 }
 
@@ -662,25 +664,25 @@ static void open_entry(fm_entry_t *e, bool force_wine)
         if (!enter_vault(full)) (void)navigate(full, true);
         return;
     }
-    switch ((fm_kind_t)e->kind) {
-    case KIND_WIN_EXE: {
+    switch ((file_kind_t)e->kind) {
+    case FILE_KIND_WIN_EXE: {
         fm_pe_info_t pe;
         if (!force_wine && fm_read_pe(full, &pe) && pe.machine == 0x014c) { ask_win32(full); return; }
         launch_wine(full, NULL);
         return;
     }
-    case KIND_WIN_MSI:   launch_wine(full, "msiexec.exe /i"); return;
-    case KIND_WIN_BATCH: launch_wine(full, "cmd.exe /c"); return;
-    case KIND_NATIVE_APP:
+    case FILE_KIND_WIN_MSI:   launch_wine(full, "msiexec.exe /i"); return;
+    case FILE_KIND_WIN_BATCH: launch_wine(full, "cmd.exe /c"); return;
+    case FILE_KIND_NATIVE_APP:
         if (process_spawn(full) < 0) fm_status(TR("%s を起動できませんでした"), e->name);
         else fm_status(TR("%s を起動しました"), e->name);
         return;
-    case KIND_TEXT:
-    case KIND_DESKTOP:
-    case KIND_IMAGE:
+    case FILE_KIND_TEXT:
+    case FILE_KIND_DESKTOP:
+    case FILE_KIND_IMAGE:
         show_in_preview(e);
         return;
-    case KIND_ARCHIVE:
+    case FILE_KIND_ARCHIVE:
         if (!force_wine && fm_ends_with_ci(e->name, ".zip")) { fm_extract(full); return; }
         break;
     default:
@@ -752,7 +754,7 @@ static void commit_rename(void)
     if (strcmp(name, fm_basename(g.rename_from)) == 0) return;
     if (!name[0] || strchr(name, '/') || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         show_message(TR("名前を変更できません"), TR("ファイル名に / は使えません。空の名前、\".\"、\"..\" も使えません。"),
-                     NULL, UI_ICON_ERROR, 0xFFC42B1Cu);
+                     NULL, UI_ICON_ERROR, fm_theme()->danger);
         return;
     }
     int32_t v = fm_find_view_index(g.rename_from);
@@ -764,7 +766,7 @@ static void commit_rename(void)
     fm_join(parent, name, dst, sizeof(dst));
     if (fm_path_exists(dst, NULL) && strcasecmp(src, dst) != 0) {
         show_message(TR("名前を変更できません"), TR("同じ名前のファイルまたはフォルダーが既にあります。"), name,
-                     UI_ICON_ERROR, 0xFFC42B1Cu);
+                     UI_ICON_ERROR, fm_theme()->danger);
         return;
     }
     (void)fm_move_one(src, dst, e->is_dir != 0);
@@ -804,7 +806,7 @@ static void ask_empty_trash(void)
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), TR("キャンセル"));
     g.dlg.danger = true;
     g.dlg.icon = UI_ICON_TRASH;
-    g.dlg.icon_color = 0xFFC42B1Cu;
+    g.dlg.icon_color = fm_theme()->danger;
     dialog_present();
 }
 
@@ -832,7 +834,7 @@ static void ask_delete(void)
     snprintf(g.dlg.cancel, sizeof(g.dlg.cancel), TR("キャンセル"));
     g.dlg.danger = true;
     g.dlg.icon = UI_ICON_TRASH;
-    g.dlg.icon_color = 0xFFC42B1Cu;
+    g.dlg.icon_color = fm_theme()->danger;
     dialog_present();
 }
 
@@ -925,14 +927,14 @@ static void fill_properties(const char *dir, fm_entry_t *e)
         snprintf(full, sizeof(full), "%s", dir);
         snprintf(g.dlg.title, sizeof(g.dlg.title), TR("%s のプロパティ"), fm_folder_display_name(dir));
         g.dlg.icon = UI_ICON_FOLDER;
-        g.dlg.icon_color = fm_kind_color(KIND_FOLDER);
+        g.dlg.icon_color = fm_kind_color(FILE_KIND_FOLDER);
         prop(TR("種類"), TR("ファイル フォルダー"));
         prop(TR("場所"), "%s", full);
     } else {
         fm_join(dir, e->name, full, sizeof(full));
         snprintf(g.dlg.title, sizeof(g.dlg.title), TR("%s のプロパティ"), fm_basename(e->name));
-        g.dlg.icon = fm_kind_icon((fm_kind_t)e->kind);
-        g.dlg.icon_color = fm_kind_color((fm_kind_t)e->kind);
+        g.dlg.icon = fm_kind_icon((file_kind_t)e->kind);
+        g.dlg.icon_color = fm_kind_color((file_kind_t)e->kind);
         prop(TR("種類"), "%s", fm_kind_label(e, kb, sizeof(kb)));
         char parent[FM_PATH_MAX];
         fm_parent(full, parent, sizeof(parent));
@@ -949,7 +951,7 @@ static void fill_properties(const char *dir, fm_entry_t *e)
     } else {
         fm_format_size_exact(e->size, sz, sizeof(sz));
         prop(TR("サイズ"), "%s", sz);
-        if (e->kind == KIND_WIN_EXE) {
+        if (e->kind == FILE_KIND_WIN_EXE) {
             fm_pe_info_t pe;
             if (fm_read_pe(full, &pe)) {
                 prop(TR("対象 CPU"), "%s%s", fm_pe_machine_label(pe.machine),
@@ -1083,7 +1085,7 @@ void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
     case CMD_OPEN: {
         fm_entry_t *one = fm_single_selection();
         bool exe = one && !one->is_dir &&
-                   (one->kind == KIND_WIN_EXE || one->kind == KIND_WIN_MSI || one->kind == KIND_WIN_BATCH);
+                   (one->kind == FILE_KIND_WIN_EXE || one->kind == FILE_KIND_WIN_MSI || one->kind == FILE_KIND_WIN_BATCH);
         if (fm_in_trash()) {
             menu_add(TR("元の場所に戻す"), UI_ICON_RESTART, CMD_RESTORE, false, false);
             menu_add(TR("切り取り"), UI_ICON_CUT, CMD_CUT, false, false);
@@ -1096,7 +1098,7 @@ void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
             menu_add(TR("ファイルの場所を開く"), UI_ICON_FOLDER, CMD_OPEN_LOCATION, false, false);
         if (one && one->is_dir)
             menu_add(TR("新しいウィンドウで開く"), UI_ICON_OPEN_EXTERNAL, CMD_OPEN_IN_NEW_WINDOW, false, false);
-        if (exe || (one && !one->is_dir && one->kind == KIND_FILE))
+        if (exe || (one && !one->is_dir && one->kind == FILE_KIND_FILE))
             menu_add(TR("Wine で実行"), UI_ICON_PROGRAM, CMD_OPEN_WITH_WINE, false, false);
         menu_add(TR("切り取り"), UI_ICON_CUT, CMD_CUT, false, true);
         menu_add(TR("コピー"), UI_ICON_COPY, CMD_COPY, false, false);
@@ -1298,7 +1300,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                 if (strcmp(pl->path, g_wine_c) == 0 && !fm_path_exists(pl->path, &is_dir)) {
                     show_message(TR("Wine の C: ドライブはまだありません"),
                                  TR("Wine を一度起動すると作成されます (スタート メニューの「Wine 設定」など)。"),
-                                 NULL, UI_ICON_INFO, 0xFF2F7DD1u);
+                                 NULL, UI_ICON_INFO, fm_theme()->text);
                     break;
                 }
                 (void)navigate(pl->path, true);
@@ -1650,9 +1652,10 @@ int _start(void);
 int _start(void)
 {
     char argument[FM_PATH_MAX];
-    if (process_get_launch_argument(argument, sizeof(argument)) > 0 &&
-        strncmp(argument, ARCHIVE_OPTION, sizeof(ARCHIVE_OPTION) - 1u) == 0) {
-        process_exit(archive_helper(argument + sizeof(ARCHIVE_OPTION) - 1u));
+    if (process_get_launch_argument(argument, sizeof(argument)) > 0) {
+        if (strncmp(argument, ARCHIVE_OPTION, sizeof(ARCHIVE_OPTION) - 1u) == 0)
+            process_exit(archive_helper(argument + sizeof(ARCHIVE_OPTION) - 1u));
+        if (fm_run_task(argument)) process_exit(0);
     }
     serial_write_string("[filemanager] start\n");
     g.app = ui_create(1100, 680, TR("ファイル"));
@@ -1662,7 +1665,6 @@ int _start(void)
         for (;;) {}
     }
 
-    theme_make_grey(&g.app->theme);
     g.focus_index = -1;
     g.anchor_index = -1;
     g.last_click_index = -1;

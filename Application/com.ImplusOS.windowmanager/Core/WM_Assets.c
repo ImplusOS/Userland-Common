@@ -424,6 +424,61 @@ int32_t wm_assets_find_app(const wm_assets_t *assets, const char *path,
     return -1;
 }
 
+bool wm_assets_read_entry(const char *path, wm_launcher_app_t *out)
+{
+    wm_desktop_entry_t *entry = malloc(sizeof(*entry));
+    wm_assets_t *one = calloc(1u, sizeof(*one));
+    bool good = entry && one && wm_desktop_entry_read(path, entry);
+    if (good) {
+        add_desktop_entry(one, entry);
+        good = one->app_count == 1u;
+    }
+    if (good) {
+        (void)load_app_icon(one, 0u);
+        *out = one->apps[0];
+    }
+    free(entry);
+    free(one);
+    return good;
+}
+
+static bool path_names_program(const char *path, const char *program)
+{
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    const size_t length = strlen(base);
+    if (strcmp(base, program) == 0) return true;
+    return length > 4u && strcmp(base + length - 4u, ".ELF") == 0 &&
+           strlen(program) == length - 4u && strncmp(base, program, length - 4u) == 0;
+}
+
+static bool title_ends_with(const char *title, const char *name)
+{
+    const size_t t = strlen(title), n = strlen(name);
+    if (n == 0u || n > t) return false;
+    for (size_t i = 0u; i < n; ++i) {
+        char a = title[t - n + i], b = name[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return false;
+    }
+    return true;
+}
+
+const wm_launcher_app_t *wm_assets_window_app(const wm_assets_t *assets,
+                                              const wm_window_t *window)
+{
+    const wm_launcher_app_t *by_title = NULL;
+    for (uint32_t i = 0u; i < assets->app_count; ++i) {
+        const wm_launcher_app_t *app = &assets->apps[i];
+        if (app->kind == WM_APP_KIND_NATIVE && !app->argument[0] && window->owner_name[0] &&
+            path_names_program(app->path, window->owner_name)) return app;
+        if (title_ends_with(window->title, app->name) &&
+            (!by_title || strlen(app->name) > strlen(by_title->name))) by_title = app;
+    }
+    return by_title;
+}
+
 bool wm_assets_load_logo(wm_assets_t *assets)
 {
     if (!assets) return false;

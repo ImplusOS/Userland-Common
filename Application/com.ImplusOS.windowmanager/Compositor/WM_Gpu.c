@@ -5,6 +5,7 @@
 #include "WM_GpuDevice.h"
 #include "WM_Raster.h"
 #include "WM_Spatial.h"
+#include "../Core/WM_Assets.h"
 #include "../Decoration/WM_Decoration.h"
 #include "../UI/WM_Desktop.h"
 #include "../UI/WM_Icons.h"
@@ -41,6 +42,7 @@ static struct {
 
     wm_gpu_texture_t background;
     bool background_dirty;
+    wm_region_t desktop_damage;
 
     bool background_icons_only;
     wm_gpu_texture_t planes[WM_SPATIAL_MAX_LAYERS];
@@ -161,6 +163,12 @@ void wm_gpu_background_changed(void)
     g.background_dirty = true;
 }
 
+void wm_gpu_desktop_changed(wm_rect_t rect)
+{
+    if (g.active)
+        wm_region_add(&g.desktop_damage, rect, (wm_rect_t){0, 0, g.width, g.height});
+}
+
 void wm_gpu_resize(wm_state_t *state)
 {
     if (!g.active || !state) return;
@@ -180,7 +188,8 @@ static uint64_t theme_signature(const wm_state_t *state)
     return fnv(h, &state->font.loaded, sizeof(state->font.loaded));
 }
 
-static uint64_t window_signature(const wm_window_t *w, uint64_t theme)
+static uint64_t window_signature(const wm_state_t *state, const wm_window_t *w,
+                                 uint64_t theme)
 {
     struct {
         uint32_t w, h;
@@ -200,7 +209,11 @@ static uint64_t window_signature(const wm_window_t *w, uint64_t theme)
     key.flags[8] = (uint8_t)wm_decoration_title_button_count(w);
     uint64_t h = fnv(theme, &key, sizeof(key));
     h = fnv(h, w->title, strnlen(w->title, sizeof(w->title)));
-    return h;
+    const wm_launcher_app_t *app = w->is_system ? NULL
+                                                : wm_assets_window_app(&state->assets, w);
+    const uint32_t *icon = app ? app->icon_pixels : NULL;
+    h = fnv(h, &app, sizeof(app));
+    return fnv(h, &icon, sizeof(icon));
 }
 
 static uint32_t window_margin(const wm_state_t *state, const wm_window_t *w)
@@ -287,7 +300,7 @@ static bool update_window_layer(wm_state_t *state, wm_window_t *w,
         e->valid = false;
     }
 
-    uint64_t signature = window_signature(w, theme);
+    uint64_t signature = window_signature(state, w, theme);
     if (!e->valid || e->signature != signature) {
         if (!wm_gpu_texture_wait_idle(t)) return false;
 
@@ -447,6 +460,41 @@ static bool update_planes(void)
     return true;
 }
 
+static bool paint_background(wm_state_t *state, bool spatial, wm_rect_t rect)
+{
+    wm_gpu_texture_t *t = &g.background;
+    if (spatial) {
+        wm_gpu_texture_clear(t, rect);
+    } else {
+        for (uint32_t row = 0u; row < rect.h; ++row) {
+            const size_t y = (size_t)rect.y + row;
+            memcpy(&t->pixels[y * t->width + (uint32_t)rect.x],
+                   &state->compositor.background[y * g.width + (uint32_t)rect.x],
+                   (size_t)rect.w * sizeof(uint32_t));
+        }
+    }
+    wm_canvas_t canvas;
+    canvas_for(&canvas, t);
+    wm_canvas_set_clip(&canvas, rect);
+    wm_desktop_draw(state, &canvas);
+    return wm_gpu_texture_upload(t, rect);
+}
+
+static bool update_background(wm_state_t *state, bool spatial)
+{
+    const wm_region_t damage = g.desktop_damage;
+    const bool all = g.background_dirty || damage.full;
+    if (!all && damage.count == 0u) return true;
+    if (!spatial && !state->compositor.background) return true;
+    if (!wm_gpu_texture_wait_idle(&g.background)) return false;
+    wm_region_reset(&g.desktop_damage);
+    g.background_dirty = false;
+    if (all) return paint_background(state, spatial, (wm_rect_t){0, 0, g.width, g.height});
+    for (uint32_t i = 0u; i < damage.count; ++i)
+        if (!paint_background(state, spatial, damage.rects[i])) return false;
+    return true;
+}
+
 static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
                          uint32_t count, bool full, bool present_all,
                          uint64_t now_ms)
@@ -481,24 +529,7 @@ static bool render_frame(wm_state_t *state, const wm_rect_t *rects,
         g.background_icons_only = spatial;
         g.background_dirty = true;
     }
-    if (g.background_dirty && spatial) {
-        if (!wm_gpu_texture_wait_idle(&g.background)) return false;
-        wm_gpu_texture_clear(&g.background, screen);
-        wm_canvas_t canvas;
-        canvas_for(&canvas, &g.background);
-        wm_canvas_set_clip(&canvas, screen);
-        wm_desktop_draw(state, &canvas);
-        if (!wm_gpu_texture_upload(&g.background, screen)) return false;
-        g.background_dirty = false;
-    } else if (g.background_dirty && state->compositor.background) {
-        if (!wm_gpu_texture_wait_idle(&g.background)) return false;
-        for (uint32_t row = 0u; row < g.height; ++row)
-            memcpy(&g.background.pixels[row * g.background.width],
-                   &state->compositor.background[row * g.width],
-                   (size_t)g.width * sizeof(uint32_t));
-        if (!wm_gpu_texture_upload(&g.background, screen)) return false;
-        g.background_dirty = false;
-    }
+    if (!update_background(state, spatial)) return false;
     wm_gpu_frame_quad(&g.background, 0.0f, 0.0f, (float)g.width, (float)g.height,
                       g.width, g.height, 1.0f, !spatial);
 

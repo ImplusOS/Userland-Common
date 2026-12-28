@@ -20,6 +20,7 @@ void wm_scene_minimize(wm_state_t *state, wm_window_t *window);
 void wm_scene_restore(wm_state_t *state, wm_window_t *window);
 void wm_scene_raise(wm_state_t *state, wm_window_t *window);
 void wm_scene_focus(wm_state_t *state, wm_window_t *window);
+void wm_scene_drop_focus(wm_state_t *state);
 void wm_scene_focus_next(wm_state_t *state, uint32_t excluded_id);
 void wm_scene_set_system(wm_state_t *state, wm_window_t *window, bool system);
 
