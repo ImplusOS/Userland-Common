@@ -240,12 +240,18 @@ static void raster_window(wm_state_t *state, wm_window_t *w,
     wm_rect_t frame = w->frame;
     float alpha = w->visual_alpha;
     float scale = w->visual_scale;
+    float scale_x = w->visual_scale_x;
+    float scale_y = w->visual_scale_y;
+    float offset_x = w->visual_offset_x;
     float offset = w->visual_offset_y;
     int32_t margin = (int32_t)window_margin(state, w);
     w->frame.x = margin;
     w->frame.y = margin;
     w->visual_alpha = 1.0f;
     w->visual_scale = 1.0f;
+    w->visual_scale_x = 0.0f;
+    w->visual_scale_y = 0.0f;
+    w->visual_offset_x = 0.0f;
     w->visual_offset_y = 0.0f;
     state->compositor.layer_render = true;
     wm_decoration_draw_window(state, &canvas, w);
@@ -253,6 +259,9 @@ static void raster_window(wm_state_t *state, wm_window_t *w,
     w->frame = frame;
     w->visual_alpha = alpha;
     w->visual_scale = scale;
+    w->visual_scale_x = scale_x;
+    w->visual_scale_y = scale_y;
+    w->visual_offset_x = offset_x;
     w->visual_offset_y = offset;
 }
 
@@ -401,19 +410,21 @@ static void add_window_quad(const wm_state_t *state, const wm_window_t *w)
     float total_h = (float)(w->frame.h + window_title(state, w));
     float tex_w = (float)w->frame.w + 2.0f * m;
     float tex_h = total_h + 2.0f * m;
-    float scale = w->visual_scale > 0.0f ? w->visual_scale : 1.0f;
+    const float scale_x = wm_window_scale_x(w);
+    const float scale_y = wm_window_scale_y(w);
     float alpha = w->visual_alpha;
     if (alpha > 1.0f) alpha = 1.0f;
 
-    float cx = (float)w->frame.x + (float)w->frame.w * 0.5f;
+    float cx = (float)w->frame.x + (float)w->frame.w * 0.5f + w->visual_offset_x;
     float cy = (float)w->frame.y + total_h * 0.5f + w->visual_offset_y;
-    float x0 = (float)w->frame.x - m;
+    float x0 = (float)w->frame.x - m + w->visual_offset_x;
     float y0 = (float)w->frame.y - m + w->visual_offset_y;
-    float qx0 = cx + (x0 - cx) * scale;
-    float qy0 = cy + (y0 - cy) * scale;
-    float qx1 = cx + (x0 + tex_w - cx) * scale;
-    float qy1 = cy + (y0 + tex_h - cy) * scale;
-    if (scale > 0.999f && scale < 1.001f) {
+    float qx0 = cx + (x0 - cx) * scale_x;
+    float qy0 = cy + (y0 - cy) * scale_y;
+    float qx1 = cx + (x0 + tex_w - cx) * scale_x;
+    float qy1 = cy + (y0 + tex_h - cy) * scale_y;
+    if (scale_x > 0.999f && scale_x < 1.001f && scale_y > 0.999f && scale_y < 1.001f &&
+        !w->frame_anim_active) {
 
         qx0 = x0; qy0 = y0; qx1 = x0 + tex_w; qy1 = y0 + tex_h;
     }

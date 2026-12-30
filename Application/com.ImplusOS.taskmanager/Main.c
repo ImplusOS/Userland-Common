@@ -256,11 +256,19 @@ static int32_t  g_sel_pid = -1;
 static int32_t  g_sel_boot = -1;
 static int32_t  g_sort_col[TBL_COUNT] = { -1, DC_PID, -1 };
 static bool     g_sort_desc[TBL_COUNT];
-static int32_t  g_scroll[TBL_COUNT];
+static ui_scroll_t g_scroll[TBL_COUNT];
 static int32_t  g_visible_rows[TBL_COUNT] = { 10, 10, 10 };
+static int32_t  g_body_h[TBL_COUNT];
+static float    g_sel_y[TBL_COUNT], g_sel_from[TBL_COUNT];
+static int32_t  g_sel_key[TBL_COUNT];
+static uint64_t g_sel_start_ms[TBL_COUNT];
+static bool     g_sel_init[TBL_COUNT];
+static uint64_t g_page_changed_ms;
+static uint64_t g_menu_opened_ms;
 
 static struct { int32_t track_y, track_h, thumb_h, max_scroll; } g_tbl_geo[TBL_COUNT];
-static int32_t g_drag_table = -1, g_drag_start_y, g_drag_start_scroll;
+static int32_t g_drag_table = -1, g_drag_start_y;
+static float   g_drag_start_scroll;
 
 static hot_t    g_hot[MAX_HOT];
 static uint32_t g_hot_count;
@@ -1142,12 +1150,41 @@ static int32_t row_key(int32_t t, vrow_t v)
     return t == TBL_BOOT ? v.index : g_procs[v.index].pid;
 }
 
+static int32_t table_row_h(int32_t t)
+{
+    return t == TBL_PROC ? ROW_H : ROW_H - 2;
+}
+
+static int32_t vrow_h(int32_t t, vrow_t v)
+{
+    return v.kind == VR_GROUP ? GROUP_H : table_row_h(t);
+}
+
+static int32_t table_content_h(int32_t t)
+{
+    const uint32_t rows = table_rows(t);
+    int32_t h = 0;
+    for (uint32_t r = 0u; r < rows; ++r) h += vrow_h(t, row_at(t, r));
+    return h;
+}
+
+static float table_max_px(int32_t t)
+{
+    const int32_t m = table_content_h(t) - g_body_h[t];
+    return m > 0 ? (float)m : 0.0f;
+}
+
+static int32_t row_top_px(int32_t t, int32_t row)
+{
+    int32_t h = 0;
+    for (int32_t r = 0; r < row; ++r) h += vrow_h(t, row_at(t, (uint32_t)r));
+    return h;
+}
+
 static void clamp_scroll(int32_t t)
 {
-    int32_t max = (int32_t)table_rows(t) - g_visible_rows[t];
-    if (max < 0) max = 0;
-    if (g_scroll[t] > max) g_scroll[t] = max;
-    if (g_scroll[t] < 0) g_scroll[t] = 0;
+    if (t < 0 || t >= TBL_COUNT) return;
+    ui_scroll_clamp(&g_scroll[t], table_max_px(t));
 }
 
 static void cell_text(int32_t t, int32_t col, vrow_t v, char *out, size_t cap)
@@ -1314,6 +1351,30 @@ static void paint_proc_name(ui_canvas_t *c, int32_t cx, int32_t ry, int32_t cw, 
     text_mid(c, cx + 56 + indent, ry, rh, text, THEME_FONT_BODY, th->text, cw - 64 - indent);
 }
 
+static int32_t highlight_y(int32_t t, int32_t key, int32_t ry, int32_t bh)
+{
+    if (!g_sel_init[t]) {
+        g_sel_init[t] = true;
+        g_sel_key[t] = key;
+        g_sel_y[t] = g_sel_from[t] = (float)ry;
+        g_sel_start_ms[t] = ui_now_ms();
+        return ry;
+    }
+    if (key != g_sel_key[t]) {
+        const float e = ui_ease_out_cubic(ui_anim_progress(g_sel_start_ms[t], 160u));
+        float cur = g_sel_from[t] + (g_sel_y[t] - g_sel_from[t]) * e;
+        if (cur < (float)ry - (float)bh || cur > (float)ry + (float)bh) cur = (float)ry;
+        g_sel_from[t] = cur;
+        g_sel_y[t] = (float)ry;
+        g_sel_key[t] = key;
+        g_sel_start_ms[t] = ui_now_ms();
+    } else {
+        g_sel_from[t] = g_sel_y[t] = (float)ry;
+    }
+    const float e = ui_ease_out_cubic(ui_anim_progress(g_sel_start_ms[t], 160u));
+    return (int32_t)(g_sel_from[t] + (g_sel_y[t] - g_sel_from[t]) * e + 0.5f);
+}
+
 static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     const theme_t *th = TH();
@@ -1358,10 +1419,22 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
     uint32_t rows = table_rows(t);
     int32_t rh = t == TBL_PROC ? ROW_H : ROW_H - 2;
     g_visible_rows[t] = bh / rh > 0 ? bh / rh : 1;
+    g_body_h[t] = bh;
     clamp_scroll(t);
 
-    int32_t ry = by;
-    for (uint32_t r = (uint32_t)g_scroll[t]; r < rows && ry < by + bh; ++r) {
+    int32_t skip_px = (int32_t)(g_scroll[t].pos + 0.5f);
+    uint32_t first = 0u;
+    while (first < rows) {
+        const int32_t hh = vrow_h(t, row_at(t, first));
+        if (skip_px < hh) break;
+        skip_px -= hh;
+        ++first;
+    }
+    int32_t ry = by - skip_px;
+    const int32_t clip_y0 = c->cy0, clip_y1 = c->cy1;
+    c->cy0 = by;
+    c->cy1 = by + bh;
+    for (uint32_t r = first; r < rows && ry < by + bh; ++r) {
         vrow_t v = row_at(t, r);
         if (v.kind == VR_GROUP) {
             paint_group_row(c, x, ry, body_w, v.index);
@@ -1372,6 +1445,7 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
         int32_t key = row_key(t, v);
         bool selected = t == TBL_BOOT ? key == g_sel_boot : key == g_sel_pid;
         bool hover = hovered(x, ry, body_w, rh);
+        const int32_t sel_y = selected ? highlight_y(t, key, ry, bh) : ry;
 
         for (uint32_t i = 0; i < ncols; ++i) {
             if (!cols[i].heat) continue;
@@ -1379,10 +1453,10 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
             ui_draw_fill(c, x + xs[i] + 1, ry, ws[i] - 1, rh - 1, heat_color(heat));
         }
         if (selected)
-            ui_draw_fill(c, x, ry, body_w, rh - 1, color_alpha(th->accent, 22u));
+            ui_draw_fill(c, x, sel_y, body_w, rh - 1, color_alpha(th->accent, 22u));
         else if (hover)
             ui_draw_fill(c, x, ry, body_w, rh - 1, color_alpha(th->text, THEME_HOVER_PCT));
-        if (selected) ui_draw_fill(c, x, ry + 6, 3, rh - 13, th->accent);
+        if (selected) ui_draw_fill(c, x, sel_y + 6, 3, rh - 13, th->accent);
 
         for (uint32_t i = 0; i < ncols; ++i) {
             int32_t cx = x + xs[i], cw = ws[i];
@@ -1409,19 +1483,24 @@ static void paint_table(ui_canvas_t *c, int32_t t, int32_t x, int32_t y, int32_t
             hot_add(x + 2, ry + 4, 24, rh - 8, HOT_EXPAND, key, 0);
         ry += rh;
     }
+    c->cy0 = clip_y0;
+    c->cy1 = clip_y1;
     if (rows == 0u) {
         const char *msg = t == TBL_BOOT ? TR("起動の記録がありません")
                         : g_search[0] ? TR("一致するプロセスはありません") : TR("読み込み中…");
         text_mid(c, x + 16, by + 12, 32, msg, THEME_FONT_BODY, th->text_dim, 0);
     }
 
-    int32_t max_scroll = (int32_t)rows - g_visible_rows[t];
-    g_tbl_geo[t].max_scroll = max_scroll > 0 ? max_scroll : 0;
-    if (max_scroll > 0) {
+    const int32_t max_px = (int32_t)(table_max_px(t) + 0.5f);
+    g_tbl_geo[t].max_scroll = max_px;
+    if (max_px > 0) {
         int32_t sx = x + w - SCROLLBAR_W, sy = by + 2, sh = bh - 4;
         int32_t thumb = sh * g_visible_rows[t] / (int32_t)rows;
         if (thumb < 28) thumb = 28;
-        int32_t ty0 = sy + (sh - thumb) * g_scroll[t] / max_scroll;
+        float frac = g_scroll[t].pos / (float)max_px;
+        if (frac > 1.0f) frac = 1.0f;
+        if (frac < 0.0f) frac = 0.0f;
+        int32_t ty0 = sy + (int32_t)((float)(sh - thumb) * frac + 0.5f);
         g_tbl_geo[t].track_y = sy; g_tbl_geo[t].track_h = sh; g_tbl_geo[t].thumb_h = thumb;
         hot_add(sx, sy, SCROLLBAR_W, ty0 - sy, HOT_TRACK, t, -1);
         hot_add(sx, ty0 + thumb, SCROLLBAR_W, sy + sh - ty0 - thumb, HOT_TRACK, t, 1);
@@ -2033,6 +2112,8 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     if (y + h > ch - 4) y = ch - 4 - h;
     if (x < 4) x = 4;
     if (y < 4) y = 4;
+    y -= (int32_t)((1.0f - ui_ease_out_cubic(ui_anim_progress(g_menu_opened_ms, 160u))) * 8.0f + 0.5f);
+    if (y < 4) y = 4;
 
     hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
     ui_draw_popup(c, x, y, w, h);
@@ -2103,12 +2184,26 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     ui_draw_round(c, px, py, pw + 16, ph + 16, 10, th->border);
     ui_draw_round(c, px + 1, py + 1, pw + 16, ph + 16, 10, th->surface);
 
-    switch (g_page) {
-    case PAGE_PROCESSES:   paint_processes(c, px, py, pw, ph); break;
-    case PAGE_PERFORMANCE: paint_performance(c, px, py, pw, ph); break;
-    case PAGE_BOOT:        paint_boot(c, px, py, pw, ph); break;
-    case PAGE_DETAILS:     paint_details(c, px, py, pw, ph); break;
-    default: break;
+    {
+        ui_canvas_t page_c = *c;
+        const float pt = ui_ease_out_cubic(ui_anim_progress(g_page_changed_ms, 200u));
+        const int32_t dy = (int32_t)((1.0f - pt) * 12.0f + 0.5f);
+        ui_canvas_t *pc = c;
+        if (dy != 0) {
+            page_c.oy += dy;
+            if (page_c.cy0 < py) page_c.cy0 = py;
+            if (page_c.cy1 > py + ph) page_c.cy1 = py + ph;
+            if (page_c.cx0 < px) page_c.cx0 = px;
+            if (page_c.cx1 > px + pw) page_c.cx1 = px + pw;
+            pc = &page_c;
+        }
+        switch (g_page) {
+        case PAGE_PROCESSES:   paint_processes(pc, px, py, pw, ph); break;
+        case PAGE_PERFORMANCE: paint_performance(pc, px, py, pw, ph); break;
+        case PAGE_BOOT:        paint_boot(pc, px, py, pw, ph); break;
+        case PAGE_DETAILS:     paint_details(pc, px, py, pw, ph); break;
+        default: break;
+        }
     }
 
     if (g_menu_open) paint_menu(c, cw, ch);
@@ -2124,7 +2219,10 @@ static int32_t active_table(void)
 
 static void set_page(page_t page)
 {
-    g_page = page;
+    if (page != g_page) {
+        g_page = page;
+        g_page_changed_ms = ui_now_ms();
+    }
     g_menu_open = false;
 }
 
@@ -2252,7 +2350,8 @@ static void menu_action(menu_action_t action)
         g_sel_pid = pid;
         for (uint32_t i = 0; i < g_detail_view_count; ++i) {
             if (g_procs[g_detail_view[i]].pid != pid) continue;
-            g_scroll[TBL_DETAIL] = (int32_t)i - g_visible_rows[TBL_DETAIL] / 2;
+            g_scroll[TBL_DETAIL].target =
+                (float)(row_top_px(TBL_DETAIL, (int32_t)i) - g_body_h[TBL_DETAIL] / 2);
             clamp_scroll(TBL_DETAIL);
             break;
         }
@@ -2305,9 +2404,13 @@ static void move_selection(int32_t delta_rows, bool absolute)
         next += dir;
     if (next < 0 || next >= (int32_t)rows) return;
     select_row_key(t, row_key(t, row_at(t, (uint32_t)next)));
-    if (next < g_scroll[t]) g_scroll[t] = next;
-    else if (next >= g_scroll[t] + g_visible_rows[t] - 1)
-        g_scroll[t] = next - g_visible_rows[t] + 2;
+    if (g_body_h[t] > 0) {
+        const int32_t top = row_top_px(t, next);
+        const int32_t bottom = top + vrow_h(t, row_at(t, (uint32_t)next));
+        if ((float)top < g_scroll[t].target) g_scroll[t].target = (float)top;
+        else if ((float)bottom > g_scroll[t].target + (float)g_body_h[t])
+            g_scroll[t].target = (float)(bottom - g_body_h[t]);
+    }
     clamp_scroll(t);
 }
 
@@ -2337,11 +2440,11 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
     if (g_drag_table >= 0) {
         int32_t t = g_drag_table;
         if (p->buttons & INPUT_MOUSE_BTN_LEFT) {
-            int32_t span = g_tbl_geo[t].track_h - g_tbl_geo[t].thumb_h;
-            if (span > 0) {
-                g_scroll[t] = g_drag_start_scroll +
-                              (p->y - g_drag_start_y) * g_tbl_geo[t].max_scroll / span;
-                clamp_scroll(t);
+            const float span = (float)(g_tbl_geo[t].track_h - g_tbl_geo[t].thumb_h);
+            if (span > 0.0f) {
+                const float v = g_drag_start_scroll +
+                    (float)(p->y - g_drag_start_y) * (float)g_tbl_geo[t].max_scroll / span;
+                ui_scroll_snap(&g_scroll[t], v, (float)g_tbl_geo[t].max_scroll);
             }
             ui_redraw();
             return;
@@ -2367,12 +2470,15 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
             case HOT_THUMB:
                 g_drag_table = h->a;
                 g_drag_start_y = p->y;
-                g_drag_start_scroll = g_scroll[h->a];
+                g_drag_start_scroll = g_scroll[h->a].target;
                 break;
-            case HOT_TRACK:
-                g_scroll[h->a] += h->b * (g_visible_rows[h->a] - 1);
+            case HOT_TRACK: {
+                const int32_t rh = table_row_h(h->a);
+                const int32_t step = g_body_h[h->a] > rh ? g_body_h[h->a] - rh : rh;
+                g_scroll[h->a].target += (float)(h->b * step);
                 clamp_scroll(h->a);
                 break;
+            }
             case HOT_SCRIM:
 
                 g_menu_open = false;
@@ -2396,6 +2502,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
                    (h->kind == HOT_EXPAND || h->b != TBL_BOOT)) {
             select_row_key(h->kind == HOT_EXPAND ? TBL_PROC : h->b, h->a);
             g_menu_open = true;
+            g_menu_opened_ms = ui_now_ms();
             g_menu_pid = h->a;
             g_menu_x = p->x;
             g_menu_y = p->y;
@@ -2405,7 +2512,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
     if (p->wheel != 0 && !g_menu_open && !g_dialog_open) {
         int32_t t = active_table();
         if (t >= 0) {
-            g_scroll[t] -= p->wheel * 3;
+            g_scroll[t].target -= (float)p->wheel * (float)(table_row_h(t) * 3);
             clamp_scroll(t);
         } else if (g_page == PAGE_PERFORMANCE) {
             uint32_t n = perf_device_count();
@@ -2418,8 +2525,8 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
 
 static void search_changed(void)
 {
-    g_scroll[TBL_PROC] = 0;
-    g_scroll[TBL_DETAIL] = 0;
+    ui_scroll_reset(&g_scroll[TBL_PROC]);
+    ui_scroll_reset(&g_scroll[TBL_DETAIL]);
     build_views();
 }
 
@@ -2535,6 +2642,15 @@ static void on_tick(void)
         (g_disk_state == DISKS_LOADED && g_page == PAGE_PERFORMANCE &&
          now - g_disk_ms >= 30000u))
         refresh_disks();
+
+    bool moving = false;
+    for (int32_t t = 0; t < TBL_COUNT; ++t) {
+        if (ui_scroll_step(&g_scroll[t], now)) moving = true;
+        if (g_sel_init[t] && ui_anim_progress(g_sel_start_ms[t], 160u) < 1.0f) moving = true;
+    }
+    if (ui_anim_progress(g_page_changed_ms, 200u) < 1.0f) moving = true;
+    if (g_menu_open && ui_anim_progress(g_menu_opened_ms, 160u) < 1.0f) moving = true;
+    if (moving) ui_redraw();
 }
 
 int _start(void);

@@ -5,13 +5,31 @@
 #define WM_ANIM_OPEN_MS 220u
 #define WM_ANIM_SHOW_MS 180u
 #define WM_ANIM_HIDE_MS 140u
+#define WM_ANIM_FRAME_MS 200u
+#define WM_ANIM_MENU_MS 180u
+#define WM_ANIM_WORKSPACE_MS 200u
 
 #define WM_PANEL_OPEN_MS  200u
 #define WM_PANEL_CLOSE_MS 150u
 
+static inline float wm_clamp01(float t)
+{
+    if (t < 0.0f) return 0.0f;
+    if (t > 1.0f) return 1.0f;
+    return t;
+}
+
+float wm_ease_out_cubic(float t);
+float wm_ease_in_out_cubic(float t);
+float wm_anim_progress(const wm_state_t *state, uint64_t start_ms,
+                       uint32_t duration_ms, uint64_t now_ms);
+
 void wm_animation_start(wm_state_t *state, wm_window_t *window,
                         wm_transition_t transition, uint32_t duration_ms);
 bool wm_animation_tick(wm_state_t *state, uint64_t now_ms);
+
+void wm_frame_animation_start(wm_state_t *state, wm_window_t *window,
+                              wm_rect_t from, uint32_t duration_ms);
 
 bool wm_panel_animation_tick(wm_state_t *state, uint64_t now_ms);
 

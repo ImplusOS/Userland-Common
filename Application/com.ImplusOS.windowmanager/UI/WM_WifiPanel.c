@@ -73,10 +73,24 @@ static wm_rect_t list_start(wm_rect_t body, const wm_state_t *state)
                        body.h > (uint32_t)offset ? body.h - (uint32_t)offset : 0u};
 }
 
-static wm_rect_t list_row_rect(wm_rect_t list, const wm_scroll_t *scroll,
-                               uint32_t index)
+static float wifi_row_eased(const wm_state_t *state, uint32_t index)
 {
-    int32_t y = list.y - wm_scroll_offset(scroll) + (int32_t)(index * WIFI_ROW_H);
+    if (!state) return 1.0f;
+    const wm_panel_anim_t *anim = &state->wifi_anim;
+    if (!anim->active || !anim->shown || state->settings.reduce_motion) return 1.0f;
+    const uint32_t first = (uint32_t)wm_scroll_offset(&state->wifi_panel.scroll) /
+        (uint32_t)WIFI_ROW_H;
+    const float delay = index > first ? (float)(index - first) * 25.0f : 0.0f;
+    const float t = (1.0f - anim->hidden) * 200.0f;
+    return wm_ease_out_cubic((t - delay) / 150.0f);
+}
+
+static wm_rect_t list_row_rect(const wm_state_t *state, wm_rect_t list,
+                               const wm_scroll_t *scroll, uint32_t index)
+{
+    const float e = wifi_row_eased(state, index);
+    const int32_t dy = (int32_t)((1.0f - e) * (float)WM_PX(8) + 0.5f);
+    int32_t y = list.y - wm_scroll_offset(scroll) + (int32_t)(index * WIFI_ROW_H) + dy;
     return (wm_rect_t){list.x, y, list.w, WIFI_ROW_H - WM_PX(6u)};
 }
 
@@ -248,19 +262,23 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
 
         uint32_t first = (uint32_t)wm_scroll_offset(&p->scroll) / WIFI_ROW_H;
         for (uint32_t i = first; i < p->result_count; ++i) {
-            wm_rect_t row = list_row_rect(list, &p->scroll, i);
+            wm_rect_t row = list_row_rect(state, list, &p->scroll, i);
             if (row.y >= list.y + (int32_t)list.h) break;
             if (!wm_rect_intersects(row, canvas->clip)) continue;
             const wifi_scan_result_t *r = &p->results[i];
             bool is_current = is_connected(state) &&
                 strncmp(r->ssid, p->status.ssid, sizeof(r->ssid)) == 0;
-            uint32_t on_container = th->text;
+            const float cascade = wifi_row_eased(state, i);
+            const uint32_t cascade_pct = (uint32_t)(cascade * 100.0f + 0.5f);
+            uint32_t on_container = color_alpha(th->text, cascade_pct);
 
             if (is_current)
                 wm_canvas_fill_rounded(canvas, row,
-                    wm_pill_radius(row.w, row.h), th->accent_soft);
+                    wm_pill_radius(row.w, row.h),
+                    color_alpha(th->accent_soft, cascade_pct));
             draw_signal_bars(canvas, row.x + WM_PX(16), row.y + (int32_t)row.h / 2 + WM_PX(5),
-                             r->rssi_dbm, on_container, th->border);
+                             r->rssi_dbm, on_container,
+                             color_alpha(th->border, cascade_pct));
             wm_font_draw(&state->font, canvas, row.x + WM_PX(48),
                          row.y + ((int32_t)row.h - (int32_t)THEME_FONT_BODY) / 2,
                          r->ssid, on_container, THEME_FONT_BODY,
@@ -268,7 +286,8 @@ static void draw_list(wm_state_t *state, wm_canvas_t *canvas, wm_rect_t body)
             if (r->security != WIFI_SECURITY_OPEN) {
                 draw_lock_glyph(canvas, row.x + (int32_t)row.w - WM_PX(24),
                                 row.y + (int32_t)row.h / 2,
-                                is_current ? on_container : th->text_dim);
+                                color_alpha(is_current ? th->text : th->text_dim,
+                                            cascade_pct));
             }
         }
     }
@@ -416,7 +435,7 @@ wm_wifi_action_t wm_wifi_panel_hit_test(wm_state_t *state, int32_t x, int32_t y)
 
     wm_rect_t list = list_start(body, state);
     for (uint32_t i = 0u; i < p->result_count; ++i) {
-        wm_rect_t row = list_row_rect(list, &p->scroll, i);
+        wm_rect_t row = list_row_rect(state, list, &p->scroll, i);
         if (!wm_rect_intersects(row, list)) continue;
         if (wm_rect_intersects((wm_rect_t){x, y, 1u, 1u}, row)) {
             bool is_current = is_connected(state) &&

@@ -1,6 +1,7 @@
 #include "../../../../Userland/API/Source/Language.h"
 #include "WM_Ime.h"
 
+#include "../Animation/WM_Animation.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
 #include "../Font/WM_Font.h"
@@ -152,7 +153,10 @@ static void layout_popup(wm_state_t *state)
     wm_ime_t *ime = &state->ime;
     damage_popup(state);
     ime->popup = (wm_rect_t){0, 0, 0u, 0u};
-    if (!composing(ime)) return;
+    if (!composing(ime)) {
+        ime->popup_shown = false;
+        return;
+    }
     uint32_t preedit = 0u;
     for (uint32_t i = 0u; i < ime->preedit_count; ++i) {
         preedit += wm_font_measure(&state->font, ime->preedit[i].text, TEXT_SIZE);
@@ -170,6 +174,10 @@ static void layout_popup(wm_state_t *state)
     }
     ime->popup = place_popup(state, widest + 2u * (uint32_t)PAD_X + WM_PX(8u),
                              (1u + ime->candidate_count) * LINE_H + 2u * (uint32_t)PAD_Y);
+    if (!ime->popup_shown) {
+        ime->popup_shown = true;
+        ime->popup_shown_ms = get_uptime_ms();
+    }
     damage_popup(state);
 }
 
@@ -363,6 +371,11 @@ bool wm_ime_poll(wm_state_t *state, uint64_t now_ms)
         ime->window_id != state->scene.focused_id) {
         wm_ime_finish(state);
     }
+    if (ime->popup_shown &&
+        wm_anim_progress(state, ime->popup_shown_ms, 160u, now_ms) < 1.0f) {
+        damage_popup(state);
+        return true;
+    }
     if (ime->pid <= 0 || ime->pending_count == 0u ||
         now_ms - ime->waiting_since_ms < REPLY_LIMIT_MS) return false;
     engine_lost(state);
@@ -380,13 +393,18 @@ static void draw_text(wm_state_t *state, wm_canvas_t *canvas, int32_t x, int32_t
 void wm_ime_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
     const wm_ime_t *ime = &state->ime;
-    const wm_rect_t box = ime->popup;
+    wm_rect_t box = ime->popup;
     if (box.w == 0u) return;
+    const float e = wm_ease_out_cubic(
+        wm_anim_progress(state, ime->popup_shown_ms, 160u, get_uptime_ms()));
+    const uint32_t pct = (uint32_t)(e * 100.0f + 0.5f);
+    box.y += (int32_t)((1.0f - e) * (float)WM_PX(6) + 0.5f);
     const wm_rect_t halo = {box.x - WM_PX(12), box.y - WM_PX(12), box.w + WM_PX(24u), box.h + WM_PX(24u)};
     if (!wm_rect_intersects(halo, canvas->clip)) return;
     const theme_t *th = &state->theme.color;
     wm_canvas_popup_surface(canvas, box, THEME_RADIUS_SMALL, WM_SHADOW_POPUP,
-                            THEME_SHADOW, 255u, th->border, th->surface);
+                            THEME_SHADOW, (uint8_t)(e * 255.0f + 0.5f),
+                            color_alpha(th->border, pct), color_alpha(th->surface, pct));
     int32_t x = box.x + PAD_X;
     int32_t line = box.y + PAD_Y;
     for (uint32_t i = 0u; i < ime->preedit_count; ++i) {
@@ -394,12 +412,12 @@ void wm_ime_draw(wm_state_t *state, wm_canvas_t *canvas)
         const uint32_t w = wm_font_measure(&state->font, segment->text, TEXT_SIZE);
         if (segment->chosen) {
             wm_canvas_fill_rounded(canvas, (wm_rect_t){x, line, w, LINE_H - WM_PX(4u)},
-                                   2u, th->accent_soft);
+                                   2u, color_alpha(th->accent_soft, pct));
         }
-        draw_text(state, canvas, x, line, segment->text, th->text, TEXT_SIZE);
+        draw_text(state, canvas, x, line, segment->text, color_alpha(th->text, pct), TEXT_SIZE);
         wm_canvas_fill_rounded(canvas,
             (wm_rect_t){x, line + (int32_t)LINE_H - WM_PX(4), w > 2u ? w - 2u : w,
-                        segment->chosen ? 2u : 1u}, 0u, th->accent);
+                        segment->chosen ? 2u : 1u}, 0u, color_alpha(th->accent, pct));
         x += (int32_t)w;
     }
     for (uint32_t i = 0u; i < ime->candidate_count; ++i) {
@@ -408,15 +426,16 @@ void wm_ime_draw(wm_state_t *state, wm_canvas_t *canvas)
         if (c->chosen) {
             wm_canvas_fill_rounded(canvas,
                 (wm_rect_t){box.x + WM_PX(4), line, box.w - WM_PX(8u), LINE_H},
-                THEME_RADIUS_SMALL, th->accent_soft);
+                THEME_RADIUS_SMALL, color_alpha(th->accent_soft, pct));
         }
-        draw_text(state, canvas, box.x + PAD_X, line, c->label, th->text_dim,
-                  THEME_FONT_SMALL);
-        draw_text(state, canvas, box.x + PAD_X + LABEL_W, line, c->text, th->text, TEXT_SIZE);
+        draw_text(state, canvas, box.x + PAD_X, line, c->label,
+                  color_alpha(th->text_dim, pct), THEME_FONT_SMALL);
+        draw_text(state, canvas, box.x + PAD_X + LABEL_W, line, c->text,
+                  color_alpha(th->text, pct), TEXT_SIZE);
         if (c->note[0] != '\0') {
             const uint32_t w = wm_font_measure(&state->font, c->note, THEME_FONT_SMALL);
             draw_text(state, canvas, box.x + (int32_t)box.w - PAD_X - (int32_t)w, line,
-                      c->note, th->text_dim, THEME_FONT_SMALL);
+                      c->note, color_alpha(th->text_dim, pct), THEME_FONT_SMALL);
         }
     }
 }

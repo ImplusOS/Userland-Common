@@ -24,6 +24,7 @@ typedef struct {
     wm_launcher_app_t *entry;
     int32_t            column, row;
     bool               selected;
+    uint64_t           appeared_ms;
 } wm_desktop_item_t;
 
 void wm_desktop_items_load(const wm_state_t *state);

@@ -9,6 +9,39 @@
 #include "../UI/WM_WifiPanel.h"
 #include "../UI/WM_TrayPanel.h"
 
+extern uint64_t get_uptime_ms(void);
+
+float wm_ease_out_cubic(float t)
+{
+    const float inv = 1.0f - wm_clamp01(t);
+    return 1.0f - inv * inv * inv;
+}
+
+float wm_ease_in_out_cubic(float t)
+{
+    const float x = wm_clamp01(t);
+    if (x < 0.5f) return 4.0f * x * x * x;
+    const float inv = -2.0f * x + 2.0f;
+    return 1.0f - inv * inv * inv / 2.0f;
+}
+
+float wm_anim_progress(const wm_state_t *state, uint64_t start_ms,
+                       uint32_t duration_ms, uint64_t now_ms)
+{
+    if (!state || state->settings.reduce_motion || duration_ms == 0u) return 1.0f;
+    if (now_ms <= start_ms) return 0.0f;
+    const uint64_t elapsed = now_ms - start_ms;
+    if (elapsed >= duration_ms) return 1.0f;
+    return (float)elapsed / (float)duration_ms;
+}
+
+static void window_set_scale(wm_window_t *window, float scale_x, float scale_y)
+{
+    window->visual_scale_x = scale_x;
+    window->visual_scale_y = scale_y;
+    window->visual_scale = scale_y;
+}
+
 void wm_animation_start(wm_state_t *state, wm_window_t *window,
                         wm_transition_t transition, uint32_t duration_ms)
 {
@@ -22,14 +55,34 @@ void wm_animation_start(wm_state_t *state, wm_window_t *window,
     if (transition == WM_TRANSITION_SHOW || transition == WM_TRANSITION_RESTORE) {
 
         window->visual_alpha = 0.0f;
-        window->visual_scale = 1.0f;
+        window_set_scale(window, 0.96f, 0.96f);
+        window->visual_offset_x = 0.0f;
         window->visual_offset_y = 12.0f;
+    } else if (transition == WM_TRANSITION_WORKSPACE) {
+        window->visual_alpha = 0.0f;
+        window_set_scale(window, 1.0f, 1.0f);
+        window->visual_offset_x = window->transition_offset_x;
+        window->visual_offset_y = 0.0f;
     } else {
         window->visual_alpha = 1.0f;
-        window->visual_scale = 1.0f;
+        window_set_scale(window, 1.0f, 1.0f);
+        window->visual_offset_x = 0.0f;
         window->visual_offset_y = 0.0f;
     }
     wm_window_mark_frame_damage(state, window);
+}
+
+void wm_frame_animation_start(wm_state_t *state, wm_window_t *window,
+                              wm_rect_t from, uint32_t duration_ms)
+{
+    if (!state || !window) return;
+    if (from.x == window->frame.x && from.y == window->frame.y &&
+        from.w == window->frame.w && from.h == window->frame.h) return;
+    window->frame_anim_from = from;
+    window->frame_anim_start_ms = get_uptime_ms();
+    if (state->settings.reduce_motion) duration_ms = 1u;
+    window->frame_anim_duration_ms = duration_ms == 0u ? 1u : duration_ms;
+    window->frame_anim_active = true;
 }
 
 bool wm_animation_tick(wm_state_t *state, uint64_t now_ms)
@@ -45,18 +98,33 @@ bool wm_animation_tick(wm_state_t *state, uint64_t now_ms)
         float progress = elapsed >= window->transition_duration_ms ? 1.0f :
             (float)elapsed / (float)window->transition_duration_ms;
         bool appearing = window->transition == WM_TRANSITION_SHOW ||
-                         window->transition == WM_TRANSITION_RESTORE;
+                         window->transition == WM_TRANSITION_RESTORE ||
+                         window->transition == WM_TRANSITION_WORKSPACE;
 
-        float inv = 1.0f - progress;
-        float eased = appearing ? 1.0f - inv * inv * inv
+        float eased = appearing ? wm_ease_out_cubic(progress)
                                 : progress * progress * progress;
-        if (appearing) {
+        if (window->transition == WM_TRANSITION_WORKSPACE) {
             window->visual_alpha = eased;
-            window->visual_scale = 1.0f;
+            window_set_scale(window, 1.0f, 1.0f);
+            window->visual_offset_x = window->transition_offset_x * (1.0f - eased);
+            window->visual_offset_y = 0.0f;
+        } else if (appearing) {
+            const float scale = 0.96f + 0.04f * eased;
+            window->visual_alpha = eased;
+            window_set_scale(window, scale, scale);
+            window->visual_offset_x = 0.0f;
             window->visual_offset_y = 12.0f * (1.0f - eased);
-        } else {
+        } else if (window->transition == WM_TRANSITION_MINIMIZE) {
+            const float scale = 1.0f - 0.08f * eased;
             window->visual_alpha = 1.0f - eased;
-            window->visual_scale = 1.0f;
+            window_set_scale(window, scale, scale);
+            window->visual_offset_x = 0.0f;
+            window->visual_offset_y = 10.0f * eased;
+        } else {
+            const float scale = 1.0f - 0.03f * eased;
+            window->visual_alpha = 1.0f - eased;
+            window_set_scale(window, scale, scale);
+            window->visual_offset_x = 0.0f;
             window->visual_offset_y = 8.0f * eased;
         }
         wm_rect_t new_bounds = wm_window_visual_bounds(state, window);
@@ -70,16 +138,61 @@ bool wm_animation_tick(wm_state_t *state, uint64_t now_ms)
         window->transition = WM_TRANSITION_NONE;
         if (appearing) {
             window->visual_alpha = 1.0f;
-            window->visual_scale = 1.0f;
+            window_set_scale(window, 1.0f, 1.0f);
+            window->visual_offset_x = 0.0f;
             window->visual_offset_y = 0.0f;
         } else if (completed == WM_TRANSITION_CLOSE) {
             wm_scene_destroy_immediate(state, id);
         } else {
             window->visual_alpha = 0.0f;
-            window->visual_scale = 1.0f;
+            window_set_scale(window, 1.0f, 1.0f);
+            window->visual_offset_x = 0.0f;
             if (completed == WM_TRANSITION_MINIMIZE) window->minimized = true;
 
             wm_window_mark_frame_damage(state, window);
+        }
+    }
+    for (uint32_t id = 1u; id <= WM_MAX_WINDOWS; ++id) {
+        wm_window_t *window = state->scene.id_table[id];
+        if (!window || !window->frame_anim_active) continue;
+        active = true;
+        wm_rect_t old_bounds = wm_window_visual_bounds(state, window);
+        const uint64_t elapsed = now_ms >= window->frame_anim_start_ms ?
+            now_ms - window->frame_anim_start_ms : 0u;
+        const float progress = elapsed >= window->frame_anim_duration_ms ? 1.0f :
+            (float)elapsed / (float)window->frame_anim_duration_ms;
+        const float eased = wm_ease_in_out_cubic(progress);
+        const uint32_t title = window->is_system ? 0u : state->theme.title_height;
+        const float from_w = (float)window->frame_anim_from.w;
+        const float from_h = (float)(window->frame_anim_from.h + title);
+        const float to_w = (float)window->frame.w;
+        const float to_h = (float)(window->frame.h + title);
+        const float want_w = from_w + (to_w - from_w) * eased;
+        const float want_h = from_h + (to_h - from_h) * eased;
+        const float want_x = (float)window->frame_anim_from.x +
+            (float)(window->frame.x - window->frame_anim_from.x) * eased;
+        const float want_y = (float)window->frame_anim_from.y +
+            (float)(window->frame.y - window->frame_anim_from.y) * eased;
+        window_set_scale(window,
+                         to_w > 0.0f ? want_w / to_w : 1.0f,
+                         to_h > 0.0f ? want_h / to_h : 1.0f);
+        window->visual_offset_x = want_x - (float)window->frame.x -
+            (to_w - want_w) * 0.5f;
+        window->visual_offset_y = want_y - (float)window->frame.y -
+            (to_h - want_h) * 0.5f;
+        wm_rect_t new_bounds = wm_window_visual_bounds(state, window);
+        wm_rect_t merged = wm_rect_union(old_bounds, new_bounds);
+        wm_rect_t screen = {0, 0, state->compositor.framebuffer_width,
+                            state->compositor.framebuffer_height};
+        wm_region_add(&state->compositor.damage, merged, screen);
+        if (progress < 1.0f) continue;
+        window->frame_anim_active = false;
+        window->visual_scale_x = 0.0f;
+        window->visual_scale_y = 0.0f;
+        window->visual_offset_x = 0.0f;
+        if (window->transition == WM_TRANSITION_NONE) {
+            window->visual_scale = 1.0f;
+            window->visual_offset_y = 0.0f;
         }
     }
     return active;

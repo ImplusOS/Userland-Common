@@ -39,12 +39,12 @@ void wm_arrange_toggle_maximize(wm_state_t *state, wm_window_t *window)
     if (!state || !window) return;
     if (window->maximized) {
         window->maximized = false;
-        wm_scene_set_frame(state, window, window->restore_frame);
+        wm_scene_set_frame_animated(state, window, window->restore_frame);
         return;
     }
     if (!is_half(state, window)) window->restore_frame = window->frame;
     window->maximized = true;
-    wm_scene_set_frame(state, window, wm_scene_maximized_frame(state, window));
+    wm_scene_set_frame_animated(state, window, wm_scene_maximized_frame(state, window));
 }
 
 void wm_arrange_half(wm_state_t *state, wm_window_t *window, wm_side_t side)
@@ -52,7 +52,7 @@ void wm_arrange_half(wm_state_t *state, wm_window_t *window, wm_side_t side)
     if (!wm_arrange_can_resize(window)) return;
     if (!window->maximized && !is_half(state, window)) window->restore_frame = window->frame;
     window->maximized = false;
-    wm_scene_set_frame(state, window, half_frame(state, window, side));
+    wm_scene_set_frame_animated(state, window, half_frame(state, window, side));
 }
 
 void wm_arrange_after_drag(wm_state_t *state, wm_window_t *window)
@@ -72,7 +72,7 @@ void wm_arrange_after_drag(wm_state_t *state, wm_window_t *window)
 void wm_arrange_step_down(wm_state_t *state, wm_window_t *window)
 {
     if (window->maximized) wm_arrange_toggle_maximize(state, window);
-    else if (is_half(state, window)) wm_scene_set_frame(state, window, window->restore_frame);
+    else if (is_half(state, window)) wm_scene_set_frame_animated(state, window, window->restore_frame);
     else wm_scene_minimize(state, window);
 }
 

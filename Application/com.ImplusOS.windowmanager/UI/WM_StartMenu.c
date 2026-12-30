@@ -225,13 +225,28 @@ bool wm_start_menu_scroll_page(wm_state_t *state, int32_t pages)
     return wm_start_menu_scroll(state, pages * page);
 }
 
+static float cascade_eased(const wm_state_t *state, uint32_t row)
+{
+    if (!state) return 1.0f;
+    const wm_panel_anim_t *anim = &state->launcher_anim;
+    if (!anim->active || !anim->shown || state->settings.reduce_motion) return 1.0f;
+    const uint32_t pitch = row_pitch();
+    const uint32_t first = pitch != 0u ?
+        (uint32_t)wm_scroll_offset(&state->launcher_scroll) / pitch : 0u;
+    const float delay = row > first ? (float)(row - first) * 25.0f : 0.0f;
+    const float t = (1.0f - anim->hidden) * 200.0f;
+    return wm_ease_out_cubic((t - delay) / 150.0f);
+}
+
 static wm_rect_t card_rect(const wm_state_t *state, uint32_t row)
 {
     wm_rect_t vp = app_viewport_rect(state);
+    const float e = cascade_eased(state, row);
+    const int32_t dy = (int32_t)((1.0f - e) * (float)WM_PX(10) + 0.5f);
     return (wm_rect_t){
         vp.x,
         vp.y + (int32_t)(row * row_pitch()) -
-            wm_scroll_offset(&state->launcher_scroll),
+            wm_scroll_offset(&state->launcher_scroll) + dy,
         vp.w,
         sm_card_height()
     };
@@ -374,6 +389,8 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
             bool pointed = state->launcher_hover_index == (int32_t)app_index;
             bool selected = state->launcher_hover_index < 0 &&
                 state->launcher_selected_index == (int32_t)app_index;
+            const float cascade = cascade_eased(state, row);
+            const uint32_t cascade_pct = (uint32_t)(cascade * 100.0f + 0.5f);
             uint32_t row_radius = THEME_RADIUS;
             uint32_t row_container = container;
             uint32_t on_row = th->text;
@@ -382,31 +399,34 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                 row_container = th->accent_soft;
                 on_row = th->text;
                 on_row_dim = th->text;
-                wm_canvas_fill_rounded(canvas, card, row_radius, row_container);
+                wm_canvas_fill_rounded(canvas, card, row_radius,
+                                       color_alpha(row_container, cascade_pct));
             } else if (pointed) {
                 row_container = color_mix(container, th->text,
                                                   THEME_HOVER_PCT);
-                wm_canvas_fill_rounded(canvas, card, row_radius, row_container);
+                wm_canvas_fill_rounded(canvas, card, row_radius,
+                                       color_alpha(row_container, cascade_pct));
             }
 
             wm_rect_t icon_rect = {card.x + WM_PX(10), card.y + (int32_t)(card.h - WM_PX(36u)) / 2,
                                    WM_PX(36u), WM_PX(36u)};
             if (app->icon_pixels) {
                 wm_canvas_blit_scaled(canvas, icon_rect, app->icon_pixels,
-                                      app->icon_width, app->icon_height, 255u,
+                                      app->icon_width, app->icon_height,
+                                      (uint8_t)(cascade * 255.0f + 0.5f),
                                       THEME_RADIUS);
             } else if (app->vector_icon >= 0) {
                 wm_canvas_fill_rounded(canvas, icon_rect,
                     wm_pill_radius(icon_rect.w, icon_rect.h),
-                    th->accent_soft);
+                    color_alpha(th->accent_soft, cascade_pct));
                 wm_icon_draw(canvas,
                     (wm_rect_t){icon_rect.x + WM_PX(8), icon_rect.y + WM_PX(8),
                                 icon_rect.w - WM_PX(16u), icon_rect.h - WM_PX(16u)},
-                    (wm_icon_kind_t)app->vector_icon, th->text);
+                    (wm_icon_kind_t)app->vector_icon, color_alpha(th->text, cascade_pct));
             } else {
                 wm_canvas_fill_rounded(canvas, icon_rect,
                     wm_pill_radius(icon_rect.w, icon_rect.h),
-                    th->accent_soft);
+                    color_alpha(th->accent_soft, cascade_pct));
                 const char *badge = app->badge[0] ? app->badge : "?";
                 uint32_t badge_w = wm_font_measure(&state->font, badge,
                                                    THEME_FONT_BODY);
@@ -414,7 +434,7 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                              icon_rect.x + (int32_t)(icon_rect.w - badge_w)/2,
                              icon_rect.y +
                                  (int32_t)(icon_rect.h - (uint32_t)THEME_FONT_BODY)/2,
-                             badge, th->text,
+                             badge, color_alpha(th->text, cascade_pct),
                              THEME_FONT_BODY, WM_PX(32u));
             }
 
@@ -429,9 +449,10 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                                        chip_w, chip_h};
                 wm_canvas_stroke_rounded(canvas, chip_rect,
                     THEME_RADIUS,
-                    1u, th->border);
+                    1u, color_alpha(th->border, cascade_pct));
                 wm_font_draw(&state->font, canvas, chip_rect.x + WM_PX(9),
-                             chip_rect.y + WM_PX(5), chip, on_row_dim,
+                             chip_rect.y + WM_PX(5), chip,
+                             color_alpha(on_row_dim, cascade_pct),
                              THEME_FONT_SMALL, chip_w);
                 uint32_t consumed = chip_w + WM_PX(20u);
                 text_limit = text_limit > consumed ? text_limit - consumed : 0u;
@@ -441,7 +462,8 @@ static void draw_menu(wm_state_t *state, wm_canvas_t *canvas)
                 ((int32_t)card.h - (int32_t)THEME_FONT_BODY) / 2;
             wm_font_draw(&state->font, canvas,
                          card.x + WM_PX(58), name_y,
-                         TR(app->name), on_row, THEME_FONT_BODY, text_limit);
+                         TR(app->name), color_alpha(on_row, cascade_pct),
+                         THEME_FONT_BODY, text_limit);
         }
 
         if (total == 0u) {

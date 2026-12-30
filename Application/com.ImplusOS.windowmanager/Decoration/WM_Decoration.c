@@ -57,11 +57,12 @@ static wm_rect_t visual_frame(const wm_state_t *state, const wm_window_t *window
 {
     uint32_t title      = window->is_system ? 0u : state->theme.title_height;
     uint32_t total_h    = window->frame.h + title;
-    uint32_t width      = (uint32_t)((float)window->frame.w * window->visual_scale);
-    uint32_t height     = (uint32_t)((float)total_h     * window->visual_scale);
+    uint32_t width      = (uint32_t)((float)window->frame.w * wm_window_scale_x(window));
+    uint32_t height     = (uint32_t)((float)total_h     * wm_window_scale_y(window));
     return (wm_rect_t){
-        window->frame.x + (int32_t)((window->frame.w - width)  / 2u),
-        window->frame.y + (int32_t)((total_h       - height) / 2u) +
+        window->frame.x + (int32_t)(((int64_t)window->frame.w - (int64_t)width) / 2) +
+            (int32_t)window->visual_offset_x,
+        window->frame.y + (int32_t)(((int64_t)total_h - (int64_t)height) / 2) +
             (int32_t)window->visual_offset_y,
         width, height
     };
@@ -200,7 +201,9 @@ static void draw_shadow(wm_state_t *state, wm_canvas_t *canvas,
 
 static bool is_unscaled(const wm_window_t *window)
 {
-    return window->visual_scale > 0.999f && window->visual_scale < 1.001f;
+    return !wm_window_is_scaled(window) && !window->frame_anim_active &&
+           window->visual_offset_x > -0.5f && window->visual_offset_x < 0.5f &&
+           window->visual_offset_y > -0.5f && window->visual_offset_y < 0.5f;
 }
 
 static bool rect_contains_rect(wm_rect_t outer, wm_rect_t inner)
@@ -310,7 +313,7 @@ void wm_decoration_draw_window(wm_state_t *state, wm_canvas_t *canvas,
     }
 
     uint32_t title_h = (uint32_t)((float)state->theme.title_height *
-                                   window->visual_scale);
+                                   wm_window_scale_y(window));
     if (title_h > frame.h) title_h = frame.h;
     wm_rect_t content = {
         frame.x+1,

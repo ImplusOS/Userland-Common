@@ -40,7 +40,8 @@ desktop_settings_t g_settings;
 static struct {
     ui_app_t *app;
     page_id_t page;
-    int32_t scroll;
+    ui_scroll_t scroll;
+    uint64_t page_changed_ms;
     int32_t content;
     int32_t view;
 
@@ -80,7 +81,7 @@ void settings_changed(void)
 
 void select_page_top(void)
 {
-    g.scroll = 0;
+    ui_scroll_reset(&g.scroll);
     g.focus = NULL;
 }
 
@@ -161,6 +162,34 @@ void row_text(const char *label, const char *value)
              theme_now()->text_dim, g.width * 2 / 3 - 16);
 }
 
+typedef struct {
+    hot_action_t  action;
+    const char   *label;
+    float         from, to;
+    uint64_t      start_ms;
+    bool          init;
+} knob_anim_t;
+
+#define KNOB_ANIMS_MAX 32u
+
+static knob_anim_t g_knobs[KNOB_ANIMS_MAX];
+static uint32_t    g_knob_count;
+
+static float knob_displayed(const knob_anim_t *k)
+{
+    const float t = ui_ease_in_out_cubic(ui_anim_progress(k->start_ms, 180u));
+    return k->from + (k->to - k->from) * t;
+}
+
+static bool knob_animating(void)
+{
+    for (uint32_t i = 0u; i < g_knob_count; ++i) {
+        if (g_knobs[i].init && ui_anim_progress(g_knobs[i].start_ms, 180u) < 1.0f)
+            return true;
+    }
+    return false;
+}
+
 void row_switch(const char *label, const char *detail, bool on, hot_action_t action)
 {
     const theme_t *t = theme_now();
@@ -170,9 +199,34 @@ void row_switch(const char *label, const char *detail, bool on, hot_action_t act
     labels(y, label, detail, g.width - SWITCH_W - 48);
     const int32_t x = g.left + g.width - 16 - SWITCH_W;
     const int32_t sy = y + (h - SWITCH_H) / 2;
-    ui_draw_round(g.canvas, x, sy, SWITCH_W, SWITCH_H, SWITCH_H / 2, on ? t->accent : t->border);
-    ui_draw_round(g.canvas, on ? x + SWITCH_W - KNOB - 4 : x + 4, sy + 4, KNOB, KNOB, KNOB / 2,
-                  on ? t->on_accent : t->surface);
+    const float want = on ? 1.0f : 0.0f;
+    knob_anim_t *k = NULL;
+    for (uint32_t i = 0u; i < g_knob_count; ++i) {
+        if (g_knobs[i].action == action && g_knobs[i].label == label) { k = &g_knobs[i]; break; }
+    }
+    if (!k && g_knob_count < KNOB_ANIMS_MAX) {
+        k = &g_knobs[g_knob_count++];
+        k->action = action;
+        k->label = label;
+        k->from = k->to = want;
+        k->start_ms = ui_now_ms();
+        k->init = true;
+    }
+    float shown = want;
+    if (k) {
+        if (k->to != want) {
+            k->from = knob_displayed(k);
+            k->to = want;
+            k->start_ms = ui_now_ms();
+        }
+        shown = knob_displayed(k);
+    }
+    const int32_t kx = x + 4 + (int32_t)((float)(SWITCH_W - KNOB - 8) * shown + 0.5f);
+    const uint32_t mix = (uint32_t)(shown * 100.0f + 0.5f);
+    ui_draw_round(g.canvas, x, sy, SWITCH_W, SWITCH_H, SWITCH_H / 2,
+                  color_mix(t->border, t->accent, mix));
+    ui_draw_round(g.canvas, kx, sy + 4, KNOB, KNOB, KNOB / 2,
+                  color_mix(t->surface, t->on_accent, mix));
     add_hot((hot_t){g.left, y, g.width, h, HOT_CLICK, action, 0, NULL});
 }
 
@@ -279,11 +333,14 @@ static void draw_nav(ui_canvas_t *c)
     }
 }
 
+static int32_t scroll_most(void)
+{
+    return g.content > g.view ? g.content - g.view : 0;
+}
+
 static void clamp_scroll(void)
 {
-    const int32_t most = g.content > g.view ? g.content - g.view : 0;
-    if (g.scroll > most) g.scroll = most;
-    if (g.scroll < 0) g.scroll = 0;
+    ui_scroll_clamp(&g.scroll, (float)scroll_most());
 }
 
 static void on_paint(ui_widget_t *w, ui_canvas_t *c)
@@ -307,9 +364,12 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
     g.width = c->w - NAV_W - PAGE_MARGIN * 2;
     g.view = c->h - TITLE_H;
     clamp_scroll();
-    g.y = TITLE_H - g.scroll;
+    const int32_t scroll_off = ui_scroll_offset(&g.scroll);
+    const float page_t = ui_ease_out_cubic(ui_anim_progress(g.page_changed_ms, 200u));
+    const int32_t page_dy = (int32_t)((1.0f - page_t) * 14.0f + 0.5f);
+    g.y = TITLE_H - scroll_off + page_dy;
     page_draw(g.page);
-    g.content = g.y + g.scroll - TITLE_H + PAGE_MARGIN;
+    g.content = g.y - page_dy + scroll_off - TITLE_H + PAGE_MARGIN;
     g.canvas = c;
     g.in_page = false;
 
@@ -317,7 +377,7 @@ static void on_paint(ui_widget_t *w, ui_canvas_t *c)
                   t->text, c->w - NAV_W - PAGE_MARGIN, TEXT_WEIGHT_SEMIBOLD);
     if (g.content > g.view) {
         const int32_t bar = g.view * g.view / g.content;
-        const int32_t at = (g.view - bar) * g.scroll / (g.content - g.view);
+        const int32_t at = (g.view - bar) * scroll_off / (g.content - g.view);
         ui_draw_round(c, c->w - 8, TITLE_H + at, 4, bar, 2, t->border);
     }
 }
@@ -347,8 +407,9 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
     g.mouse_y = p->y;
     g.mouse_inside = p->inside;
     if (p->wheel != 0 && p->x > NAV_W) {
-        g.scroll -= p->wheel * SCROLL_STEP;
-        clamp_scroll();
+        (void)ui_scroll_to(&g.scroll,
+                           g.scroll.target - (float)p->wheel * (float)SCROLL_STEP,
+                           (float)scroll_most());
     }
     if ((p->pressed & INPUT_MOUSE_BTN_LEFT) != 0u) {
         const hot_t *h = hot_at(p->x, p->y);
@@ -357,6 +418,7 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
             const hot_t hit = *h;
             if (hit.kind == HOT_PAGE) {
                 g.page = (page_id_t)hit.index;
+                g.page_changed_ms = ui_now_ms();
                 select_page_top();
                 page_opened(g.page);
             } else if (hit.kind == HOT_FIELD) {
@@ -415,8 +477,8 @@ static bool on_key(const input_keyboard_event_t *event)
         return true;
     }
     if (event->keycode == KEY_PAGEDOWN || event->keycode == KEY_PAGEUP) {
-        g.scroll += event->keycode == KEY_PAGEDOWN ? g.view / 2 : -g.view / 2;
-        clamp_scroll();
+        const int32_t step = event->keycode == KEY_PAGEDOWN ? g.view / 2 : -g.view / 2;
+        (void)ui_scroll_to(&g.scroll, g.scroll.target + (float)step, (float)scroll_most());
         return true;
     }
     if (g.focus == NULL) return false;
@@ -445,6 +507,15 @@ static bool on_key(const input_keyboard_event_t *event)
     return false;
 }
 
+static void app_tick(void)
+{
+    pages_tick();
+    bool moving = ui_scroll_step(&g.scroll, ui_now_ms());
+    if (ui_anim_progress(g.page_changed_ms, 200u) < 1.0f) moving = true;
+    if (knob_animating()) moving = true;
+    if (moving) ui_redraw();
+}
+
 void _start(void)
 {
     (void)settings_load(&g_settings);
@@ -452,7 +523,7 @@ void _start(void)
     if (g.app == NULL) process_exit(1);
     ui_canvas(g.app->root, on_paint, on_pointer, NULL);
     g.app->on_key = on_key;
-    g.app->on_tick = pages_tick;
+    g.app->on_tick = app_tick;
     char wanted[16];
     if (process_get_launch_argument(wanted, sizeof(wanted)) > 0 &&
         wanted[0] >= '0' && wanted[0] < '0' + (char)PAGE_COUNT) {

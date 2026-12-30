@@ -28,11 +28,13 @@ static wm_rect_t content_bounds(const wm_window_t *window)
 static bool window_can_use_partial_content_damage(const wm_window_t *window)
 {
     if (!window || !wm_window_on_screen(window) ||
-        window->close_requested || window->transition != WM_TRANSITION_NONE)
+        window->close_requested || window->transition != WM_TRANSITION_NONE ||
+        window->frame_anim_active)
         return false;
     return window->visual_alpha >= 0.999f &&
-           window->visual_scale >= 0.999f &&
-           window->visual_scale <= 1.001f &&
+           !wm_window_is_scaled(window) &&
+           window->visual_offset_x > -0.5f &&
+           window->visual_offset_x < 0.5f &&
            window->visual_offset_y > -0.5f &&
            window->visual_offset_y < 0.5f;
 }
@@ -168,15 +170,18 @@ wm_window_t *wm_scene_input_target(wm_state_t *state, wm_window_t *window)
 wm_rect_t wm_window_visual_bounds(const wm_state_t *state, const wm_window_t *window)
 {
     if (!state || !window) return (wm_rect_t){0, 0, 0, 0};
-    float scale = window->visual_scale;
-    if (scale <= 0.0f) scale = 1.0f;
+    const float scale_x = wm_window_scale_x(window);
+    const float scale_y = wm_window_scale_y(window);
     uint32_t title_height = window->is_system ? 0u : state->theme.title_height;
     uint32_t total_height = window->frame.h + title_height;
-    uint32_t width = (uint32_t)((float)window->frame.w * scale);
-    uint32_t height = (uint32_t)((float)total_height * scale);
-    int32_t x = window->frame.x + (int32_t)((window->frame.w - width) / 2u);
-    int32_t y = window->frame.y + (int32_t)((total_height - height) / 2u) +
-                (int32_t)window->visual_offset_y;
+    uint32_t width = (uint32_t)((float)window->frame.w * scale_x);
+    uint32_t height = (uint32_t)((float)total_height * scale_y);
+    int32_t x = window->frame.x +
+        (int32_t)(((int64_t)window->frame.w - (int64_t)width) / 2) +
+        (int32_t)window->visual_offset_x;
+    int32_t y = window->frame.y +
+        (int32_t)(((int64_t)total_height - (int64_t)height) / 2) +
+        (int32_t)window->visual_offset_y;
     uint32_t margin = window->is_system ? 0u :
         state->theme.shadow_size * 2u + 6u;
     return (wm_rect_t){
@@ -468,6 +473,12 @@ bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
 
     bool size_changed = frame.w != window->frame.w || frame.h != window->frame.h;
 
+    window->frame_anim_active = false;
+    window->visual_scale_x = 0.0f;
+    window->visual_scale_y = 0.0f;
+    window->visual_offset_x = 0.0f;
+    if (window->transition == WM_TRANSITION_NONE) window->visual_offset_y = 0.0f;
+
     wm_window_mark_visual_damage(state, window);
     if (size_changed && !allocate_surface(window, frame.w, frame.h, true))
         return false;
@@ -488,6 +499,30 @@ bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
         };
         ipc_send_message(window->owner_pid, &resized, sizeof(resized));
     }
+    return true;
+}
+
+bool wm_scene_set_frame_animated(wm_state_t *state, wm_window_t *window, wm_rect_t frame)
+{
+    if (!state || !window) return false;
+    wm_rect_t from = window->frame;
+    if (window->frame_anim_active) {
+        const wm_rect_t b = wm_window_visual_bounds(state, window);
+        const uint32_t margin = window->is_system ? 0u :
+            state->theme.shadow_size * 2u + 6u;
+        const uint32_t title = window->is_system ? 0u : state->theme.title_height;
+        const uint32_t w = b.w > margin * 2u ? b.w - margin * 2u : 0u;
+        const uint32_t h = b.h > margin * 2u + title ? b.h - margin * 2u - title : 0u;
+        if (w != 0u && h != 0u)
+            from = (wm_rect_t){b.x + (int32_t)margin, b.y + (int32_t)margin, w, h};
+        else
+            from = window->frame_anim_from;
+    }
+    if (!wm_scene_set_frame(state, window, frame)) return false;
+    const uint64_t from_px = (uint64_t)from.w * (uint64_t)from.h;
+    const uint64_t to_px = (uint64_t)window->frame.w * (uint64_t)window->frame.h;
+    if (from_px <= 4000000u && to_px <= 4000000u)
+        wm_frame_animation_start(state, window, from, WM_ANIM_FRAME_MS);
     return true;
 }
 

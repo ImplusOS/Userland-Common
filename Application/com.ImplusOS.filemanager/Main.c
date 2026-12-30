@@ -1126,6 +1126,7 @@ void fm_open_menu(int32_t x, int32_t y, fm_cmd_t which)
         break;
     }
     g.menu_open = g.menu_count > 0;
+    if (g.menu_open) g.menu_opened_ms = get_uptime_ms();
 }
 
 static void set_sort(fm_sort_t s, bool desc)
@@ -1190,8 +1191,18 @@ void fm_run_command(fm_cmd_t cmd)
     case CMD_SORT_SIZE:       set_sort(SORT_SIZE, g.sort_desc); break;
     case CMD_SORT_ASC:        set_sort(g.sort, false); break;
     case CMD_SORT_DESC:       set_sort(g.sort, true); break;
-    case CMD_VIEW_DETAILS:    g.view_mode = VIEW_DETAILS; g.scroll = 0; g.ensure_visible = true; break;
-    case CMD_VIEW_ICONS:      g.view_mode = VIEW_ICONS; g.scroll = 0; g.ensure_visible = true; break;
+    case CMD_VIEW_DETAILS:
+        g.view_mode = VIEW_DETAILS;
+        g.scroll.target = 0.0f;
+        g.view_changed_ms = get_uptime_ms();
+        g.ensure_visible = true;
+        break;
+    case CMD_VIEW_ICONS:
+        g.view_mode = VIEW_ICONS;
+        g.scroll.target = 0.0f;
+        g.view_changed_ms = get_uptime_ms();
+        g.ensure_visible = true;
+        break;
     case CMD_TOGGLE_PREVIEW:  g.show_preview = !g.show_preview; break;
     case CMD_TOGGLE_HIDDEN:   g.show_hidden = !g.show_hidden; fm_rebuild_view(); break;
     case CMD_SELECT_ALL:      fm_select_all(true); break;
@@ -1253,10 +1264,11 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
 
     if (g.dragging_thumb) {
         if (p->buttons & INPUT_MOUSE_BTN_LEFT) {
-            int32_t span = g.scroll_geo.track_h - g.scroll_geo.thumb_h;
-            if (span > 0) {
-                g.scroll = g.drag_scroll_start + (p->y - g.drag_scroll_y) * g.scroll_geo.max_scroll / span;
-                fm_clamp_scroll();
+            const float span = (float)(g.scroll_geo.track_h - g.scroll_geo.thumb_h);
+            if (span > 0.0f) {
+                const float v = g.drag_scroll_start +
+                    (float)(p->y - g.drag_scroll_y) * (float)g.scroll_geo.max_scroll / span;
+                ui_scroll_snap(&g.scroll, v, (float)g.scroll_geo.max_scroll);
             }
             ui_redraw();
             return;
@@ -1376,10 +1388,11 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
         case HOT_THUMB:
             g.dragging_thumb = true;
             g.drag_scroll_y = p->y;
-            g.drag_scroll_start = g.scroll;
+            g.drag_scroll_start = g.scroll.target;
             break;
         case HOT_TRACK:
-            g.scroll += h->b * (g.visible_rows > 1 ? g.visible_rows - 1 : 1);
+            g.scroll.target += (float)(h->b * (g.visible_rows > 1 ? g.visible_rows - 1 : 1) *
+                                       fm_scroll_pitch());
             fm_clamp_scroll();
             break;
         case HOT_ADDRESS:
@@ -1422,7 +1435,8 @@ static void on_pointer(ui_widget_t *w, const ui_pointer_t *p)
         int32_t lx, ly, lw, lh;
         fm_list_area(&lx, &ly, &lw, &lh);
         if (p->x >= lx && p->x < lx + lw) {
-            g.scroll -= p->wheel * (g.view_mode == VIEW_ICONS ? 1 : 3);
+            g.scroll.target -= (float)p->wheel *
+                (float)(g.view_mode == VIEW_ICONS ? FM_TILE_H : FM_ROW_H * 3);
             fm_clamp_scroll();
         }
     }
@@ -1474,7 +1488,7 @@ static void on_text(const char *text)
         fm_edit_insert(&g.address, text);
     } else if (g.focus == FOCUS_SEARCH) {
         fm_edit_insert(&g.search, text);
-        g.scroll = 0;
+        ui_scroll_reset(&g.scroll);
         fm_rebuild_view();
     }
 }
@@ -1545,7 +1559,7 @@ static bool on_key(const input_keyboard_event_t *ev)
         snprintf(before, sizeof(before), "%s", g.search.buf);
         if (fm_edit_key(&g.search, ev)) {
             if (strcmp(before, g.search.buf) != 0) {
-                g.scroll = 0;
+                ui_scroll_reset(&g.scroll);
                 fm_rebuild_view();
             }
             return true;
@@ -1610,6 +1624,9 @@ static bool on_key(const input_keyboard_event_t *ev)
 static void on_tick(void)
 {
     uint64_t now = get_uptime_ms();
+    if (ui_scroll_step(&g.scroll, now)) ui_redraw();
+    if (ui_anim_progress(g.view_changed_ms, 200u) < 1.0f) ui_redraw();
+    if (g.menu_open && ui_anim_progress(g.menu_opened_ms, 160u) < 1.0f) ui_redraw();
     fm_job_tick();
     watch_server();
     watch_disk();

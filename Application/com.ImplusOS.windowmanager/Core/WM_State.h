@@ -96,7 +96,8 @@ typedef enum {
     WM_TRANSITION_SHOW,
     WM_TRANSITION_CLOSE,
     WM_TRANSITION_MINIMIZE,
-    WM_TRANSITION_RESTORE
+    WM_TRANSITION_RESTORE,
+    WM_TRANSITION_WORKSPACE
 } wm_transition_t;
 
 typedef enum {
@@ -187,7 +188,15 @@ typedef struct wm_window {
     uint32_t transition_duration_ms;
     float visual_alpha;
     float visual_scale;
+    float visual_scale_x;
+    float visual_scale_y;
+    float visual_offset_x;
     float visual_offset_y;
+    float transition_offset_x;
+    wm_rect_t frame_anim_from;
+    uint64_t frame_anim_start_ms;
+    uint32_t frame_anim_duration_ms;
+    bool frame_anim_active;
 } wm_window_t;
 
 #define WM_WORKSPACE_COUNT 4u
@@ -195,6 +204,27 @@ typedef struct wm_window {
 static inline bool wm_window_on_screen(const wm_window_t *window)
 {
     return window->visible && !window->minimized && !window->away;
+}
+
+static inline float wm_window_scale_x(const wm_window_t *window)
+{
+    if (!window) return 1.0f;
+    if (window->visual_scale_x > 0.0f) return window->visual_scale_x;
+    return window->visual_scale > 0.0f ? window->visual_scale : 1.0f;
+}
+
+static inline float wm_window_scale_y(const wm_window_t *window)
+{
+    if (!window) return 1.0f;
+    if (window->visual_scale_y > 0.0f) return window->visual_scale_y;
+    return window->visual_scale > 0.0f ? window->visual_scale : 1.0f;
+}
+
+static inline bool wm_window_is_scaled(const wm_window_t *window)
+{
+    const float sx = wm_window_scale_x(window);
+    const float sy = wm_window_scale_y(window);
+    return sx < 0.999f || sx > 1.001f || sy < 0.999f || sy > 1.001f;
 }
 
 typedef struct {
@@ -303,6 +333,10 @@ typedef struct {
     uint64_t start_ms;
     uint32_t duration_ms;
     bool active;
+    float anim_offset_y;
+    int32_t layout_y;
+    uint64_t anim_last_ms;
+    bool layout_valid;
 } wm_notification_t;
 
 typedef struct {
@@ -432,6 +466,8 @@ typedef struct {
     uint32_t  caret_window;
     wm_rect_t caret;
     wm_rect_t popup;
+    uint64_t  popup_shown_ms;
+    bool      popup_shown;
 
     char     text[WM_IME_TEXT_MAX];
     uint32_t text_used;
@@ -453,6 +489,8 @@ typedef struct {
     uint32_t failures;
     uint64_t wait_until_ms;
     uint64_t last_input_ms;
+    uint64_t shown_ms;
+    uint64_t shake_ms;
 } wm_lock_t;
 
 typedef struct {

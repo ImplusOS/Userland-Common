@@ -15,6 +15,7 @@ wm_rect_t wm_scene_maximized_frame(const wm_state_t *state, const wm_window_t *w
 void wm_scene_refit(wm_state_t *state);
 void wm_scene_set_frame_for_owner(wm_state_t *state, wm_window_t *window, wm_rect_t frame);
 bool wm_scene_set_frame(wm_state_t *state, wm_window_t *window, wm_rect_t frame);
+bool wm_scene_set_frame_animated(wm_state_t *state, wm_window_t *window, wm_rect_t frame);
 void wm_scene_show(wm_state_t *state, wm_window_t *window);
 void wm_scene_minimize(wm_state_t *state, wm_window_t *window);
 void wm_scene_restore(wm_state_t *state, wm_window_t *window);

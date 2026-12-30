@@ -25,3 +25,4 @@ void wm_menu_release(wm_state_t *state, int32_t x, int32_t y);
 bool wm_menu_contains(int32_t x, int32_t y);
 void wm_menu_key(wm_state_t *state, const input_keyboard_event_t *event);
 void wm_menu_draw(wm_state_t *state, wm_canvas_t *canvas);
+bool wm_menu_tick(wm_state_t *state, uint64_t now_ms);

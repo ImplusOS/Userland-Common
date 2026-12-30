@@ -329,7 +329,7 @@ bool fm_load(const char *path)
     }
     if (!same) {
         g.entry_count = 0;
-        g.scroll = 0;
+        ui_scroll_reset(&g.scroll);
         g.focus_index = -1;
         g.anchor_index = -1;
     }
@@ -551,12 +551,20 @@ int32_t fm_rows_total(void)
     return (int32_t)g.view_count;
 }
 
+int32_t fm_scroll_pitch(void)
+{
+    return g.view_mode == VIEW_ICONS ? FM_TILE_H : FM_ROW_H;
+}
+
+float fm_scroll_max_px(void)
+{
+    const int32_t rows = fm_rows_total();
+    const int32_t vis = g.visible_rows > 0 ? g.visible_rows : 1;
+    const int32_t max = (rows - vis) * fm_scroll_pitch();
+    return max > 0 ? (float)max : 0.0f;
+}
+
 void fm_clamp_scroll(void)
 {
-    int32_t rows = fm_rows_total();
-    int32_t vis = g.visible_rows > 0 ? g.visible_rows : 1;
-    int32_t max = rows - vis;
-    if (max < 0) max = 0;
-    if (g.scroll > max) g.scroll = max;
-    if (g.scroll < 0) g.scroll = 0;
+    ui_scroll_clamp(&g.scroll, fm_scroll_max_px());
 }

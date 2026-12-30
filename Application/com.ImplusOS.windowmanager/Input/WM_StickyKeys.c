@@ -2,9 +2,11 @@
 
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Raster.h"
+#include "../Animation/WM_Animation.h"
 #include "../Font/WM_Font.h"
 #include "../UI/WM_Taskbar.h"
 #include "../../../API/Source/Keymap.h"
+#include "../../../../Userland/API/Source/Process.h"
 #include "../../../../Kernel/Source/Include/Kernel/KeyCodes.h"
 
 #include <string.h>
@@ -40,6 +42,16 @@ static sticky_key_t g_keys[] = {
 
 static const char *const k_pill_names[PILLS_MAX] = {"Ctrl", "Shift", "Alt", "Meta"};
 static uint16_t g_used_by;
+static uint64_t g_pill_shown_ms[PILLS_MAX];
+
+static kept_t pill_kept(uint32_t pill)
+{
+    kept_t kept = KEPT_NOT;
+    for (uint32_t i = 0u; i < KEY_COUNT; ++i) {
+        if (g_keys[i].pill == pill && g_keys[i].kept > kept) kept = g_keys[i].kept;
+    }
+    return kept;
+}
 
 static sticky_key_t *find_key(uint16_t keycode)
 {
@@ -188,25 +200,47 @@ void wm_sticky_keys_reset(wm_state_t *state)
     damage_pills(state);
 }
 
+bool wm_sticky_keys_tick(wm_state_t *state, uint64_t now_ms)
+{
+    if (!state) return false;
+    bool animating = false;
+    for (uint32_t pill = 0u; pill < PILLS_MAX; ++pill) {
+        if (pill_kept(pill) == KEPT_NOT) {
+            g_pill_shown_ms[pill] = 0u;
+            continue;
+        }
+        if (g_pill_shown_ms[pill] == 0u) g_pill_shown_ms[pill] = now_ms;
+        if (wm_anim_progress(state, g_pill_shown_ms[pill], 160u, now_ms) < 1.0f)
+            animating = true;
+    }
+    if (animating) damage_pills(state);
+    return animating;
+}
+
 void wm_sticky_keys_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
     const wm_rect_t place = pills_rect(state);
     const wm_theme_t *th = &state->theme;
+    const uint64_t now_ms = get_uptime_ms();
     for (uint32_t pill = 0u; pill < PILLS_MAX; ++pill) {
-        kept_t kept = KEPT_NOT;
-        for (uint32_t i = 0u; i < KEY_COUNT; ++i) {
-            if (g_keys[i].pill == pill && g_keys[i].kept > kept) kept = g_keys[i].kept;
-        }
+        kept_t kept = pill_kept(pill);
         if (kept == KEPT_NOT) continue;
+        if (g_pill_shown_ms[pill] == 0u) g_pill_shown_ms[pill] = now_ms;
+        const float e = wm_ease_out_cubic(
+            wm_anim_progress(state, g_pill_shown_ms[pill], 160u, now_ms));
+        const uint32_t pct = (uint32_t)(e * 100.0f + 0.5f);
         const bool locked = kept == KEPT_LOCKED;
-        const wm_rect_t box = {place.x + (int32_t)(pill * (PILL_W + PILL_GAP)), place.y, PILL_W,
-                               PILL_H};
+        const int32_t dy = (int32_t)((1.0f - e) * (float)WM_PX(6) + 0.5f);
+        const wm_rect_t box = {place.x + (int32_t)(pill * (PILL_W + PILL_GAP)),
+                               place.y + dy, PILL_W, PILL_H};
         wm_canvas_fill_rounded(canvas, box, PILL_H / 2u,
-                               locked ? th->color.accent : th->color.surface);
-        wm_canvas_stroke_rounded(canvas, box, PILL_H / 2u, 1u, th->color.accent);
+                               color_alpha(locked ? th->color.accent : th->color.surface, pct));
+        wm_canvas_stroke_rounded(canvas, box, PILL_H / 2u, 1u,
+                                 color_alpha(th->color.accent, pct));
         const uint32_t width = wm_font_measure(&state->font, k_pill_names[pill], PILL_FONT);
         wm_font_draw(&state->font, canvas, box.x + ((int32_t)PILL_W - (int32_t)width) / 2,
                      box.y + ((int32_t)PILL_H - (int32_t)PILL_FONT) / 2, k_pill_names[pill],
-                     locked ? th->color.on_accent : th->color.text, PILL_FONT, PILL_W);
+                     color_alpha(locked ? th->color.on_accent : th->color.text, pct),
+                     PILL_FONT, PILL_W);
     }
 }

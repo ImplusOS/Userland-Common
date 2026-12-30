@@ -19,7 +19,9 @@
 #include "../SceneGraph/WM_Node.h"
 #include "../Theme/WM_Theme.h"
 #include "../UI/WM_Desktop.h"
+#include "../UI/WM_Menu.h"
 #include "../UI/WM_Notification.h"
+#include "../Input/WM_StickyKeys.h"
 #include "../UI/WM_StartMenu.h"
 #include "../../../../Userland/API/Source/Session.h"
 #include "../UI/WM_Taskbar.h"
@@ -289,6 +291,8 @@ void wm_service_main_loop(void)
         }
         bool animating     = wm_animation_tick(&g_wm_state, now_ms);
         animating = wm_panel_animation_tick(&g_wm_state, now_ms) || animating;
+        animating = wm_menu_tick(&g_wm_state, now_ms) || animating;
+        animating = wm_sticky_keys_tick(&g_wm_state, now_ms) || animating;
         animating = wm_spatial_tick(&g_wm_state, now_ms) || animating;
         bool notifications = wm_notification_tick(&g_wm_state, now_ms);
 

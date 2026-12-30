@@ -147,6 +147,8 @@ bool wm_lock_engage(wm_state_t *state)
     snprintf(lock->user, sizeof(lock->user), "%s", session.user);
     lock->message[0] = '\0';
     lock->active = true;
+    lock->shown_ms = get_uptime_ms();
+    lock->shake_ms = 0u;
     wm_compositor_damage_all(state);
     return true;
 }
@@ -166,6 +168,7 @@ static void try_unlock(wm_state_t *state)
     forget_password(lock);
     if (result == BROKER_TRY_LATER) {
         snprintf(lock->message, sizeof(lock->message), TR("しばらく待ってからやり直してください。"));
+        lock->shake_ms = get_uptime_ms();
         damage_entry(state);
         return;
     }
@@ -182,6 +185,7 @@ static void try_unlock(wm_state_t *state)
         lock->wait_until_ms = get_uptime_ms() + (1000ull << power);
     }
     snprintf(lock->message, sizeof(lock->message), TR("パスワードが違います。"));
+    lock->shake_ms = get_uptime_ms();
     damage_entry(state);
 }
 
@@ -222,14 +226,26 @@ bool wm_lock_poll(wm_state_t *state, uint64_t now_ms)
 {
     wm_lock_t *lock = &state->lock;
     if (lock->active) {
-        if (strcmp(lock->clock, state->clock_text) == 0) return false;
-        const bool minute = strncmp(lock->clock, state->clock_text, 16u) != 0;
-        memcpy(lock->clock, state->clock_text, sizeof(lock->clock));
-        if (!minute) return false;
-        const wm_rect_t s = screen_rect(state);
-        wm_region_add(&state->compositor.damage,
-                      (wm_rect_t){0, clock_top(state), s.w, WM_PX(160u)}, s);
-        return true;
+        bool changed = false;
+        if (strcmp(lock->clock, state->clock_text) != 0) {
+            const bool minute = strncmp(lock->clock, state->clock_text, 16u) != 0;
+            memcpy(lock->clock, state->clock_text, sizeof(lock->clock));
+            if (minute) {
+                const wm_rect_t s = screen_rect(state);
+                wm_region_add(&state->compositor.damage,
+                              (wm_rect_t){0, clock_top(state), s.w, WM_PX(160u)}, s);
+                changed = true;
+            }
+        }
+        const bool animating =
+            wm_anim_progress(state, lock->shown_ms, 280u, now_ms) < 1.0f ||
+            (!state->settings.reduce_motion && lock->shake_ms != 0u &&
+             now_ms < lock->shake_ms + 400u);
+        if (animating) {
+            wm_compositor_damage_all(state);
+            changed = true;
+        }
+        return changed;
     }
     const uint32_t minutes = state->settings.lock_after_minutes;
     if (minutes == 0u || now_ms < lock->last_input_ms ||
@@ -238,12 +254,12 @@ bool wm_lock_poll(wm_state_t *state, uint64_t now_ms)
     return wm_lock_engage(state);
 }
 
-static void centered(wm_state_t *state, wm_canvas_t *canvas, int32_t y,
+static void centered(wm_state_t *state, wm_canvas_t *canvas, int32_t x_off, int32_t y,
                      const char *text, float size, uint32_t color, uint32_t weight)
 {
     const uint32_t w = canvas->width;
     const uint32_t tw = wm_font_measure_weight(&state->font, text, size, weight);
-    wm_font_draw_weight(&state->font, canvas, ((int32_t)w - (int32_t)tw) / 2, y, text,
+    wm_font_draw_weight(&state->font, canvas, ((int32_t)w - (int32_t)tw) / 2 + x_off, y, text,
                         color, size, tw + WM_PX(8u), weight);
 }
 
@@ -251,11 +267,25 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
 {
     const wm_lock_t *lock = &state->lock;
     if (!lock->active) return;
+    const uint64_t now_ms = get_uptime_ms();
+    const float fade = wm_ease_out_cubic(
+        wm_anim_progress(state, lock->shown_ms, 280u, now_ms));
+    const int32_t dy = (int32_t)((1.0f - fade) * (float)WM_PX(18) + 0.5f);
+    int32_t dx = 0;
+    if (!state->settings.reduce_motion && lock->shake_ms != 0u &&
+        now_ms >= lock->shake_ms && now_ms - lock->shake_ms < 380u) {
+        const float t = (float)(now_ms - lock->shake_ms) / 380.0f;
+        const float phase = t * 3.0f;
+        const float frac = phase - (float)(int32_t)phase;
+        const float tri = frac < 0.5f ? frac * 4.0f - 1.0f : 3.0f - frac * 4.0f;
+        dx = (int32_t)((1.0f - t) * (float)WM_PX(10) * tri);
+    }
     const wm_rect_t screen = screen_rect(state);
     const theme_t *th = &state->theme.color;
     wm_canvas_fill(canvas, screen, 0xFF202028u);
     wm_compositor_draw_wallpaper(state, canvas);
-    wm_canvas_fill(canvas, screen, SHADE);
+    wm_canvas_fill(canvas, screen,
+                   (((SHADE >> 24) * (uint32_t)(fade * 255.0f + 0.5f) / 255u) << 24));
 
     char date[16] = {0};
     char clock[8] = {0};
@@ -264,15 +294,19 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
         memcpy(clock, state->clock_text + 11, 5u);
     }
     const int32_t top = clock_top(state);
-    centered(state, canvas, top, clock, TIME_FONT, 0xFFFFFFFFu, TEXT_WEIGHT_LIGHT);
-    centered(state, canvas, top + WM_PX(96), date, THEME_FONT_TITLE, 0xFFFFFFFFu, TEXT_WEIGHT_REGULAR);
+    centered(state, canvas, 0, top + dy, clock, TIME_FONT, 0xFFFFFFFFu, TEXT_WEIGHT_LIGHT);
+    centered(state, canvas, 0, top + WM_PX(96) + dy, date, THEME_FONT_TITLE, 0xFFFFFFFFu, TEXT_WEIGHT_REGULAR);
 
-    const wm_rect_t field = field_rect(state);
-    const wm_rect_t avatar = avatar_rect(state);
+    wm_rect_t field = field_rect(state);
+    field.x += dx;
+    field.y += dy;
+    wm_rect_t avatar = avatar_rect(state);
+    avatar.x += dx;
+    avatar.y += dy;
     wm_canvas_fill_rounded(canvas, avatar, AVATAR / 2u, th->accent);
     wm_icon_draw(canvas, (wm_rect_t){avatar.x + WM_PX(16), avatar.y + WM_PX(16), AVATAR - WM_PX(32u),
                                      AVATAR - WM_PX(32u)}, WM_ICON_PERSON, th->on_accent);
-    centered(state, canvas, field.y - WM_PX(38), lock->user, THEME_FONT_LARGE, 0xFFFFFFFFu,
+    centered(state, canvas, dx, field.y - WM_PX(38), lock->user, THEME_FONT_LARGE, 0xFFFFFFFFu,
              TEXT_WEIGHT_SEMIBOLD);
 
     wm_canvas_fill_bordered(canvas, field, THEME_RADIUS, th->accent, th->surface);
@@ -289,7 +323,7 @@ void wm_lock_draw(wm_state_t *state, wm_canvas_t *canvas)
             DOT / 2u, th->text);
     }
     if (lock->message[0] != '\0') {
-        centered(state, canvas, field.y + (int32_t)field.h + WM_PX(14), lock->message,
+        centered(state, canvas, dx, field.y + (int32_t)field.h + WM_PX(14), lock->message,
                  THEME_FONT_BODY, 0xFFFFFFFFu, TEXT_WEIGHT_REGULAR);
     }
 

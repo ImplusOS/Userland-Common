@@ -149,7 +149,9 @@ static struct {
     view_t   view;
     int32_t  focus;
     int32_t  sel;
-    uint32_t scroll;
+    float    scroll_pos, scroll_target;
+    uint64_t scroll_last_ms;
+    uint64_t view_since_ms, power_since_ms;
     field_t  pw, name, npw, npw2;
     char     status[192];
     bool     status_error;
@@ -172,6 +174,9 @@ static uint32_t *g_shade;
 static wm_rect_t g_shade_box;
 
 static const theme_t *th(void) { return &g_wt.color; }
+
+static float login_ease_out_cubic(float t);
+static float login_anim_progress(uint64_t start_ms, uint32_t duration_ms, uint64_t now_ms);
 
 static bool in_rect(wm_rect_t r, int32_t x, int32_t y)
 {
@@ -267,6 +272,14 @@ static void layout_taskbar(void)
     L.menu_restart  = (wm_rect_t){ mx + WM_PX(8), L.menu.y + WM_PX(8), POWER_MENU_W - WM_PX(16u), POWER_ROW_H };
     L.menu_shutdown = (wm_rect_t){ mx + WM_PX(8), L.menu.y + WM_PX(8) + (int32_t)POWER_ROW_H,
                                    POWER_MENU_W - WM_PX(16u), POWER_ROW_H };
+    if (g.power_open) {
+        const float pe = login_ease_out_cubic(
+            login_anim_progress(g.power_since_ms, 180u, get_uptime_ms()));
+        const int32_t dy = (int32_t)((1.0f - pe) * (float)WM_PX(8) + 0.5f);
+        L.menu.y += dy;
+        L.menu_restart.y += dy;
+        L.menu_shutdown.y += dy;
+    }
 }
 
 static void layout_window(void)
@@ -329,6 +342,14 @@ static void layout_window(void)
     int32_t fx = ((int32_t)g_w - (int32_t)WINDOW_W) / 2;
     int32_t fy = (work_h - (int32_t)fh) / 2;
     if (fy < WM_PX(8)) fy = WM_PX(8);
+    {
+        const float ve = login_ease_out_cubic(
+            login_anim_progress(g.view_since_ms, 220u, get_uptime_ms()));
+        int32_t dy = (int32_t)((1.0f - ve) * (float)WM_PX(14) + 0.5f);
+        const int32_t room = L.dock.y - WM_PX(4) - (fy + (int32_t)fh);
+        if (dy > room) dy = room > 0 ? room : 0;
+        fy += dy;
+    }
     L.frame = (wm_rect_t){ fx, fy, WINDOW_W, fh };
 
     wm_rect_t *rects[] = { &L.list, &L.pw, &L.btn_new, &L.btn_signin, &L.name,
@@ -373,9 +394,10 @@ static int32_t hit_test(int32_t x, int32_t y)
     if (g.view == VIEW_SIGNIN) {
         if (in_rect(L.list, x, y)) {
             int32_t row = (y - L.list.y - LIST_PAD) / ROW_H;
-            if (row >= 0 && (uint32_t)row < L.rows &&
-                g.scroll + (uint32_t)row < g_count)
-                return C_ROW + (int32_t)(g.scroll + (uint32_t)row);
+            const uint32_t first = g.scroll_pos > 0.0f ? (uint32_t)g.scroll_pos : 0u;
+            if (row >= 0 && (uint32_t)row < L.rows + 1 &&
+                first + (uint32_t)row < g_count)
+                return C_ROW + (int32_t)(first + (uint32_t)row);
             return C_LIST;
         }
         if (in_rect(L.pw, x, y)) return C_PASSWORD;
@@ -552,14 +574,61 @@ static void draw_avatar(wm_canvas_t *c, wm_rect_t box, const char *name)
             initial, th()->on_accent, THEME_FONT_BODY, box.w);
 }
 
+static float login_ease_out_cubic(float t)
+{
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    const float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv;
+}
+
+static float login_anim_progress(uint64_t start_ms, uint32_t duration_ms, uint64_t now_ms)
+{
+    if (g_machine.reduce_motion || duration_ms == 0u) return 1.0f;
+    if (now_ms <= start_ms) return 0.0f;
+    const uint64_t elapsed = now_ms - start_ms;
+    if (elapsed >= duration_ms) return 1.0f;
+    return (float)elapsed / (float)duration_ms;
+}
+
+static bool list_scroll_step(uint64_t now_ms)
+{
+    float diff = g.scroll_target - g.scroll_pos;
+    if (g_machine.reduce_motion) {
+        if (diff == 0.0f) { g.scroll_last_ms = 0u; return false; }
+        g.scroll_pos = g.scroll_target;
+        g.scroll_last_ms = 0u;
+        return true;
+    }
+    if (diff > -0.05f && diff < 0.05f) {
+        if (diff == 0.0f) { g.scroll_last_ms = 0u; return false; }
+        g.scroll_pos = g.scroll_target;
+        g.scroll_last_ms = 0u;
+        return true;
+    }
+    uint64_t dt = g.scroll_last_ms != 0u && now_ms > g.scroll_last_ms ?
+        now_ms - g.scroll_last_ms : 16u;
+    if (dt > 100u) dt = 100u;
+    g.scroll_last_ms = now_ms;
+    const float k = (float)dt / ((float)dt + 50.0f);
+    g.scroll_pos += diff * k;
+    return true;
+}
+
 static void draw_list(wm_canvas_t *c)
 {
     wm_rect_t r = L.list;
     boxed(c, r, THEME_RADIUS, th()->surface,
           g.focus == C_LIST ? th()->accent : th()->border, 1u);
-    for (uint32_t i = 0; i < L.rows && g.scroll + i < g_count; ++i) {
-        uint32_t idx = g.scroll + i;
-        int32_t ry = r.y + LIST_PAD + (int32_t)i * ROW_H;
+    const float pos = g.scroll_pos > 0.0f ? g.scroll_pos : 0.0f;
+    const uint32_t first = (uint32_t)pos;
+    const int32_t frac_px = (int32_t)((pos - (float)first) * (float)ROW_H + 0.5f);
+    const wm_rect_t old_clip = c->clip;
+    wm_canvas_set_clip(c, wm_rect_intersection(old_clip,
+        (wm_rect_t){r.x + 1, r.y + 1, r.w - 2u, r.h - 2u}));
+    for (uint32_t i = 0; i <= L.rows && first + i < g_count; ++i) {
+        uint32_t idx = first + i;
+        int32_t ry = r.y + LIST_PAD + (int32_t)i * ROW_H - frac_px;
         wm_rect_t row = { r.x + WM_PX(4), ry + 2, r.w - WM_PX(8u), (uint32_t)(ROW_H - WM_PX(4)) };
         if ((int32_t)idx == g.sel)
             wm_canvas_fill_rounded(c, row, THEME_RADIUS, th()->accent_soft);
@@ -578,11 +647,15 @@ static void draw_list(wm_canvas_t *c)
                      THEME_FONT_SMALL, mark_w);
         }
     }
+    c->clip = old_clip;
     if (g_count > L.rows) {
         int32_t track = (int32_t)r.h - 2 * LIST_PAD;
         int32_t bar = track * (int32_t)L.rows / (int32_t)g_count;
         if (bar < WM_PX(24)) bar = WM_PX(24);
-        int32_t by = (track - bar) * (int32_t)g.scroll / (int32_t)(g_count - L.rows);
+        float frac = pos / (float)(g_count - L.rows);
+        if (frac > 1.0f) frac = 1.0f;
+        if (frac < 0.0f) frac = 0.0f;
+        int32_t by = (int32_t)((float)(track - bar) * frac + 0.5f);
         wm_canvas_fill_rounded(c, (wm_rect_t){ r.x + (int32_t)r.w - WM_PX(8), r.y + LIST_PAD + by,
                                                WM_PX(4u), (uint32_t)bar }, 2u, th()->border);
     }
@@ -798,7 +871,8 @@ typedef struct {
     view_t    view;
     wm_rect_t frame;
     int32_t   focus, sel, hot, pressed;
-    uint32_t  scroll, count;
+    float     scroll;
+    uint32_t  count;
     field_t   pw, name, npw, npw2;
     char      status[192];
     bool      status_error;
@@ -837,7 +911,7 @@ static void look_window(window_look_t *w)
     w->sel = g.sel;
     w->hot = window_control(g.hot) ? g.hot : C_NONE;
     w->pressed = window_control(g.pressed) ? g.pressed : C_NONE;
-    w->scroll = g.scroll;
+    w->scroll = g.scroll_pos;
     w->count = g_count;
     w->pw = g.pw;
     w->name = g.name;
@@ -996,7 +1070,8 @@ static void return_to_signin(const char *name)
     g.sel = g_count ? 0 : -1;
     for (uint32_t i = 0; i < g_count; ++i)
         if (strcmp(g_accounts[i].name, name) == 0) g.sel = (int32_t)i;
-    g.scroll = 0u;
+    g.scroll_pos = g.scroll_target = 0.0f;
+    g.scroll_last_ms = 0u;
     g.fails = 0u;
     g.lock_until = 0u;
     g.pressed = C_NONE;
@@ -1122,6 +1197,7 @@ static void try_autologin(void)
 static void show_create(void)
 {
     g.view = VIEW_CREATE;
+    g.view_since_ms = get_uptime_ms();
     g.focus = C_NAME;
     field_clear(&g.name);
     field_clear(&g.npw);
@@ -1132,6 +1208,7 @@ static void show_create(void)
 static void show_signin(void)
 {
     g.view = VIEW_SIGNIN;
+    g.view_since_ms = get_uptime_ms();
     g.focus = C_PASSWORD;
     field_clear(&g.pw);
     set_status("", false);
@@ -1150,8 +1227,12 @@ static void select_account(int32_t idx)
         set_status("", false);
     }
     uint32_t rows = g_count < LIST_ROWS_MAX ? g_count : LIST_ROWS_MAX;
-    if ((uint32_t)idx < g.scroll) g.scroll = (uint32_t)idx;
-    if ((uint32_t)idx >= g.scroll + rows) g.scroll = (uint32_t)idx - rows + 1u;
+    if ((float)idx < g.scroll_target) g.scroll_target = (float)idx;
+    if ((float)idx >= g.scroll_target + (float)rows)
+        g.scroll_target = (float)idx - (float)rows + 1.0f;
+    const float max_top = g_count > rows ? (float)(g_count - rows) : 0.0f;
+    if (g.scroll_target > max_top) g.scroll_target = max_top;
+    if (g.scroll_target < 0.0f) g.scroll_target = 0.0f;
 }
 
 static void do_signin(void)
@@ -1228,7 +1309,10 @@ static bool may_shut_down(void)
 static void activate(int32_t id)
 {
     switch (id) {
-    case C_POWER:    g.power_open = !g.power_open; break;
+    case C_POWER:
+        g.power_open = !g.power_open;
+        if (g.power_open) g.power_since_ms = get_uptime_ms();
+        break;
     case C_KEYBOARD:
         g_machine.keyboard = g_machine.keyboard == KEYMAP_JIS ? KEYMAP_US : KEYMAP_JIS;
         (void)settings_save_machine(&g_machine);
@@ -1400,11 +1484,11 @@ static void on_wheel(int32_t delta)
 {
     layout();
     if (g.view != VIEW_SIGNIN || g_count <= L.rows || !in_rect(L.list, g.mx, g.my)) return;
-    int32_t top = (int32_t)g.scroll + (delta > 0 ? -1 : 1);
-    int32_t max = (int32_t)(g_count - L.rows);
-    if (top < 0) top = 0;
+    float top = g.scroll_target + (delta > 0 ? -1.0f : 1.0f);
+    const float max = (float)(g_count - L.rows);
+    if (top < 0.0f) top = 0.0f;
     if (top > max) top = max;
-    g.scroll = (uint32_t)top;
+    g.scroll_target = top;
 }
 
 static bool poll_mouse(void)
@@ -1615,6 +1699,7 @@ int _start(void)
         }
         (void)poll_mouse();
         (void)update_clock();
+        (void)list_scroll_step(get_uptime_ms());
         refresh(old_x, old_y);
         sleep_ms(16);
     }

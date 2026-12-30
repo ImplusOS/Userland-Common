@@ -3,6 +3,7 @@
 #include "../Core/WM_Assets.h"
 #include "../../../../Userland/API/Source/File.h"
 #include "../../../../Userland/API/Source/Language.h"
+#include "../../../../Userland/API/Source/Process.h"
 #include "../../../../Userland/API/Source/Session.h"
 
 #include <stdio.h>
@@ -128,6 +129,7 @@ static wm_desktop_item_t *new_item(wm_desktop_kind_t kind, const char *name, con
     wm_desktop_item_t *item = &g_items[g_count++];
     memset(item, 0, sizeof(*item));
     item->kind = kind;
+    item->appeared_ms = get_uptime_ms();
     item->column = item->row = WM_DESKTOP_NO_CELL;
     snprintf(item->name, sizeof(item->name), "%s", name ? name : "");
     snprintf(item->path, sizeof(item->path), "%s", path);
@@ -325,6 +327,7 @@ static void keep_state(const wm_desktop_item_t *before, uint32_t count)
             g_items[i].column = before[j].column;
             g_items[i].row = before[j].row;
             g_items[i].selected = before[j].selected;
+            g_items[i].appeared_ms = before[j].appeared_ms;
             break;
         }
     }

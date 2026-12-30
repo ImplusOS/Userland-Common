@@ -391,10 +391,16 @@ static void paint_scrollbar(ui_canvas_t *c, int32_t x, int32_t y, int32_t h, int
 {
     g.scroll_geo.max_scroll = 0;
     if (rows <= vis || h < 40) return;
-    int32_t max = rows - vis;
+    const int32_t max = (rows - vis) * fm_scroll_pitch();
     int32_t thumb = h * vis / rows;
     if (thumb < 32) thumb = 32;
-    int32_t ty = y + (h - thumb) * g.scroll / (max > 0 ? max : 1);
+    int32_t ty = y;
+    if (max > 0) {
+        float frac = g.scroll.pos / (float)max;
+        if (frac > 1.0f) frac = 1.0f;
+        if (frac < 0.0f) frac = 0.0f;
+        ty = y + (int32_t)((float)(h - thumb) * frac + 0.5f);
+    }
     g.scroll_geo.track_y = y;
     g.scroll_geo.track_h = h;
     g.scroll_geo.thumb_h = thumb;
@@ -450,20 +456,30 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
     g.visible_rows = lh / FM_ROW_H;
     if (g.visible_rows < 1) g.visible_rows = 1;
     if (g.ensure_visible && g.focus_index >= 0) {
-        if (g.focus_index < g.scroll) g.scroll = g.focus_index;
-        if (g.focus_index >= g.scroll + g.visible_rows) g.scroll = g.focus_index - g.visible_rows + 1;
+        const float top = (float)g.focus_index * (float)FM_ROW_H;
+        const float bottom = top + (float)FM_ROW_H;
+        const float view_px = (float)g.visible_rows * (float)FM_ROW_H;
+        if (top < g.scroll.target) g.scroll.target = top;
+        else if (bottom > g.scroll.target + view_px) g.scroll.target = bottom - view_px;
         g.ensure_visible = false;
     }
     fm_clamp_scroll();
     hot_add(x, ly, w - FM_SCROLLBAR_W, lh, HOT_LIST_BG, 0, 0);
     if (g.view_count == 0) paint_empty_note(c, x, ly, w);
 
+    const int32_t first = g.scroll.pos > 0.0f ? (int32_t)(g.scroll.pos / (float)FM_ROW_H) : 0;
+    const int32_t frac_px = (int32_t)(g.scroll.pos - (float)first * (float)FM_ROW_H + 0.5f);
+    const int32_t view_dy = (int32_t)((1.0f - ui_ease_out_cubic(
+        ui_anim_progress(g.view_changed_ms, 200u))) * 12.0f + 0.5f);
+    const int32_t clip_y0 = c->cy0, clip_y1 = c->cy1;
+    c->cy0 = ly;
+    c->cy1 = ly + lh;
     for (int32_t r = 0; r <= g.visible_rows; ++r) {
-        int32_t v = g.scroll + r;
+        int32_t v = first + r;
         fm_entry_t *e = fm_view_entry(v);
         if (!e) break;
-        int32_t ry = ly + r * FM_ROW_H;
-        if (ry >= ly + lh) break;
+        int32_t ry = ly - frac_px + view_dy + r * FM_ROW_H;
+        if (ry >= ly + lh + view_dy) break;
         int32_t rx = x + 4, rw = w - FM_SCROLLBAR_W - 10;
         bool renaming = g.focus == FOCUS_RENAME && strcmp(e->name, g.rename_from) == 0;
         if (e->selected) ui_draw_round(c, rx, ry + 1, rw, FM_ROW_H - 2, THEME_RADIUS_SMALL, TH->accent_soft);
@@ -499,6 +515,8 @@ static void paint_details(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32
             text_right(c, x + col[3].x + col[3].w - 14, ry, FM_ROW_H, buf, px, TH->text_dim);
         }
     }
+    c->cy0 = clip_y0;
+    c->cy1 = clip_y1;
     paint_scrollbar(c, x + w - FM_SCROLLBAR_W - 4, ly + 2, lh - 4, fm_rows_total(), g.visible_rows);
 }
 
@@ -545,22 +563,33 @@ static void paint_icons(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
     g.visible_rows = lh / FM_TILE_H;
     if (g.visible_rows < 1) g.visible_rows = 1;
     if (g.ensure_visible && g.focus_index >= 0) {
-        int32_t row = g.focus_index / g.tiles_per_row;
-        if (row < g.scroll) g.scroll = row;
-        if (row >= g.scroll + g.visible_rows) g.scroll = row - g.visible_rows + 1;
+        const int32_t row = g.focus_index / g.tiles_per_row;
+        const float top = (float)row * (float)FM_TILE_H;
+        const float bottom = top + (float)FM_TILE_H;
+        const float view_px = (float)g.visible_rows * (float)FM_TILE_H;
+        if (top < g.scroll.target) g.scroll.target = top;
+        else if (bottom > g.scroll.target + view_px) g.scroll.target = bottom - view_px;
         g.ensure_visible = false;
     }
     fm_clamp_scroll();
     hot_add(x, ly, w - FM_SCROLLBAR_W, lh, HOT_LIST_BG, 0, 0);
     if (g.view_count == 0) paint_empty_note(c, x, ly, w);
 
+    const int32_t first = g.scroll.pos > 0.0f ? (int32_t)(g.scroll.pos / (float)FM_TILE_H) : 0;
+    const int32_t frac_px = (int32_t)(g.scroll.pos - (float)first * (float)FM_TILE_H + 0.5f);
+    const int32_t view_dy = (int32_t)((1.0f - ui_ease_out_cubic(
+        ui_anim_progress(g.view_changed_ms, 200u))) * 12.0f + 0.5f);
+    const int32_t clip_y0 = c->cy0, clip_y1 = c->cy1;
+    c->cy0 = ly;
+    c->cy1 = ly + lh;
     for (int32_t r = 0; r <= g.visible_rows; ++r) {
         for (int32_t k = 0; k < g.tiles_per_row; ++k) {
-            int32_t v = (g.scroll + r) * g.tiles_per_row + k;
+            int32_t v = (first + r) * g.tiles_per_row + k;
             fm_entry_t *e = fm_view_entry(v);
             if (!e) break;
-            int32_t tx = x + pad + k * (FM_TILE_W + gap), ty = ly + r * FM_TILE_H;
-            if (ty >= ly + lh) break;
+            int32_t tx = x + pad + k * (FM_TILE_W + gap),
+                    ty = ly - frac_px + view_dy + r * FM_TILE_H;
+            if (ty >= ly + lh + view_dy) break;
             bool renaming = g.focus == FOCUS_RENAME && strcmp(e->name, g.rename_from) == 0;
             if (e->selected) ui_draw_round(c, tx, ty, FM_TILE_W, FM_TILE_H - 6, THEME_RADIUS, TH->accent_soft);
             else if (hovered(tx, ty, FM_TILE_W, FM_TILE_H - 6))
@@ -579,6 +608,8 @@ static void paint_icons(ui_canvas_t *c, int32_t x, int32_t y, int32_t w, int32_t
                             (cut || e->hidden) ? TH->text_dim : TH->text);
         }
     }
+    c->cy0 = clip_y0;
+    c->cy1 = clip_y1;
     paint_scrollbar(c, x + w - FM_SCROLLBAR_W - 4, ly + 2, lh - 4, fm_rows_total(), g.visible_rows);
 }
 
@@ -780,6 +811,8 @@ static void paint_menu(ui_canvas_t *c, int32_t cw, int32_t ch)
     if (x + w > cw - 4) x = cw - 4 - w;
     if (y + h > ch - 4) y = ch - 4 - h;
     if (x < 4) x = 4;
+    if (y < 4) y = 4;
+    y -= (int32_t)((1.0f - ui_ease_out_cubic(ui_anim_progress(g.menu_opened_ms, 160u))) * 8.0f + 0.5f);
     if (y < 4) y = 4;
     hot_add(0, 0, cw, ch, HOT_SCRIM, 0, 0);
     ui_draw_popup(c, x, y, w, h);

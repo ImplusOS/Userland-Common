@@ -228,7 +228,7 @@ typedef struct {
     bool        show_hidden;
     bool        search_stale;
     bool        show_preview;
-    int32_t     scroll;
+    ui_scroll_t scroll;
     int32_t     visible_rows;
     int32_t     tiles_per_row;
     int32_t     focus_index;
@@ -244,7 +244,8 @@ typedef struct {
     fm_hot_t    press;
     uint64_t    last_click_ms;
     int32_t     last_click_index;
-    int32_t     drag_scroll_y, drag_scroll_start;
+    int32_t     drag_scroll_y;
+    float       drag_scroll_start;
     bool        dragging_thumb;
     struct { int32_t track_y, track_h, thumb_h, max_scroll; } scroll_geo;
 
@@ -252,6 +253,8 @@ typedef struct {
     uint32_t    hot_count;
 
     bool        menu_open;
+    uint64_t    menu_opened_ms;
+    uint64_t    view_changed_ms;
     int32_t     menu_x, menu_y;
     fm_menu_item_t menu[FM_MENU_MAX];
     uint32_t    menu_count;
@@ -301,6 +304,8 @@ void        fm_select_only(int32_t view_index);
 void        fm_select_range(int32_t from, int32_t to, bool add);
 void        fm_select_all(bool on);
 void        fm_clamp_scroll(void);
+int32_t     fm_scroll_pitch(void);
+float       fm_scroll_max_px(void);
 int32_t     fm_rows_total(void);
 
 void        fm_clipboard_set(bool cut);

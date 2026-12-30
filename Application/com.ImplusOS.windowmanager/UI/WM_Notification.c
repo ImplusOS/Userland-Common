@@ -132,18 +132,51 @@ bool wm_notification_tick(wm_state_t *state, uint64_t now_ms)
 {
     if (!state) return false;
     bool active_animation = false;
+    int32_t layout_y = wm_taskbar_rect(state).y - WM_PX(12) - WM_PX(96);
     for (uint32_t i = 0; i < WM_MAX_NOTIFICATIONS; ++i) {
         wm_notification_t *notification = &state->notifications[i];
-        if (!notification->active) continue;
+        if (!notification->active) {
+            notification->layout_valid = false;
+            notification->anim_offset_y = 0.0f;
+            notification->anim_last_ms = 0u;
+            continue;
+        }
+        if (notification->layout_valid && notification->layout_y != layout_y &&
+            !state->settings.reduce_motion)
+            notification->anim_offset_y += (float)(notification->layout_y - layout_y);
+        notification->layout_y = layout_y;
+        notification->layout_valid = true;
+        layout_y -= WM_PX(106);
+        if (notification->anim_offset_y != 0.0f) {
+            active_animation = true;
+            if (state->settings.reduce_motion) {
+                notification->anim_offset_y = 0.0f;
+                notification->anim_last_ms = 0u;
+            } else {
+                uint64_t dt = notification->anim_last_ms != 0u &&
+                              now_ms > notification->anim_last_ms ?
+                    now_ms - notification->anim_last_ms : 16u;
+                if (dt > 100u) dt = 100u;
+                notification->anim_last_ms = now_ms;
+                const float k = (float)dt / ((float)dt + 90.0f);
+                notification->anim_offset_y -= notification->anim_offset_y * k;
+                if (notification->anim_offset_y > -0.5f &&
+                    notification->anim_offset_y < 0.5f) {
+                    notification->anim_offset_y = 0.0f;
+                    notification->anim_last_ms = 0u;
+                }
+            }
+        }
         uint64_t elapsed = shown_for_ms(notification, now_ms);
         if (elapsed >= notification->duration_ms) {
             notification->active = false;
+            notification->layout_valid = false;
+            notification->anim_offset_y = 0.0f;
+            notification->anim_last_ms = 0u;
             damage_notifications(state);
         } else {
-            if (elapsed < 240u || elapsed + 240u >= notification->duration_ms) {
-                active_animation = true;
-                damage_notifications(state);
-            }
+            active_animation = true;
+            damage_notifications(state);
         }
     }
     return active_animation;
@@ -270,13 +303,13 @@ static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
         uint64_t elapsed = shown_for_ms(notification, now_ms);
         float alpha = 1.0f;
         float offset = 0.0f;
-        if (elapsed < 220u) {
-            float progress = (float)elapsed / 220.0f;
-            alpha = progress;
-            offset = (1.0f - progress) * (float)WM_PX(28);
-        } else if (elapsed + 220u >= notification->duration_ms) {
+        if (!state->settings.reduce_motion && elapsed < 220u) {
+            alpha = wm_ease_out_cubic((float)elapsed / 220.0f);
+            offset = (1.0f - alpha) * (float)WM_PX(28);
+        } else if (!state->settings.reduce_motion &&
+                   elapsed + 220u >= notification->duration_ms) {
             float remaining = (float)(notification->duration_ms - elapsed) / 220.0f;
-            alpha = remaining;
+            alpha = remaining * remaining;
             offset = (1.0f - remaining) * (float)WM_PX(20);
         }
         uint8_t opacity = (uint8_t)(alpha * 255.0f);
@@ -285,7 +318,7 @@ static void draw_popups(wm_state_t *state, wm_canvas_t *canvas, uint64_t now_ms)
                 state->compositor.framebuffer_width - WM_PX(16u) : 0u);
         wm_rect_t card = {
             (int32_t)state->compositor.framebuffer_width - (int32_t)width - WM_PX(12),
-            y + (int32_t)offset,
+            y + (int32_t)offset + (int32_t)notification->anim_offset_y,
             width,
             WM_PX(96u)
         };

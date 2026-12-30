@@ -6,6 +6,7 @@
 #include "WM_Notification.h"
 #include "WM_Taskbar.h"
 
+#include "../Animation/WM_Animation.h"
 #include "../Compositor/WM_Damage.h"
 #include "../Compositor/WM_Gpu.h"
 #include "../Compositor/WM_Raster.h"
@@ -197,6 +198,18 @@ static void expect_change(void)
 
 bool wm_desktop_poll(wm_state_t *state, uint64_t now_ms)
 {
+    if (g.loaded && g.grab == GRAB_NONE && !state->settings.reduce_motion) {
+        bool animating = false;
+        for (uint32_t i = 0u; i < wm_desktop_items_count(); ++i) {
+            const wm_desktop_item_t *item = wm_desktop_items_at(i);
+            if (item->appeared_ms != 0u &&
+                wm_anim_progress(state, item->appeared_ms, 260u, now_ms) < 1.0f) {
+                damage_item(state, (int32_t)i);
+                animating = true;
+            }
+        }
+        if (animating) return true;
+    }
     if (g_edit.active && state->scene.focused_id != 0u) stop_edit(state, true);
     const uint64_t wait = now_ms < g.busy_until_ms ? POLL_SOON_MS : POLL_MS;
     if (!g.loaded || g.grab != GRAB_NONE || now_ms - g.polled_ms < wait) return false;
@@ -282,10 +295,12 @@ static void draw_tinted(wm_canvas_t *canvas, wm_rect_t box, wm_icon_kind_t kind,
 }
 
 static void draw_icon(wm_state_t *state, wm_canvas_t *canvas, const wm_desktop_item_t *item,
-                      wm_rect_t cell, uint32_t opacity)
+                      wm_rect_t cell, uint32_t opacity, float scale)
 {
-    const wm_rect_t box = {cell.x + (CELL_W - ICON_SIZE) / 2, cell.y + ICON_TOP,
-                           (uint32_t)ICON_SIZE, (uint32_t)ICON_SIZE};
+    const uint32_t size = (uint32_t)((float)ICON_SIZE * scale + 0.5f);
+    const wm_rect_t box = {cell.x + (CELL_W - (int32_t)size) / 2,
+                           cell.y + ICON_TOP + (ICON_SIZE - (int32_t)size) / 2,
+                           size, size};
     const wm_launcher_app_t *app = wm_desktop_item_app(state, item);
     if (app && app->icon_pixels) {
         wm_canvas_blit_scaled(canvas, box, app->icon_pixels, app->icon_width, app->icon_height,
@@ -458,8 +473,12 @@ static void draw_item(wm_state_t *state, wm_canvas_t *canvas, uint32_t index)
     } else if (!lifted && g.hover == (int32_t)index) {
         wm_canvas_fill_rounded(canvas, plate, THEME_RADIUS, VEIL_HOVER);
     }
-    const uint32_t opacity = lifted ? DRAGGED_OPACITY / 2u : 255u;
-    draw_icon(state, canvas, item, cell, opacity);
+    float appear = 1.0f;
+    if (item->appeared_ms != 0u && !state->settings.reduce_motion)
+        appear = wm_ease_out_cubic(wm_anim_progress(state, item->appeared_ms, 260u,
+                                                    get_uptime_ms()));
+    const uint32_t opacity = (uint32_t)((lifted ? DRAGGED_OPACITY / 2u : 255u) * appear);
+    draw_icon(state, canvas, item, cell, opacity, 0.82f + 0.18f * appear);
     if (editing) draw_edit(state, canvas, item);
     else draw_label(state, canvas, item, cell, opacity);
 }
@@ -475,7 +494,7 @@ void wm_desktop_draw(wm_state_t *state, wm_canvas_t *canvas)
             if (!item->selected || item->column < 0) continue;
             const wm_rect_t cell = moved(item_rect(item), g.x - g.start_x, g.y - g.start_y);
             if (!wm_rect_intersects(cell, canvas->clip)) continue;
-            draw_icon(state, canvas, item, cell, DRAGGED_OPACITY);
+            draw_icon(state, canvas, item, cell, DRAGGED_OPACITY, 1.0f);
             draw_label(state, canvas, item, cell, DRAGGED_OPACITY);
         }
     } else if (g.grab == GRAB_BAND) {

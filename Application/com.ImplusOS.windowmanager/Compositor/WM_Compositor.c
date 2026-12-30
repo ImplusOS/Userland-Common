@@ -235,7 +235,7 @@ static wm_window_t *opaque_clip_anchor(wm_state_t *state, wm_rect_t clip,
              w = w->z_next) {
             if (!wm_window_on_screen(w) || w->close_requested ||
                 !w->surface_opaque || w->visual_alpha < 0.999f ||
-                w->visual_scale < 0.999f || w->visual_scale > 1.001f)
+                wm_window_is_scaled(w) || w->frame_anim_active)
                 continue;
 
             wm_rect_t bounds = {
@@ -276,7 +276,7 @@ static void add_spatial_damage(wm_state_t *state)
              w = w->z_next) {
             if (!wm_window_on_screen(w) || w->close_requested ||
                 !w->surface_opaque || w->visual_alpha < 0.999f ||
-                w->visual_scale < 0.999f || w->visual_scale > 1.001f)
+                wm_window_is_scaled(w) || w->frame_anim_active)
                 continue;
             wm_rect_t r = wm_rect_intersection((wm_rect_t){
                 w->frame.x, w->frame.y, w->frame.w,
