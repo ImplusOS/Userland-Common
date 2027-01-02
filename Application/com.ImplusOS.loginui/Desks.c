@@ -10,9 +10,9 @@
 #include "RemoteLogin.h"
 #include "Window.h"
 
-#define WM_PATH          "/Userland/com.ImplusOS.windowmanager/com.ImplusOS.windowmanager.ELF"
-#define NOTIFIER_PATH    "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF"
-#define OWN_PATH         "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.ELF"
+#define WM_PATH          "/Userland/com.ImplusOS.windowmanager/com.ImplusOS.windowmanager.elf"
+#define NOTIFIER_PATH    "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.elf"
+#define OWN_PATH         "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.elf"
 #define CLEAN_ARGUMENT   "clean "
 #define DESKS_MAX        8u
 #define PID_LIMIT        1024

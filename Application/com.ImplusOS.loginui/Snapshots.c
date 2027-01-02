@@ -11,7 +11,7 @@
 #include "TimeZone.h"
 #include "Volume.h"
 
-#define OWN_PATH         "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.ELF"
+#define OWN_PATH         "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.elf"
 #define RESTORE_ARGUMENT "restore-snapshot "
 #define NAME_BASE_MAX    16u
 #define NAME_WITHOUT     "disk"

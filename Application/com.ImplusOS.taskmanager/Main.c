@@ -413,7 +413,7 @@ static void derive_names(proc_t *p, const char *raw)
     strncpy(p->name, base, sizeof(p->name) - 1u);
     p->name[sizeof(p->name) - 1u] = '\0';
     size_t n = strlen(p->name);
-    if (n > 4u && strcmp(p->name + n - 4u, ".ELF") == 0) p->name[n - 4u] = '\0';
+    if (n > 4u && strcmp(p->name + n - 4u, ".elf") == 0) p->name[n - 4u] = '\0';
 
     strcpy(p->label, p->name);
     for (size_t i = 0; i < sizeof(k_friendly) / sizeof(k_friendly[0]); ++i) {

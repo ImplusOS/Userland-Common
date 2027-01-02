@@ -4,7 +4,7 @@ APP_NAME := $(notdir $(patsubst %/,%,$(CURDIR)))
 SRC_DIR  := .
 TOP_BUILD_DIR ?= ../../../Build/$(ARCH)
 BUILD_DIR := $(TOP_BUILD_DIR)/Userland/$(APP_NAME)
-ELF      := $(BUILD_DIR)/$(APP_NAME).ELF
+ELF      := $(BUILD_DIR)/$(APP_NAME).elf
 
 APP_SRC := $(shell find $(SRC_DIR) -name '*.c')
 APP_OBJS := $(APP_SRC:%.c=$(BUILD_DIR)/%.o)

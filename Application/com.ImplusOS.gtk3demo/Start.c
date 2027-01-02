@@ -7,7 +7,7 @@
 #include "Socket.h"
 #include "Window.h"
 
-#define COMPOSITOR_PATH "/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.ELF"
+#define COMPOSITOR_PATH "/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.elf"
 #define GTK3_DEMO_PATH  "/usr/bin/gtk3-demo"
 #define WL_SOCKET_NAME  "wayland-0"
 

@@ -28,9 +28,9 @@
 #define FM_TILE_H      112
 #define FM_SCROLLBAR_W 10
 
-#define FM_WINE_LAUNCHER  "/Userland/Wine/Wine.ELF"
-#define FM_LINUX_HOST     "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.ELF"
-#define FM_SELF           "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF"
+#define FM_WINE_LAUNCHER  "/Userland/Wine/Wine.elf"
+#define FM_LINUX_HOST     "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.elf"
+#define FM_SELF           "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.elf"
 
 typedef struct {
     char     name[FM_NAME_MAX];

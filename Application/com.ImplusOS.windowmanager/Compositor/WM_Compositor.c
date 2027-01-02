@@ -32,17 +32,6 @@ static wm_rect_t display_bounds(const wm_state_t *state)
                        state->compositor.framebuffer_height};
 }
 
-static uint32_t display_stride_or_width(uint32_t width)
-{
-    display_mode_info_t mode;
-    memset(&mode, 0, sizeof(mode));
-    if (display_get_monitor_mode_info(0u, 0u, &mode) >= 0 &&
-        mode.stride >= width) {
-        return mode.stride;
-    }
-    return width;
-}
-
 static void flush_rect(wm_state_t *state, wm_rect_t rect);
 
 bool wm_compositor_init(wm_state_t *state, uint32_t width, uint32_t height)
@@ -57,7 +46,7 @@ bool wm_compositor_init(wm_state_t *state, uint32_t width, uint32_t height)
     if (!c->shadow || !c->background) { wm_compositor_destroy(c); return false; }
     c->framebuffer_width  = width;
     c->framebuffer_height = height;
-    c->framebuffer_stride = display_stride_or_width(width);
+    c->framebuffer_stride = get_display_stride();
     c->mapped_framebuffer = (uint32_t *)sys_get_display_framebuffer();
     c->buffer_bytes       = (uint32_t)bytes64;
     wm_region_reset(&c->damage);
@@ -93,7 +82,7 @@ bool wm_compositor_resize(wm_state_t *state, uint32_t width, uint32_t height)
     c->background = background;
     c->framebuffer_width = width;
     c->framebuffer_height = height;
-    c->framebuffer_stride = display_stride_or_width(width);
+    c->framebuffer_stride = get_display_stride();
     c->mapped_framebuffer = (uint32_t *)sys_get_display_framebuffer();
     c->buffer_bytes = (uint32_t)bytes64;
     c->previous_cursor_x = 0u;
@@ -115,7 +104,7 @@ void wm_compositor_leave_screen(wm_state_t *state)
 void wm_compositor_take_screen(wm_state_t *state)
 {
     wm_compositor_t *c = &state->compositor;
-    c->framebuffer_stride = display_stride_or_width(c->framebuffer_width);
+    c->framebuffer_stride = get_display_stride();
     c->mapped_framebuffer = (uint32_t *)sys_get_display_framebuffer();
 }
 

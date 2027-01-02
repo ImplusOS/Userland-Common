@@ -980,6 +980,18 @@ uint32_t get_display_height(void)
     return (uint32_t)syscall0(SYSCALL_GET_DISPLAY_HEIGHT);
 }
 
+uint32_t get_display_stride(void)
+{
+    const uint32_t width = get_display_width();
+    display_mode_info_t mode;
+    memset(&mode, 0, sizeof(mode));
+    if (display_get_monitor_mode_info(0u, 0u, &mode) >= 0 &&
+        mode.width == width && mode.stride > width) {
+        return mode.stride;
+    }
+    return width;
+}
+
 void *sys_get_display_framebuffer(void)
 {
     return (void *)(uintptr_t)syscall0(SYSCALL_GET_DISPLAY_FRAMEBUFFER);

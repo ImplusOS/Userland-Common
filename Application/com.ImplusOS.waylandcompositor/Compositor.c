@@ -435,16 +435,6 @@ static void output_flush(void)
     draw_present_rects(&r, 1u);
 }
 
-static uint32_t panel_stride(uint32_t width)
-{
-    display_mode_info_t mode;
-    memset(&mode, 0, sizeof(mode));
-    if (display_get_monitor_mode_info(0u, 0u, &mode) >= 0 && mode.stride >= width) {
-        return mode.stride;
-    }
-    return width;
-}
-
 static bool output_open_panel(void)
 {
     uint32_t w = get_display_width();
@@ -461,7 +451,7 @@ static bool output_open_panel(void)
     g_out.hosted = false;
     g_out.win = 0u;
     g_out.fb = (uint32_t *)sys_get_display_framebuffer();
-    g_out.fb_stride = panel_stride(w);
+    g_out.fb_stride = get_display_stride();
     g_ptr_x = (int32_t)(g_out.w / 2u);
     g_ptr_y = (int32_t)(g_out.h / 2u);
     return true;

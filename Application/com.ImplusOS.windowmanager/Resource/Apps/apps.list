@@ -10,12 +10,12 @@
 #   0 system, 1 internet, 2 development, 3 graphics, 4 multimedia,
 #   5 office, 6 game, 7 utility, 8 other. Everything after Badge is
 #   optional; a three-field line written before those existed still parses.
-Terminal|/Userland/Terminal/Terminal.ELF|TE|7|Linux ABI 上の xterm
-BusyBox|/Userland/BusyBox/BusyBox.ELF|BB|7|ネイティブのシェルセッション
-Doom|/Userland/Doom/Doom.ELF|DM|6|無改変の linuxxdoom
-Chromium|/Userland/Chromium/Chromium.ELF|CR|1|無改変の Linux 版 Chromium
-FireFox|/Userland/FireFox/FireFox.ELF|FX|1|無改変の Linux 版 FireFox
-Discord|/Userland/Discord/Discord.ELF|DC|1|無改変の Linux 版 Discord
-GTK3 Demo|/Userland/com.ImplusOS.gtk3demo/com.ImplusOS.gtk3demo.ELF|GK|2|GTK3 ウィジェット集|/usr/bin/gtk3-demo
-Wayland Compositor|/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.ELF|WL|0|Wayland ディスプレイサーバ
-FastFetch|/Userland/FastFetch/FastFetch.ELF|FF|0|システム情報表示
+Terminal|/Userland/Terminal/Terminal.elf|TE|7|Linux ABI 上の xterm
+BusyBox|/Userland/BusyBox/BusyBox.elf|BB|7|ネイティブのシェルセッション
+Doom|/Userland/Doom/Doom.elf|DM|6|無改変の linuxxdoom
+Chromium|/Userland/Chromium/Chromium.elf|CR|1|無改変の Linux 版 Chromium
+FireFox|/Userland/FireFox/FireFox.elf|FX|1|無改変の Linux 版 FireFox
+Discord|/Userland/Discord/Discord.elf|DC|1|無改変の Linux 版 Discord
+GTK3 Demo|/Userland/com.ImplusOS.gtk3demo/com.ImplusOS.gtk3demo.elf|GK|2|GTK3 ウィジェット集|/usr/bin/gtk3-demo
+Wayland Compositor|/Userland/com.ImplusOS.waylandcompositor/com.ImplusOS.waylandcompositor.elf|WL|0|Wayland ディスプレイサーバ
+FastFetch|/Userland/FastFetch/FastFetch.elf|FF|0|システム情報表示

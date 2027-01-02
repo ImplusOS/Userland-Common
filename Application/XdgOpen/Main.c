@@ -10,8 +10,8 @@
 #define PATH_MAX 512
 
 static const char *FILE_MANAGER =
-    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF";
-static const char *WINE = "/Userland/Wine/Wine.ELF";
+    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.elf";
+static const char *WINE = "/Userland/Wine/Wine.elf";
 
 static bool has_space(const char *s)
 {

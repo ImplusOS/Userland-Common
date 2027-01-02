@@ -24,7 +24,7 @@
 #define SMB_PORT      445u
 #define SMB_SETTINGS  ".smb"
 #define SMB_GUEST     "guest"
-#define NFS_PROGRAM   "/Userland/com.ImplusOS.nfs/com.ImplusOS.nfs.ELF"
+#define NFS_PROGRAM   "/Userland/com.ImplusOS.nfs/com.ImplusOS.nfs.elf"
 #define NFS_WISH_MAX  512u
 #define ID_DIGITS     10u
 #define NAME_TRIES    10u

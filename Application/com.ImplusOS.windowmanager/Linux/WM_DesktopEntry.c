@@ -378,7 +378,7 @@ bool wm_desktop_entry_read(const char *path, wm_desktop_entry_t *out)
 
     char program[WM_APP_PATH_MAX];
     first_token(out->exec, program, (uint32_t)sizeof(program));
-    out->kind = has_suffix(program, ".ELF") ? WM_APP_KIND_NATIVE : WM_APP_KIND_LINUX;
+    out->kind = has_suffix(program, ".elf") ? WM_APP_KIND_NATIVE : WM_APP_KIND_LINUX;
     out->linux_backed = parsed.linux_backed || out->kind == WM_APP_KIND_LINUX;
     parse_geometry(parsed.geometry, &out->width, &out->height);
     return true;

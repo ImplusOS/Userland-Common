@@ -24,10 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FILES_APP    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF"
-#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.ELF"
-#define TERMINAL_APP "/Userland/Terminal/Terminal.ELF"
-#define OPEN_APP     "/Userland/XdgOpen/XdgOpen.ELF"
+#define FILES_APP    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.elf"
+#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.elf"
+#define TERMINAL_APP "/Userland/Terminal/Terminal.elf"
+#define OPEN_APP     "/Userland/XdgOpen/XdgOpen.elf"
 #define SETTINGS_PAGE_SCREEN "0"
 #define SETTINGS_PAGE_LOOK   "1"
 

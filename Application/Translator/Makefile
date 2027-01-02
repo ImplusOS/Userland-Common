@@ -22,7 +22,7 @@ LD := $(CROSS_COMPILE)ld
 TOP_BUILD_DIR ?= ../../../Build/$(ARCH)
 BUILD_DIR := $(TOP_BUILD_DIR)/Userland/Translator
 OBJ_DIR   := $(TOP_BUILD_DIR)/Obj/Translator
-ELF       := $(BUILD_DIR)/$(GUEST).ELF
+ELF       := $(BUILD_DIR)/$(GUEST).elf
 
 LINK_BASE := 0x4000000000
 

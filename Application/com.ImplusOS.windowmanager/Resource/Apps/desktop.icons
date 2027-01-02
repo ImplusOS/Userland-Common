@@ -1,6 +1,6 @@
 # Default desktop icons.
 #
-# Format: Label|/path/to/App.ELF|launch argument
+# Format: Label|/path/to/App.elf|launch argument
 #   - the label may be left empty, in which case the name of the matching
 #     Start-menu entry is drawn -- which is the localized one, so the desktop
 #     follows the application list instead of repeating it;
@@ -14,9 +14,9 @@
 # The user's own arrangement lives in /var/System/desktop.icons and replaces
 # this file wholesale when it exists.
 
-|/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF
-|/Userland/Terminal/Terminal.ELF
-|/Userland/Chromium/Chromium.ELF
-|/Userland/FireFox/FireFox.ELF
-|/Userland/Discord/Discord.ELF
-|/Userland/Wine/Wine.ELF|/Userland/Wine/Programs/Steam/Steam.program
+|/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.elf
+|/Userland/Terminal/Terminal.elf
+|/Userland/Chromium/Chromium.elf
+|/Userland/FireFox/FireFox.elf
+|/Userland/Discord/Discord.elf
+|/Userland/Wine/Wine.elf|/Userland/Wine/Programs/Steam/Steam.program

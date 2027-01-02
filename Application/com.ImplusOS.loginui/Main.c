@@ -137,6 +137,7 @@ static uint32_t *g_fb;
 static uint32_t *g_scene;
 static uint32_t *g_wall;
 static uint32_t  g_w, g_h;
+static uint32_t  g_fb_stride;
 static uint32_t  g_display_generation;
 
 static uint32_t *g_logo;
@@ -803,10 +804,10 @@ static void draw_window(wm_canvas_t *c)
     else draw_create(c);
 }
 
-static void render_rect(uint32_t *pixels, wm_rect_t r)
+static void render_rect(uint32_t *pixels, uint32_t stride, wm_rect_t r)
 {
     wm_canvas_t c;
-    wm_canvas_init(&c, pixels, g_w, g_h, g_w);
+    wm_canvas_init(&c, pixels, g_w, g_h, stride);
     wm_canvas_set_clip(&c, r);
     draw_backdrop(&c);
     draw_window(&c);
@@ -831,13 +832,22 @@ static wm_rect_t cursor_rect(int32_t x, int32_t y)
 static void draw_cursor_fb(void)
 {
     wm_canvas_t c;
-    wm_canvas_init(&c, g_fb, g_w, g_h, g_w);
+    wm_canvas_init(&c, g_fb, g_w, g_h, g_fb_stride);
     wm_icon_draw_cursor(&c, g.mx, g.my, WM_CURSOR_DEFAULT, 0xFFFFFFFFu, 0xFF000000u);
+}
+
+static void copy_scene_to_fb(wm_rect_t r)
+{
+    for (uint32_t j = 0; j < r.h; ++j) {
+        const size_t y = (size_t)(uint32_t)(r.y + (int32_t)j);
+        memcpy(g_fb + y * g_fb_stride + (uint32_t)r.x,
+               g_scene + y * g_w + (uint32_t)r.x, (size_t)r.w * 4u);
+    }
 }
 
 static void present_all(void)
 {
-    memcpy(g_fb, g_scene, (size_t)g_w * g_h * 4u);
+    copy_scene_to_fb((wm_rect_t){ 0, 0, g_w, g_h });
     draw_cursor_fb();
     draw_present();
 }
@@ -850,13 +860,7 @@ static void present_rects(const wm_rect_t *damage, uint32_t count,
     for (uint32_t i = 0; i < count && n < WM_MAX_DAMAGE_RECTS; ++i) rects[n++] = damage[i];
     rects[n++] = cursor_rect(old_x, old_y);
     rects[n++] = cursor_rect(g.mx, g.my);
-    for (uint32_t i = 0; i < n; ++i) {
-        wm_rect_t r = rects[i];
-        for (uint32_t j = 0; j < r.h; ++j) {
-            size_t off = (size_t)(uint32_t)(r.y + (int32_t)j) * g_w + (uint32_t)r.x;
-            memcpy(g_fb + off, g_scene + off, (size_t)r.w * 4u);
-        }
-    }
+    for (uint32_t i = 0; i < n; ++i) copy_scene_to_fb(rects[i]);
     draw_cursor_fb();
     display_rect_t out[WM_MAX_DAMAGE_RECTS + 2u];
     uint32_t k = 0u;
@@ -1024,10 +1028,10 @@ static void refresh(int32_t old_x, int32_t old_y)
     g_shown = true;
 
     if (damage.full) {
-        render_rect(g_scene, screen);
+        render_rect(g_scene, g_w, screen);
         present_all();
     } else if (damage.count) {
-        for (uint32_t i = 0; i < damage.count; ++i) render_rect(g_scene, damage.rects[i]);
+        for (uint32_t i = 0; i < damage.count; ++i) render_rect(g_scene, g_w, damage.rects[i]);
         present_rects(damage.rects, damage.count, old_x, old_y);
     } else if (old_x != g.mx || old_y != g.my) {
         present_rects(NULL, 0u, old_x, old_y);
@@ -1042,7 +1046,7 @@ static void leave_gpu(void)
 {
     if (!layers_active()) return;
     build_shade();
-    render_rect(g_fb, (wm_rect_t){ 0, 0, g_w, g_h });
+    render_rect(g_fb, g_fb_stride, (wm_rect_t){ 0, 0, g_w, g_h });
     draw_cursor_fb();
     layers_close();
     g_shown = false;
@@ -1583,6 +1587,7 @@ static bool open_display(void)
     g_fb = (uint32_t *)sys_get_display_framebuffer();
     g_w = get_display_width();
     g_h = get_display_height();
+    g_fb_stride = get_display_stride();
     return g_fb && g_w && g_h;
 }
 

@@ -54,12 +54,12 @@ typedef struct {
 } default_app_t;
 
 static const default_app_t default_apps[] = {
-    {"Terminal", "/Userland/Terminal/Terminal.ELF", "TE", WM_APP_CATEGORY_UTILITY},
-    {"BusyBox", "/Userland/BusyBox/BusyBox.ELF", "BB", WM_APP_CATEGORY_UTILITY},
+    {"Terminal", "/Userland/Terminal/Terminal.elf", "TE", WM_APP_CATEGORY_UTILITY},
+    {"BusyBox", "/Userland/BusyBox/BusyBox.elf", "BB", WM_APP_CATEGORY_UTILITY},
 };
 
 #define WM_LINUX_HOST_ELF \
-    "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.ELF"
+    "/Userland/com.ImplusOS.linuxapp/com.ImplusOS.linuxapp.elf"
 
 uint32_t *wm_assets_load_png(const char *path, uint32_t *width, uint32_t *height)
 {
@@ -448,7 +448,7 @@ static bool path_names_program(const char *path, const char *program)
     const char *base = slash ? slash + 1 : path;
     const size_t length = strlen(base);
     if (strcmp(base, program) == 0) return true;
-    return length > 4u && strcmp(base + length - 4u, ".ELF") == 0 &&
+    return length > 4u && strcmp(base + length - 4u, ".elf") == 0 &&
            strlen(program) == length - 4u && strncmp(base, program, length - 4u) == 0;
 }
 

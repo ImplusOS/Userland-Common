@@ -11,8 +11,8 @@
 #include "../../../../Userland/API/Source/Language.h"
 #include "../../../../Userland/API/Source/Process.h"
 
-#define TASKS_APP    "/Userland/com.ImplusOS.taskmanager/com.ImplusOS.taskmanager.ELF"
-#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.ELF"
+#define TASKS_APP    "/Userland/com.ImplusOS.taskmanager/com.ImplusOS.taskmanager.elf"
+#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.elf"
 
 typedef enum {
     CMD_MINIMIZE = 1, CMD_RESTORE, CMD_MAXIMIZE, CMD_LEFT, CMD_RIGHT, CMD_TO_PREVIOUS,

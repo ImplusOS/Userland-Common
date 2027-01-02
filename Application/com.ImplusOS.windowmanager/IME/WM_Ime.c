@@ -16,7 +16,7 @@
 #include <string.h>
 
 #define ENGINE_PATH \
-    "/Userland/com.ImplusOS.inputmethod/com.ImplusOS.inputmethod.ELF"
+    "/Userland/com.ImplusOS.inputmethod/com.ImplusOS.inputmethod.elf"
 
 #define REPLY_LIMIT_MS 6000u
 #define PAD_X          WM_PX(12)

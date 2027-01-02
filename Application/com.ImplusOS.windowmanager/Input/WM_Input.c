@@ -189,8 +189,8 @@ static void cycle_focus(wm_state_t *state)
     }
 }
 
-#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.ELF"
-#define FILES_APP    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.ELF"
+#define SETTINGS_APP "/Userland/com.ImplusOS.settings/com.ImplusOS.settings.elf"
+#define FILES_APP    "/Userland/com.ImplusOS.filemanager/com.ImplusOS.filemanager.elf"
 
 static void toggle_launcher(wm_state_t *state)
 {

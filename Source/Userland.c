@@ -58,6 +58,35 @@ static uint32_t g_fb_snapshot_pixels = 0;
 static uint32_t *g_bg_cache = NULL;
 static int g_bg_cache_width = 0;
 static int g_bg_cache_height = 0;
+static uint32_t *g_canvas = NULL;
+static uint32_t g_canvas_pixels = 0;
+
+static uint32_t *screen_canvas(void)
+{
+    const uint32_t pixels = get_display_width() * get_display_height();
+    if (pixels == 0u) return NULL;
+    if (g_canvas && g_canvas_pixels == pixels) return g_canvas;
+    free(g_canvas);
+    g_canvas = (uint32_t *)malloc((size_t)pixels * sizeof(uint32_t));
+    g_canvas_pixels = g_canvas ? pixels : 0u;
+    if (g_canvas) memset(g_canvas, 0, (size_t)pixels * sizeof(uint32_t));
+    return g_canvas;
+}
+
+static void screen_present(void)
+{
+    uint32_t *fb = (uint32_t *)sys_get_display_framebuffer();
+    const uint32_t width = get_display_width();
+    const uint32_t height = get_display_height();
+    const uint32_t stride = get_display_stride();
+    if (fb && g_canvas && g_canvas_pixels == width * height) {
+        for (uint32_t y = 0; y < height; ++y) {
+            memcpy(fb + (size_t)y * stride, g_canvas + (size_t)y * width,
+                   (size_t)width * sizeof(uint32_t));
+        }
+    }
+    draw_present();
+}
 
 static void serial_write_i32(int32_t value)
 {
@@ -191,7 +220,7 @@ static int load_default_font(void) {
 #define WP_PATH "/Userland/com.ImplusOS.windowmanager/Resource/Background.png"
 
 static void draw_background(void) {
-    uint32_t *fb = (uint32_t *)sys_get_display_framebuffer();
+    uint32_t *fb = screen_canvas();
     int width  = (int)get_display_width();
     int height = (int)get_display_height();
     if (!fb || width <= 0 || height <= 0) return;
@@ -494,7 +523,7 @@ static void draw_char(int x, int y, utf8_codepoint_t cp,
         cp
     );
 
-    uint32_t *fb = (uint32_t*)sys_get_display_framebuffer();
+    uint32_t *fb = screen_canvas();
     if (!fb) {
         free(bitmap);
         return;
@@ -593,7 +622,7 @@ static void draw_text_centered(const char *text, int ypos, float pixel_height, u
 }
 
 static void draw_login_screen(const char *title, const char *prompt, const char *value, bool hidden, const char *status) {
-    uint32_t *fb = (uint32_t *)sys_get_display_framebuffer();
+    uint32_t *fb = screen_canvas();
     if (!fb) return;
     int width = (int)get_display_width(), height = (int)get_display_height();
     draw_background();
@@ -641,7 +670,7 @@ static void draw_login_screen(const char *title, const char *prompt, const char 
         int btn_text_w = get_text_width("確定 [Enter]", hint_scale);
         draw_text(btn_x + (btn_w - btn_text_w) / 2, btn_y + (btn_h - 11) / 2, "確定 [Enter]", hint_scale, 0xFFFFFF);
     }
-    draw_present();
+    screen_present();
 }
 
 #define USER_DB_FILE "/Userland/users.db"
@@ -1104,9 +1133,9 @@ static void intro_draw_frame(uint32_t *fb,
 static void intro_transition(uint32_t duration_ms) {
     uint32_t width  = get_display_width();
     uint32_t height = get_display_height();
-    uint32_t *fb = (uint32_t *)sys_get_display_framebuffer();
+    uint32_t *fb = screen_canvas();
     if (!fb || width == 0u || height == 0u || duration_ms == 0u) {
-        if (fb) draw_present();
+        if (fb) screen_present();
         return;
     }
 
@@ -1116,7 +1145,7 @@ static void intro_transition(uint32_t duration_ms) {
         g_fb_snapshot = (uint32_t *)malloc((size_t)pixels * sizeof(uint32_t));
         if (!g_fb_snapshot) {
             g_fb_snapshot_pixels = 0;
-            draw_present();
+            screen_present();
             return;
         }
         g_fb_snapshot_pixels = pixels;
@@ -1125,7 +1154,7 @@ static void intro_transition(uint32_t duration_ms) {
 
     int32_t *x_map = (int32_t *)malloc((size_t)width * sizeof(int32_t));
     if (!x_map) {
-        draw_present();
+        screen_present();
         return;
     }
 
@@ -1149,7 +1178,7 @@ static void intro_transition(uint32_t duration_ms) {
 
         intro_draw_frame(fb, g_fb_snapshot, x_map,
                          width, height, scale_q16, alpha);
-        draw_present();
+        screen_present();
 
         if (t_q16 >= INTRO_Q16_ONE) break;
 
@@ -1160,7 +1189,7 @@ static void intro_transition(uint32_t duration_ms) {
     }
 
     memcpy(fb, g_fb_snapshot, (size_t)pixels * sizeof(uint32_t));
-    draw_present();
+    screen_present();
 
     free(x_map);
 }
@@ -1231,7 +1260,7 @@ void _start(void) {
     unlock_system_disk();
 
     static const char *const dhcp_paths[] = {
-        "/Userland/com.ImplusOS.dhcpclient/com.ImplusOS.dhcpclient.ELF",
+        "/Userland/com.ImplusOS.dhcpclient/com.ImplusOS.dhcpclient.elf",
     };
     (void)spawn_with_fallbacks(dhcp_paths, 1);
 
@@ -1270,7 +1299,7 @@ void _start(void) {
 
         if (!run_user_login_flow(current_user, sizeof(current_user))) {
             draw_text_centered("ログインに失敗しました。再起動してください。", 80, 20.0f, 0xFF8080);
-            draw_present();
+            screen_present();
 
             while (1) sleep_ms(1000u);
         }
@@ -1287,7 +1316,7 @@ void _start(void) {
     intro_transition(INTRO_DURATION_MS);
 
     static const char *const login_paths[] = {
-        "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.ELF",
+        "/Userland/com.ImplusOS.loginui/com.ImplusOS.loginui.elf",
     };
     int32_t login_pid = spawn_with_fallbacks(login_paths, 1);
     process_set_priority(login_pid, 3);
@@ -1295,7 +1324,7 @@ void _start(void) {
 
     if (login_pid < 0) {
         static const char *const wm_paths[] = {
-            "/Userland/com.ImplusOS.windowmanager/com.ImplusOS.windowmanager.ELF",
+            "/Userland/com.ImplusOS.windowmanager/com.ImplusOS.windowmanager.elf",
         };
         int32_t wm_spawn_pid = spawn_with_fallbacks(wm_paths, 1);
         process_set_priority(wm_spawn_pid, 3);
@@ -1309,7 +1338,7 @@ void _start(void) {
         }
         if (wm_pid >= 0) {
             static const char *const sysnotif_paths[] = {
-                "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.ELF",
+                "/Userland/com.ImplusOS.sysnotif/com.ImplusOS.sysnotif.elf",
             };
             spawn_with_fallbacks(sysnotif_paths, 1);
         }
@@ -1324,6 +1353,9 @@ void _start(void) {
     free(g_fb_snapshot);
     g_fb_snapshot = NULL;
     g_fb_snapshot_pixels = 0;
+    free(g_canvas);
+    g_canvas = NULL;
+    g_canvas_pixels = 0;
     free(g_font_buffer);
     g_font_buffer = NULL;
     g_font_loaded = 0;
